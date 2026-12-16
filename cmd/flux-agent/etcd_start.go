@@ -539,6 +539,22 @@ func dirExists(p string) bool {
 	return err == nil && st.IsDir()
 }
 
+// etcdCompactionArgs bound the keyspace history etcd keeps. Patroni rewrites
+// its leader, member and status keys every loop and etcd keeps every revision
+// until it is compacted, so without them the backend grows until it reaches
+// its quota, raises NOSPACE and refuses the writes Patroni needs to hold the
+// leader lock. Patroni reads only current values.
+func etcdCompactionArgs(retention string) []string {
+	if d, err := time.ParseDuration(retention); err != nil || d <= 0 {
+		pkglog.Warnf("ETCD_AUTO_COMPACTION_RETENTION=%q is not a positive duration; using %s", retention, config.DefaultEtcdAutoCompactionRetention)
+		retention = config.DefaultEtcdAutoCompactionRetention
+	}
+	return []string{
+		"--auto-compaction-mode=periodic",
+		"--auto-compaction-retention=" + retention,
+	}
+}
+
 // buildEtcdArgs constructs the argument list for the etcd binary.
 func buildEtcdArgs(cfg *config.Config, dataDir, token, state string, forceNewCluster bool, sslOpts []string) []string {
 	args := []string{
@@ -552,6 +568,7 @@ func buildEtcdArgs(cfg *config.Config, dataDir, token, state string, forceNewClu
 		"--initial-cluster-token=" + token,
 		"--data-dir=" + dataDir,
 	}
+	args = append(args, etcdCompactionArgs(cfg.EtcdAutoCompactionRetention)...)
 	if forceNewCluster {
 		args = append(args, "--force-new-cluster")
 	}

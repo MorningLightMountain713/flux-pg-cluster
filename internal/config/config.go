@@ -38,6 +38,10 @@ type Config struct {
 	EtcdClientPort     int
 	EtcdPeerPort       int
 
+	// EtcdAutoCompactionRetention is how much keyspace history etcd keeps, as
+	// a Go duration; etcd compacts everything older.
+	EtcdAutoCompactionRetention string
+
 	EtcdHosts          string // comma-separated IP:port pairs (no scheme)
 	PatroniEtcdHosts   string // node-local Patroni endpoints; self uses loopback
 	EtcdInitialCluster string // comma-separated name=URL pairs
@@ -80,6 +84,10 @@ type Config struct {
 	ProxyListenPort     int
 	ProxyHealthInterval int
 }
+
+// DefaultEtcdAutoCompactionRetention is used when ETCD_AUTO_COMPACTION_RETENTION
+// is unset or is not a positive duration.
+const DefaultEtcdAutoCompactionRetention = "1h"
 
 func env(key, def string) string {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
@@ -129,6 +137,7 @@ func FromEnv() *Config {
 		PatroniAPIPort:              envInt("PATRONI_API_PORT", 8008),
 		EtcdClientPort:              envInt("ETCD_CLIENT_PORT", 2379),
 		EtcdPeerPort:                envInt("ETCD_PEER_PORT", 2380),
+		EtcdAutoCompactionRetention: env("ETCD_AUTO_COMPACTION_RETENTION", DefaultEtcdAutoCompactionRetention),
 		AllowNewClusterBootstrap:    envBool("ALLOW_NEW_CLUSTER_BOOTSTRAP", false),
 		AllowAnyNodeBootstrap:       envBool("ALLOW_ANY_NODE_BOOTSTRAP", false),
 		// Automatic creation is opt-in and requires full-deployment empty-state
