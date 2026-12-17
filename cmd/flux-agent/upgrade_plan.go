@@ -70,6 +70,9 @@ type memberAdvert struct {
 	Version   string   `json:"version"`
 	Majors    []string `json:"majors"`
 	DataMajor string   `json:"data_major"`
+	// Target is the major this member's spec asks to upgrade to; empty when
+	// it asks for none.
+	Target string `json:"target,omitempty"`
 }
 
 // upgradeView is one member's observation of the cluster for one cycle.
@@ -263,6 +266,12 @@ func upgradeBlocked(v upgradeView) string {
 		}
 		if a.DataMajor != v.Plan.Run {
 			return fmt.Sprintf("%s holds PostgreSQL %s data, not %s", m, a.DataMajor, v.Plan.Run)
+		}
+		// The spec update that names the target reaches members one at a
+		// time; the upgrade waits until it has reached every member, so no
+		// member is redeployed during it.
+		if a.Target != v.Plan.UpgradeTo {
+			return fmt.Sprintf("%s's spec does not yet ask for PostgreSQL %s", m, v.Plan.UpgradeTo)
 		}
 	}
 	return ""

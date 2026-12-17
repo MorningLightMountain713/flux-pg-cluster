@@ -146,7 +146,7 @@ func runInit(args []string) {
 	}
 	pkglog.Infof("PostgreSQL %s, bin_dir %s, data_dir %s", plan.Run, pgBinDir, dataDir)
 	if plan.UpgradeTo != "" {
-		pkglog.Infof("POSTGRES_MAJOR asks for PostgreSQL %s; the cluster upgrades once every member carries it", plan.UpgradeTo)
+		pkglog.Infof("POSTGRES_MAJOR asks for PostgreSQL %s; the cluster upgrades once every member's spec asks for it and its image carries it", plan.UpgradeTo)
 	}
 	if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
 		pkglog.Fatalf("mkdir patroni dir: %v", err)

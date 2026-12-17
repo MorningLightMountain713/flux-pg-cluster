@@ -7,7 +7,7 @@ var trio = []string{"node-a", "node-b", "node-c"}
 func readyView(me string, primary bool) upgradeView {
 	adverts := map[string]memberAdvert{}
 	for _, m := range trio {
-		adverts[m] = memberAdvert{Majors: []string{"15", "18"}, DataMajor: "15"}
+		adverts[m] = memberAdvert{Majors: []string{"15", "18"}, DataMajor: "15", Target: "18"}
 	}
 	return upgradeView{Me: me, Plan: postgresMajorPlan{Run: "15", UpgradeTo: "18"}, Primary: primary,
 		Healthy: true, Members: trio, Adverts: adverts, Acks: map[string]string{}}
@@ -29,6 +29,11 @@ func TestUpgradeBeginsOnlyOnAHealthyPrimaryWhoseMembersAllCarryTheTarget(t *test
 	v.Adverts["node-c"] = memberAdvert{Majors: []string{"15"}, DataMajor: "15"}
 	if a, _ := decideUpgrade(v); a != actNone {
 		t.Fatalf("a member without the target major must hold the upgrade, got %q", a)
+	}
+	v = readyView("node-a", true)
+	v.Adverts["node-c"] = memberAdvert{Majors: []string{"15", "18"}, DataMajor: "15"}
+	if a, why := decideUpgrade(v); a != actNone || why == "" {
+		t.Fatalf("a member whose spec does not yet name the target must hold the upgrade, got %q", a)
 	}
 	v = readyView("node-a", true)
 	delete(v.Adverts, "node-b")

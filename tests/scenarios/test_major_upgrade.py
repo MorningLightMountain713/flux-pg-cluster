@@ -86,10 +86,7 @@ def deliver_target(cluster, project_dir, compose_cmd, run, *, image=None) -> Non
             services[name]["image"] = image
     override.write_text(json.dumps({"services": services}))
     command = compose_cmd + ["-f", str(override)]
-    # The primary last: the upgrade begins once its member carries the target,
-    # so it begins after every other member was recreated.
-    primary = node_for_member(cluster.get_leader())
-    for name in sorted(BASE_NODES, key=lambda n: n == primary):
+    for name in BASE_NODES:
         run.timeline.mark("spec update", member=name)
         subprocess.run(command + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", name],
                        cwd=project_dir, check=True, capture_output=True)
