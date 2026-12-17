@@ -30,6 +30,12 @@ INCOMPATIBLE = """{:index 0 :type :invoke :process 0 :time 1 :f :txn :value [[:a
 """
 
 
+@pytest.fixture(autouse=True)
+def reset_mock_api():
+    # No cluster: this checks the checker.
+    yield
+
+
 @pytest.fixture(scope="module")
 def elle_image():
     if subprocess.run(["docker", "image", "inspect", ELLE_IMAGE], capture_output=True).returncode != 0:
