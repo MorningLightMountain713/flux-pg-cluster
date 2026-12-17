@@ -20,6 +20,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
@@ -421,6 +422,17 @@ func createCluster(cfg *config.Config, mount, dataDir, confirm, tokenFile string
 	}
 	if !directoryIsEmpty(mount) {
 		return errors.New("the PostgreSQL volume is not strictly empty; refusing reinitialization")
+	}
+	if cfg.FluxAPIURL != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		count, err := fluxapi.New(cfg.FluxAPIURL).InstanceCount(ctx, cfg.AppName)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("read the app's instance count: %w", err)
+		}
+		if problem := clusterSizeProblem(count); problem != "" {
+			return errors.New(problem)
+		}
 	}
 	token, err := os.ReadFile(tokenFile)
 	if err != nil {

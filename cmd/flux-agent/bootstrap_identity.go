@@ -622,6 +622,15 @@ func confirmFreshClusterWithPeers(cfg *config.Config) bool {
 			ips, err = api.ListIPs(ctx, cfg.AppName)
 		}
 		cancel()
+		if err == nil {
+			if problem := clusterSizeProblem(count); problem != "" {
+				pkglog.Errorf("AUTOMATIC BOOTSTRAP BLOCKED: %s", problem)
+				return false
+			}
+			if note := clusterSizeNote(count); note != "" {
+				pkglog.Warnf("%s", note)
+			}
+		}
 		view := unionIPs(ips)
 		var names []string
 		for _, ip := range view {
