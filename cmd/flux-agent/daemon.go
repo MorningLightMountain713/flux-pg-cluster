@@ -136,7 +136,6 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 	if hasQuorum && reconcileMajorUpgrade(cfg, ec) {
 		return
 	}
-	reconcileSyncPriority(cfg, "/etc/patroni/patroni.yml")
 
 	noQuorumCount := 0
 	if data, err := os.ReadFile(noQuorumFile); err == nil {
@@ -443,8 +442,8 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 	setDefault("retry_timeout", cfg.PatroniRetryTimeout)
 	setDefault("maximum_lag_on_failover", cfg.PatroniMaxLag)
 	// Replication durability is the spec's (PATRONI_SYNCHRONOUS_MODE, default
-	// on): a cluster created under asynchronous replication is moved to it too.
-	root["synchronous_mode"] = cfg.PatroniSynchronousMode
+	// quorum): a cluster created under another mode is moved to it too.
+	root["synchronous_mode"] = cfg.PatroniSynchronousModeValue()
 	root["synchronous_mode_strict"] = cfg.PatroniSynchronousModeStrict
 	root["synchronous_node_count"] = cfg.PatroniSynchronousNodeCount
 	setDefault("failsafe_mode", cfg.PatroniFailsafeMode)
@@ -904,6 +903,11 @@ func updatePatroniYAMLHosts(path, hosts string) {
 	}
 	_ = os.WriteFile(path, []byte(strings.Join(out, "\n")), 0o644)
 	reloadPatroni()
+}
+
+// reloadPatroni has supervisord signal Patroni to reload its configuration.
+func reloadPatroni() {
+	supervisorctl("signal", "HUP", "patroni")
 }
 
 func supervisorctl(args ...string) {

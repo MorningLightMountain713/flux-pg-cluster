@@ -48,10 +48,19 @@ def pytest_addoption(parser):
     parser.addoption("--etcd-env", action="append", default=[], metavar="NAME=VALUE",
                      help="An ETCD_* setting for every member's etcd, e.g. ETCD_QUOTA_BACKEND_BYTES=67108864 (repeatable)")
     parser.addoption("--elle-seconds", default="300", help="How long test_consistency injects faults")
-    parser.addoption("--synchronous", action="store_true", help="Run the cluster with synchronous replication")
+    parser.addoption("--replication", choices=("quorum", "on", "off"), default=None,
+                     help="PATRONI_SYNCHRONOUS_MODE for the cluster (the image's default is quorum)")
+    parser.addoption("--synchronous", action="store_true", help="Shorthand for --replication on")
     parser.addoption("--cluster-image", help="Run every member on this image, with its own POSTGRES_MAJOR (e.g. the image production runs today)")
     parser.addoption("--rollout-from-image", help="Image a deployment runs today, rolled onto the image under test (test_release_rollout)")
     parser.addoption("--legacy-from-image", help="Pre-safety auto-bootstrap image for the optional legacy-volume rollout tests")
+
+
+def replication_mode(config) -> str:
+    """The cluster's PATRONI_SYNCHRONOUS_MODE under these options."""
+    if config.getoption("--synchronous"):
+        return "on"
+    return config.getoption("--replication") or "quorum"
 
 
 @pytest.fixture(scope="session")
@@ -70,8 +79,14 @@ def compose_cmd(request) -> list[str]:
     os.environ["TEST_POSTGRES_MAJOR"] = request.config.getoption("--postgres-major")
     if request.config.getoption("--timers") == "production":
         command += ["-f", "tests/compose/timers-production.yml"]
-    if request.config.getoption("--synchronous"):
-        command += ["-f", "tests/compose/synchronous.yml"]
+    mode = replication_mode(request.config)
+    if mode != "quorum":
+        overlay = Path(__file__).parent.parent / ".pytest_cache" / "replication.json"
+        overlay.parent.mkdir(exist_ok=True)
+        overlay.write_text(json.dumps({"services": {
+            f"postgres-node{i}": {"environment": {"PATRONI_SYNCHRONOUS_MODE": mode}} for i in range(1, 4)
+        }}))
+        command += ["-f", str(overlay)]
     cluster_image = request.config.getoption("--cluster-image")
     if cluster_image:
         overlay = Path(__file__).parent.parent / ".pytest_cache" / "cluster-image.json"

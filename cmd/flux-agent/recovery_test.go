@@ -454,7 +454,7 @@ func TestPostgresCredentialSQLIsIdempotentAndEscapesPasswords(t *testing.T) {
 
 func TestEmptyDCSConfigurationKeepsConfiguredDurabilityPolicy(t *testing.T) {
 	cfg := recoveryTestConfig()
-	cfg.PatroniSynchronousMode = true
+	cfg.PatroniSynchronousMode = "on"
 	cfg.PatroniSynchronousModeStrict = true
 	cfg.PatroniSynchronousNodeCount = 2
 	cfg.PatroniFailsafeMode = true
@@ -474,5 +474,28 @@ func TestEmptyDCSConfigurationKeepsConfiguredDurabilityPolicy(t *testing.T) {
 	}
 	if got["synchronous_node_count"] != float64(2) || got["postgresql"].(map[string]interface{})["use_slots"] != true {
 		t.Fatal(raw)
+	}
+}
+
+// The spec's replication mode is applied to a cluster whose DCS holds another,
+// and quorum, the default, reaches Patroni as the string it expects.
+func TestSynchronousModeFollowsTheSpec(t *testing.T) {
+	cfg := recoveryTestConfig()
+	cfg.PatroniSynchronousMode = config.SynchronousMode("")
+	raw, changed, err := mergePatroniRecoveryConfig(`{"synchronous_mode": false}`, cfg)
+	if err != nil || !changed {
+		t.Fatalf("%v %v", changed, err)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["synchronous_mode"] != "quorum" {
+		t.Fatalf("an asynchronous cluster must move to quorum commit: %s", raw)
+	}
+	for in, want := range map[string]string{"": "quorum", "quorum": "quorum", "true": "on", "on": "on", "false": "off", "off": "off"} {
+		if got := config.SynchronousMode(in); got != want {
+			t.Errorf("SynchronousMode(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

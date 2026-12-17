@@ -9,7 +9,8 @@ changes, write latency, which member is the synchronous standby), then kills
 the primary and records the failover: RTO, lost writes, and which member took
 over.
 
-Runs only with ``--network-matrix``.
+Runs only with ``--network-matrix``. Each case requires the steady commit
+latency to follow the nearest replica's round trip, not the farthest's.
 """
 from __future__ import annotations
 
@@ -70,7 +71,7 @@ def _nearest(primary_role: str, topology) -> set[str]:
 
 def _sync_standby(cluster):
     members = (cluster.cluster_status() or {}).get("members", [])
-    return [m["name"] for m in members if m.get("role") == "sync_standby"]
+    return [m["name"] for m in members if m.get("role") in ("sync_standby", "quorum_standby")]
 
 
 @pytest.mark.timeout(1800)
@@ -93,7 +94,12 @@ def test_topology(cluster, faults, pg_password, topology_name, where):
             steady.extra["patroni_primary_changes"] = sum(
                 1 for e in steady.timeline.events if e.get("kind") == "member" and e.get("role") == "primary") - 1
 
-        assert set(standby) <= nearest and standby, f"synchronous standby {standby}, nearest replica {sorted(nearest)}"
+        # A commit waits for the nearest replica: one round trip to it, not to
+        # the farthest.
+        nearest_rtt = min(rtt for (x, y), (rtt, _) in TOPOLOGIES[topology_name].items() if primary_role in (x, y))
+        p50 = steady.results["direct"].latency_p50_ms
+        steady_bound = nearest_rtt * 1.5 + 25
+        assert p50 <= steady_bound, f"commit p50 {p50} ms against the nearest replica's {nearest_rtt} ms RTT"
 
         leader = cluster.get_leader()
         killed = node_for_member(leader)

@@ -8,7 +8,8 @@ run is written to test-results/ with the timeline of every member's role.
 
 RTO is bounded by the Patroni timers in force: the leader key expires after
 ``ttl``, a replica notices within ``loop_wait``, the proxy within its 3 s poll.
-With ``--synchronous`` no acknowledged write may be lost.
+Unless replication is asynchronous (``--replication off``) no acknowledged write
+may be lost.
 """
 from __future__ import annotations
 
@@ -33,7 +34,9 @@ def timers(request):
 
 @pytest.fixture
 def synchronous(request):
-    return request.config.getoption("--synchronous")
+    """Whether replication is synchronous (quorum or on): no acknowledged write may be lost."""
+    from tests.conftest import replication_mode
+    return replication_mode(request.config) != "off"
 
 
 def _failover_bound(timers) -> float:

@@ -72,7 +72,7 @@ type Config struct {
 	PatroniMasterStopTimeout     int
 	PatroniUseSlots              bool
 	PatroniLogLevel              string
-	PatroniSynchronousMode       bool
+	PatroniSynchronousMode       string // quorum, on or off
 	PatroniSynchronousModeStrict bool
 	PatroniSynchronousNodeCount  int
 	PatroniFailsafeMode          bool
@@ -161,7 +161,7 @@ func FromEnv() *Config {
 		PatroniMasterStopTimeout:      envInt("PATRONI_MASTER_STOP_TIMEOUT", 300),
 		PatroniUseSlots:               envBool("PATRONI_USE_SLOTS", false),
 		PatroniLogLevel:               env("PATRONI_LOG_LEVEL", "INFO"),
-		PatroniSynchronousMode:        envBool("PATRONI_SYNCHRONOUS_MODE", true),
+		PatroniSynchronousMode:        SynchronousMode(os.Getenv("PATRONI_SYNCHRONOUS_MODE")),
 		PatroniSynchronousModeStrict:  envBool("PATRONI_SYNCHRONOUS_MODE_STRICT", false),
 		PatroniSynchronousNodeCount:   envInt("PATRONI_SYNCHRONOUS_NODE_COUNT", 1),
 		PatroniFailsafeMode:           envBool("PATRONI_FAILSAFE_MODE", true),
@@ -313,7 +313,7 @@ func (c *Config) applyKV(key, val string) {
 	case "PATRONI_LOG_LEVEL":
 		c.PatroniLogLevel = val
 	case "PATRONI_SYNCHRONOUS_MODE":
-		c.PatroniSynchronousMode = strings.EqualFold(val, "true")
+		c.PatroniSynchronousMode = SynchronousMode(val)
 	case "PATRONI_SYNCHRONOUS_MODE_STRICT":
 		c.PatroniSynchronousModeStrict = strings.EqualFold(val, "true")
 	case "PATRONI_SYNCHRONOUS_NODE_COUNT":
@@ -348,7 +348,7 @@ func (c *Config) WriteClusterEnv() error {
 		fmt.Sprintf("ETCD_PEER_PORT=%d", c.EtcdPeerPort),
 		"POSTGRES_SUPERUSER_PASSWORD=" + shellQuoteValue(c.PostgresSuperuserPassword),
 		"POSTGRES_REPLICATION_PASSWORD=" + shellQuoteValue(c.PostgresReplicationPassword),
-		fmt.Sprintf("PATRONI_SYNCHRONOUS_MODE=%s", strconv.FormatBool(c.PatroniSynchronousMode)),
+		fmt.Sprintf("PATRONI_SYNCHRONOUS_MODE=%s", c.PatroniSynchronousMode),
 		fmt.Sprintf("PATRONI_SYNCHRONOUS_MODE_STRICT=%s", strconv.FormatBool(c.PatroniSynchronousModeStrict)),
 		fmt.Sprintf("PATRONI_SYNCHRONOUS_NODE_COUNT=%d", c.PatroniSynchronousNodeCount),
 		"APP_NAME=" + c.AppName,
@@ -387,4 +387,30 @@ func (c *Config) EtcdProtocol() string {
 		return "https"
 	}
 	return "http"
+}
+
+// SynchronousMode reads PATRONI_SYNCHRONOUS_MODE as Patroni's synchronous_mode:
+// quorum (the default: a commit waits for any one replica, and whichever
+// replica is furthest ahead may take over), on (a commit waits for the
+// synchronous standby, which alone may take over), or off (asynchronous).
+func SynchronousMode(val string) string {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "on", "true", "1", "yes":
+		return "on"
+	case "off", "false", "0", "no":
+		return "off"
+	}
+	return "quorum"
+}
+
+// PatroniSynchronousModeValue is synchronous_mode as Patroni takes it in its
+// configuration: a boolean, or the string quorum.
+func (c *Config) PatroniSynchronousModeValue() interface{} {
+	switch c.PatroniSynchronousMode {
+	case "on":
+		return true
+	case "off":
+		return false
+	}
+	return "quorum"
 }

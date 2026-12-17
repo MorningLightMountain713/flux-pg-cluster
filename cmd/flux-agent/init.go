@@ -396,7 +396,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 		"__POSTGRES_SUPERUSER_PASSWORD__":   escapeYAMLSingle(cfg.PostgresSuperuserPassword),
 		"__POSTGRES_REPLICATION_PASSWORD__": escapeYAMLSingle(cfg.PostgresReplicationPassword),
 		"__SSL_ENABLED__":                   postgresSSL,
-		"__SYNCHRONOUS_MODE__":              strconv.FormatBool(cfg.PatroniSynchronousMode),
+		"__SYNCHRONOUS_MODE__":              fmt.Sprint(cfg.PatroniSynchronousModeValue()),
 		"__SYNCHRONOUS_MODE_STRICT__":       strconv.FormatBool(cfg.PatroniSynchronousModeStrict),
 		"__SYNCHRONOUS_NODE_COUNT__":        strconv.Itoa(cfg.PatroniSynchronousNodeCount),
 		"__PATRONI_FAILSAFE_MODE__":         strconv.FormatBool(cfg.PatroniFailsafeMode),

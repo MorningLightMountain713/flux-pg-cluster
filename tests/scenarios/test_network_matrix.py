@@ -49,8 +49,8 @@ def _etcd_leader_changes(cluster) -> dict[str, int | None]:
 def test_network_cell(cluster, faults, pg_password, rtt_ms, loss_pct, request):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     link = Link(delay_ms=rtt_ms / 2, jitter_ms=rtt_ms / 20, loss_pct=loss_pct)
-    cell = f"rtt{rtt_ms}ms-loss{loss_pct}pct-{request.config.getoption('--timers')}" + (
-        "-sync" if request.config.getoption("--synchronous") else "-async")
+    from tests.conftest import replication_mode
+    cell = f"rtt{rtt_ms}ms-loss{loss_pct}pct-{request.config.getoption('--timers')}-{replication_mode(request.config)}"
     killed = None
     try:
         _shape_all(faults, link)

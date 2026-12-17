@@ -210,7 +210,7 @@ Key Points:
 | `SSL_CERT_VALIDITY_DAYS` | Certificate validity period in days | `3650` |
 | `EXPECTED_POSTGRES_SYSTEM_ID` | Optional explicit database identity constraint. Existing volumes derive their own identity; blank replacements learn and persist it from an authenticated, quorum-backed initialized cluster before cloning. Conflicting or unavailable evidence blocks learning. | empty |
 | `POSTGRES_MAJOR` | The major a new cluster is created at; set above the data's major to upgrade in place ([PostgreSQL majors and upgrades](#postgresql-majors-and-upgrades)) | image default (18) |
-| `PATRONI_SYNCHRONOUS_MODE` | A commit waits for one replica ([Synchronous Replication](#synchronous-replication)) | `true` |
+| `PATRONI_SYNCHRONOUS_MODE` | `quorum`, `on` or `off` ([Synchronous Replication](#synchronous-replication)) | `quorum` |
 | `PATRONI_SYNCHRONOUS_MODE_STRICT` | With no replica reachable, block writes rather than continue asynchronously | `false` |
 | `PATRONI_SYNCHRONOUS_NODE_COUNT` | Replicas a commit waits for | `1` |
 | `ETCD_AUTO_COMPACTION_RETENTION` | Keyspace history etcd keeps before compacting (a duration) | `1h` |
@@ -239,7 +239,6 @@ Key Points:
 | `PATRONI_MASTER_START_TIMEOUT` | Seconds Patroni waits for the primary to start before considering a failover | `300` |
 | `PATRONI_MASTER_STOP_TIMEOUT` | Seconds Patroni waits for the primary to stop cleanly before forcibly terminating it | `300` |
 | `PATRONI_USE_SLOTS` | Whether to use PostgreSQL replication slots. Disabled by default to prevent WAL accumulation when replicas disappear in high-churn Flux deployments. | `false` |
-| `PATRONI_SYNCHRONOUS_MODE` | Enable synchronous replication — every commit waits for at least one replica to acknowledge before returning success. Eliminates data loss on failover but increases write latency and risks write-stall if all replicas go offline. See note below. | `false` |
 | `PATRONI_SYNCHRONOUS_MODE_STRICT` | When `true`, the primary **blocks all writes** if no synchronous replica is available instead of silently falling back to async. Only meaningful when `PATRONI_SYNCHRONOUS_MODE=true`. | `false` |
 | `PATRONI_SYNCHRONOUS_NODE_COUNT` | Number of synchronous replicas required to acknowledge a commit when `PATRONI_SYNCHRONOUS_MODE=true`. Maps to Patroni's `synchronous_node_count`. Has no effect when synchronous mode is disabled. | `1` |
 | `PROXY_ENABLED` | Enable the TCP primary-routing proxy on port 5433. Set to `false` to disable (port 5433 will not be opened). | `true` |
@@ -271,16 +270,25 @@ and a deliberately updated deployment identity.
 
 ### Synchronous Replication
 
-Replication is **synchronous by default**: a commit waits for one replica.
-Under asynchronous replication a partitioned primary, a fast rolling restart
-and back-to-back failovers each lost acknowledged writes in testing; under
-synchronous replication none did.
+Replication is **quorum commit by default** (`PATRONI_SYNCHRONOUS_MODE=quorum`):
+every replica is a voter, a commit waits for any one of them, and whichever
+replica is furthest ahead may take over after a failure. A commit therefore
+costs one round trip to the nearest healthy replica.
 
-| `PATRONI_SYNCHRONOUS_MODE` | `PATRONI_SYNCHRONOUS_MODE_STRICT` | Behavior |
+| `PATRONI_SYNCHRONOUS_MODE` | Commit waits for | After the primary fails |
 |---|---|---|
-| `true` (default) | `false` (default) | a commit waits for one replica; with no replica reachable the primary continues asynchronously |
-| `true` | `true` | a commit waits for one replica; with none reachable writes block |
-| `false` | — | asynchronous: a failover can lose the last acknowledged writes |
+| `quorum` (default) | any one replica (`ANY 1 (…)`) | a voter that is not behind any other voter takes over |
+| `on` | the one synchronous standby Patroni picks | only that standby may take over |
+| `off` | nothing | any replica within `maximum_lag_on_failover`; acknowledged writes can be lost |
+
+With `PATRONI_SYNCHRONOUS_MODE_STRICT=false` (default) a primary with no replica
+reachable keeps accepting writes; with `true` it blocks them.
+
+In testing, asynchronous replication lost acknowledged writes to a partitioned
+primary, a fast rolling restart and back-to-back failovers. `on` lost none but
+could deadlock a failover: a standby that saw a non-synchronous replica slightly
+ahead of it stood down while that replica could not promote. Quorum commit has
+neither fault, and on uneven links its commits wait only for the nearest replica.
 
 The agent applies these settings to Patroni's configuration in etcd every
 cycle, so changing them in the spec changes a running cluster.
