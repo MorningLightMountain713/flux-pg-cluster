@@ -80,14 +80,64 @@ func runBackup(args []string) {
 	pkglog.Infof("backup config: dir=%s interval=%ds retention=%d max_total_bytes=%d",
 		dir, interval, retain, maxBytes)
 
+	// The schedule follows the newest verified dump on this member, checked
+	// every minute: a member that becomes primary dumps as soon as its own
+	// newest dump is an interval old, whenever it was promoted.
+	// A failed dump is retried after backupRetryAfter, not on the next check.
+	var notBefore time.Time
 	for {
-		runBackupCycle(cfg, dir, retain, maxBytes)
-		pkglog.Infof("next backup attempt in %ds", interval)
-		time.Sleep(time.Duration(interval) * time.Second)
+		now := time.Now()
+		if now.After(notBefore) && backupDue(listBackups(dir), now, time.Duration(interval)*time.Second) &&
+			localIsHealthyPrimary(cfg) {
+			if !runBackupCycle(cfg, dir, retain, maxBytes) {
+				notBefore = now.Add(backupRetryAfter)
+				pkglog.Infof("next backup attempt after %s", notBefore.Format(time.RFC3339))
+			}
+		}
+		time.Sleep(backupCheckEvery)
 	}
 }
 
-func runBackupCycle(cfg *config.Config, dir string, retain int, maxBytes int64) {
+const (
+	// backupCheckEvery is how often the agent checks whether a dump is due.
+	backupCheckEvery = time.Minute
+	// backupRetryAfter is how long a failed dump waits before the next try.
+	backupRetryAfter = 15 * time.Minute
+)
+
+// backupDue reports whether a dump is due: none exists, or the newest is at
+// least interval old.
+func backupDue(files []backupFile, now time.Time, interval time.Duration) bool {
+	if len(files) == 0 {
+		return true
+	}
+	return now.Sub(files[0].mod) >= interval
+}
+
+// listBackups returns this member's verified dumps in dir, newest first.
+func listBackups(dir string) []backupFile {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var files []backupFile
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, backupFilePrefix) || !strings.HasSuffix(name, backupFileSuffix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		files = append(files, backupFile{filepath.Join(dir, name), info.ModTime(), info.Size()})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
+	return files
+}
+
+// runBackupCycle takes, verifies and keeps one dump, and reports whether it did.
+func runBackupCycle(cfg *config.Config, dir string, retain int, maxBytes int64) bool {
 	pkglog.Section(fmt.Sprintf("BACKUP CYCLE - %s", time.Now().Format(time.RFC3339)))
 
 	// Gate 1: only a healthy, running primary backs up. This both avoids N
@@ -95,18 +145,18 @@ func runBackupCycle(cfg *config.Config, dir string, retain int, maxBytes int64) 
 	// replica or a cluster with no healthy leader.
 	if !localIsHealthyPrimary(cfg) {
 		pkglog.Infof("skipping backup: this node is not a healthy, running primary")
-		return
+		return false
 	}
 
 	pgDumpAll, err := discoverPgDumpAll()
 	if err != nil {
 		pkglog.Errorf("skipping backup: %v", err)
-		return
+		return false
 	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		pkglog.Errorf("skipping backup: cannot create backup dir %s: %v", dir, err)
-		return
+		return false
 	}
 
 	ts := time.Now().UTC().Format("20060102T150405Z")
@@ -118,21 +168,21 @@ func runBackupCycle(cfg *config.Config, dir string, retain int, maxBytes int64) 
 	if err := writeDump(cfg, pgDumpAll, tmpPath); err != nil {
 		pkglog.Errorf("backup FAILED — keeping previous backups intact: %v", err)
 		_ = os.Remove(tmpPath)
-		return
+		return false
 	}
 
 	// Gate 3: integrity check before we trust this file.
 	if err := verifyDump(tmpPath); err != nil {
 		pkglog.Errorf("backup integrity check FAILED — discarding, keeping previous backups: %v", err)
 		_ = os.Remove(tmpPath)
-		return
+		return false
 	}
 
 	// Atomically promote the verified temp file to its final name.
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		pkglog.Errorf("could not finalize backup: %v", err)
 		_ = os.Remove(tmpPath)
-		return
+		return false
 	}
 	if fi, err := os.Stat(finalPath); err == nil {
 		pkglog.Infof("backup OK: %s (%s)", finalPath, humanBytes(fi.Size()))
@@ -140,6 +190,7 @@ func runBackupCycle(cfg *config.Config, dir string, retain int, maxBytes int64) 
 
 	// Only now do we prune — never before we have a fresh, verified backup.
 	pruneBackups(dir, retain, maxBytes, finalPath)
+	return true
 }
 
 // localIsHealthyPrimary returns true only if the local Patroni reports this node
@@ -285,25 +336,7 @@ type backupFile struct {
 // oldest files until the total size is under maxBytes (0 = unlimited). keepPath
 // (the just-made backup) is never deleted.
 func pruneBackups(dir string, retain int, maxBytes int64, keepPath string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		pkglog.Warnf("prune: read dir: %v", err)
-		return
-	}
-	var files []backupFile
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasPrefix(name, backupFilePrefix) || !strings.HasSuffix(name, backupFileSuffix) {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		files = append(files, backupFile{filepath.Join(dir, name), info.ModTime(), info.Size()})
-	}
-	// newest first
-	sort.Slice(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
+	files := listBackups(dir)
 
 	// 1) Retention count.
 	var kept []backupFile
