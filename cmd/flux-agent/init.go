@@ -175,32 +175,16 @@ func runInit(args []string) {
 	pkglog.Section("INITIALIZATION COMPLETE")
 }
 
-// discoverMyIP replicates entrypoint.sh's IP detection logic, with the
-// hostname-mapping shortcut for known docker-compose containers.
+// discoverMyIP is this member's address: MY_IP when the deployment sets it
+// (the test harness gives each member its container address), otherwise the
+// public address external echo services report.
 func discoverMyIP(cfg *config.Config) (string, error) {
-	host, _ := os.Hostname()
-	// Local testing shortcut: if FLUX_API_URL points at the test mock,
-	// use container hostname mapping.
-	if strings.Contains(cfg.FluxAPIURL, "172.20.0.5") {
-		switch host {
-		case "postgres-cluster-node1":
-			return "172.20.0.10", nil
-		case "postgres-cluster-node2":
-			return "172.20.0.11", nil
-		case "postgres-cluster-node3":
-			return "172.20.0.12", nil
+	if ip := strings.TrimSpace(os.Getenv("MY_IP")); ip != "" {
+		if net.ParseIP(ip) == nil {
+			return "", fmt.Errorf("MY_IP=%q is not an address", ip)
 		}
-		// Unknown hostname — filter for cluster subnet (172.20.x.x) to avoid
-		// picking the Docker default bridge IP when both interfaces are attached.
-		if ip := pickIPInSubnet("172.20."); ip != "" {
-			return ip, nil
-		}
-		if ip := pickFirstNonLoopbackIP(); ip != "" {
-			return ip, nil
-		}
-		return "", errors.New("no IP discovered (local testing mode)")
+		return ip, nil
 	}
-
 	// Production: query external echo services
 	for _, url := range []string{"http://ifconfig.me", "http://ipinfo.io/ip"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -222,24 +206,6 @@ func discoverMyIP(cfg *config.Config) (string, error) {
 		return ip, nil
 	}
 	return "", errors.New("no IP discovered (production mode)")
-}
-
-func pickIPInSubnet(prefix string) string {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return ""
-	}
-	for _, a := range addrs {
-		ip, _, err := net.ParseCIDR(a.String())
-		if err != nil {
-			continue
-		}
-		v4 := ip.To4()
-		if v4 != nil && strings.HasPrefix(v4.String(), prefix) {
-			return v4.String()
-		}
-	}
-	return ""
 }
 
 func pickFirstNonLoopbackIP() string {

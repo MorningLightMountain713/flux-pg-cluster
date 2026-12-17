@@ -221,6 +221,7 @@ class ClusterManager:
 
         for key in unset_env:
             env.pop(key, None)
+        env["MY_IP"] = cfg.ip
 
         try:
             stale = self.docker_client.containers.get(cfg.container_name)
