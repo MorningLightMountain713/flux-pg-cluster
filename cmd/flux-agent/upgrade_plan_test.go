@@ -94,6 +94,10 @@ func TestTheLeaderShutsDownFirstAndReplicasStopOnceTheyHoldItsLastWrite(t *testi
 		t.Fatalf("a replica that never stops aborts the upgrade, got %q", a)
 	}
 	lead.Now = sealed.Updated + 1
+	lead.Acks["node-c"] = "behind"
+	if a, _ := decideUpgrade(lead); a != actAbort {
+		t.Fatalf("a replica that cannot replay StopLSN aborts the upgrade at once, got %q", a)
+	}
 	lead.Acks["node-c"] = "stopped"
 	if a, _ := decideUpgrade(lead); a != actUpgrade {
 		t.Fatalf("got %q", a)

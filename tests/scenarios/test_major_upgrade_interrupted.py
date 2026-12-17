@@ -22,7 +22,7 @@ import pytest
 from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.layout import DATA_DIR
-from tests.helpers.measure import MeasuredRun, node_for_member
+from tests.helpers.measure import MeasuredRun, member_name, node_for_member
 from tests.helpers.mock_api import MockApiClient
 from tests.helpers.workload import TABLE, _analyse
 from tests.scenarios.test_major_upgrade import (
@@ -138,6 +138,48 @@ def test_leader_killed_before_it_seals_aborts_to_the_old_major(
         assert kill.killed, f"the leader was never seen before it sealed: {record}"
         assert record and record["step"] == "aborted", f"upgrade ended at {record}"
         assert "not shut down cleanly" in record.get("error", ""), record
+        cluster.wait_for_healthy(expected_members=3, timeout=900)
+        run.wait_for_writes_after(time.time(), timeout=300)
+        run.settle(10)
+
+    assert not _dcs_paused(cluster), "an aborted upgrade resumes failover"
+    for name in BASE_NODES:
+        assert cluster.get_pg_system_id(name) == old_id, name
+        assert _sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
+    for result in run.results.values():
+        assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+
+
+@pytest.mark.timeout(3600)
+def test_replica_restarted_before_the_seal_aborts_at_once(
+        cluster, faults, project_dir, compose_cmd, pg_password, source_major):
+    """A replica restarted while the leader pauses failover misses the WAL up
+    to StopLSN and its Patroni is held for the step, so it can never replay
+    StopLSN: the upgrade aborts as soon as it says so."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    old_id = cluster.get_pg_system_id("postgres-node1")
+    restarted: dict = {}
+    with MeasuredRun(cluster, pg_password, f"major-upgrade-replica-restarted-{source_major}-to-{TARGET}") as run:
+        run.settle(10)
+        deliver_target(cluster, project_dir, compose_cmd, run)
+
+        def restart_a_replica(record):
+            if restarted or record["step"] != "stopping" or record.get("stop_lsn"):
+                return
+            node = next(n for n in BASE_NODES if member_name(BASE_NODES[n].ip) != record["leader"])
+            container = BASE_NODES[node].container_name
+            run.timeline.mark("fault", action="docker kill and start", member=member_name(BASE_NODES[node].ip))
+            faults.kill(container)
+            time.sleep(5)
+            faults.start(container)
+            restarted.update(node=node, member=member_name(BASE_NODES[node].ip), at=time.time())
+
+        record = watch_upgrade(cluster, run, on_record=restart_a_replica, poll=0.5)
+        assert restarted, f"no replica was restarted before the seal: {record}"
+        aborted_at = time.time()
+        assert record and record["step"] == "aborted", f"upgrade ended at {record}"
+        assert restarted["member"] in record.get("error", "") and "cannot replay" in record["error"], record
+        assert aborted_at - restarted["at"] <= 120, f"aborted {aborted_at - restarted['at']:.0f}s after the restart"
         cluster.wait_for_healthy(expected_members=3, timeout=900)
         run.wait_for_writes_after(time.time(), timeout=300)
         run.settle(10)
