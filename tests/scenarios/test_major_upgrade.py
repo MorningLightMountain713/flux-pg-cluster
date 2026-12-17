@@ -54,6 +54,12 @@ def _sh(cluster, node: str, script: str) -> str:
 
 @pytest.mark.timeout(3600)
 def test_in_place_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major):
+    run_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major, image=None)
+
+
+def run_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major, *, image):
+    """Recreate every member with POSTGRES_MAJOR=TARGET (and on ``image``, when
+    given), wait for the agents to finish the upgrade, and check the result."""
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     old_id = cluster.get_pg_system_id("postgres-node1")
     cluster.exec_sql("CREATE TABLE IF NOT EXISTS upgrade_sentinel (v text)")
@@ -61,7 +67,12 @@ def test_in_place_major_upgrade(cluster, project_dir, compose_cmd, pg_password, 
 
     override = project_dir / ".pytest_cache" / "upgrade-target.json"
     override.parent.mkdir(exist_ok=True)
-    override.write_text(json.dumps({"services": {name: {"environment": {"POSTGRES_MAJOR": TARGET}} for name in BASE_NODES}}))
+    services = {}
+    for name in BASE_NODES:
+        services[name] = {"environment": {"POSTGRES_MAJOR": TARGET}}
+        if image:
+            services[name]["image"] = image
+    override.write_text(json.dumps({"services": services}))
     command = compose_cmd + ["-f", str(override)]
 
     with MeasuredRun(cluster, pg_password, f"major-upgrade-{source_major}-to-{TARGET}") as run:
