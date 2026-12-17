@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -987,4 +988,47 @@ func patroniTimersValid(ttl, loopWait, retryTimeout any) bool {
 	l, ok2 := num(loopWait)
 	r, ok3 := num(retryTimeout)
 	return ok1 && ok2 && ok3 && l+2*r <= t
+}
+
+// applyDCSConfigThroughPeers reconciles Patroni's DCS config through the
+// other members' etcd as this member starts, before its own etcd and Patroni
+// run. Members already running then take the spec's replication mode within
+// a loop: the first member of a release rolled onto an asynchronous cluster
+// moves every member to quorum commit, so no member still running the earlier
+// release acknowledges a write no replica holds while the rest are replaced.
+func applyDCSConfigThroughPeers(cfg *config.Config) {
+	for _, hostPort := range splitCSV(cfg.EtcdHosts) {
+		host, _, err := net.SplitHostPort(hostPort)
+		if err != nil || host == cfg.MyIP {
+			continue
+		}
+		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), hostPort), etcdSSLOpts(cfg))
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		raw, err := ec.Get(ctx, patroniConfigKey(cfg))
+		cancel()
+		if err != nil {
+			pkglog.Warnf("read Patroni DCS config through %s: %v", hostPort, err)
+			continue
+		}
+		if strings.TrimSpace(raw) == "" {
+			return // no cluster config yet: Patroni writes it at bootstrap
+		}
+		merged, changed, err := mergePatroniRecoveryConfig(raw, cfg)
+		if err != nil {
+			pkglog.Warnf("Patroni DCS config through %s: %v", hostPort, err)
+			return
+		}
+		if !changed {
+			return
+		}
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		err = ec.Set(ctx, patroniConfigKey(cfg), merged)
+		cancel()
+		if err != nil {
+			pkglog.Warnf("write Patroni DCS config through %s: %v", hostPort, err)
+			continue
+		}
+		pkglog.Infof("applied this release's Patroni DCS config through %s", hostPort)
+		return
+	}
 }

@@ -132,6 +132,7 @@ func runInit(args []string) {
 		}
 		pkglog.Infof("certificate generation complete")
 	}
+	applyDCSConfigThroughPeers(cfg)
 
 	pkglog.Section("PATRONI CONFIGURATION GENERATION")
 	plan, err := currentPostgresPlan()
