@@ -218,16 +218,33 @@ func runEtcdStart(args []string) {
 	if err := os.MkdirAll(*dataDir, 0o755); err == nil {
 		_ = os.WriteFile(markerFile, []byte("etcd3\n"), 0o644)
 	}
-	if err := syscall.Exec("/usr/bin/etcd", append([]string{"etcd"}, args2...), os.Environ()); err != nil {
-		// fallback: lookup PATH
-		bin, lerr := exec.LookPath("etcd")
-		if lerr != nil {
-			pkglog.Fatalf("etcd binary not found: %v", lerr)
-		}
-		if err := syscall.Exec(bin, append([]string{"etcd"}, args2...), os.Environ()); err != nil {
-			pkglog.Fatalf("exec etcd: %v", err)
+	bin, err := exec.LookPath("etcd")
+	if err != nil {
+		pkglog.Fatalf("etcd binary not found: %v", err)
+	}
+	if err := syscall.Exec(bin, append([]string{"etcd"}, args2...), etcdEnviron(os.Environ(), args2)); err != nil {
+		pkglog.Fatalf("exec etcd: %v", err)
+	}
+}
+
+// etcdEnviron is the environment etcd starts with: the agent's own, without
+// any ETCD_* variable that names a flag the agent also passes. etcd refuses to
+// start when one setting arrives both ways; the agent's flag wins, and every
+// other ETCD_* setting in the spec still reaches etcd.
+func etcdEnviron(environ, args []string) []string {
+	passed := map[string]bool{}
+	for _, a := range args {
+		name, _, _ := strings.Cut(strings.TrimPrefix(a, "--"), "=")
+		passed["ETCD_"+strings.ToUpper(strings.ReplaceAll(name, "-", "_"))] = true
+	}
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		key, _, _ := strings.Cut(kv, "=")
+		if !passed[key] {
+			out = append(out, kv)
 		}
 	}
+	return out
 }
 
 func consumeEmptyDCSRecoveryHint(cfg *config.Config, dataDir, flagFile string,

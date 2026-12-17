@@ -132,3 +132,48 @@ func TestEtcdCompactionRetentionFallsBackToDefault(t *testing.T) {
 		t.Errorf("etcdCompactionArgs(10m) = %v", got)
 	}
 }
+
+func TestEtcdEnvironDropsSettingsTheAgentPassesAsFlags(t *testing.T) {
+	env := etcdEnviron(
+		[]string{"PATH=/bin", "ETCD_AUTO_COMPACTION_RETENTION=1m", "ETCD_QUOTA_BACKEND_BYTES=67108864", "ETCD_DATA_DIR=/x"},
+		[]string{"--auto-compaction-retention=1m", "--data-dir=/var/lib/etcd", "--client-cert-auth"},
+	)
+	want := []string{"PATH=/bin", "ETCD_QUOTA_BACKEND_BYTES=67108864"}
+	if strings.Join(env, " ") != strings.Join(want, " ") {
+		t.Fatalf("got %v, want %v", env, want)
+	}
+}
+
+// etcd refuses to start when a setting arrives both as a flag and in the
+// environment; with the agent's environment it starts.
+func TestEtcdStartsWithAFlagAlsoSetInTheSpec(t *testing.T) {
+	etcd, _ := etcdBinaries(t)
+	args := []string{"--data-dir=" + t.TempDir(), "--auto-compaction-mode=periodic", "--auto-compaction-retention=1h",
+		fmt.Sprintf("--listen-client-urls=http://127.0.0.1:%d", freePort(t)), fmt.Sprintf("--advertise-client-urls=http://127.0.0.1:%d", freePort(t)),
+		fmt.Sprintf("--listen-peer-urls=http://127.0.0.1:%d", freePort(t))}
+	spec := append(os.Environ(), "ETCD_AUTO_COMPACTION_RETENTION=1m")
+	run := func(env []string) string {
+		cmd := exec.Command(etcd, args...)
+		cmd.Env = env
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+		}
+		return out.String()
+	}
+	if out := run(spec); !strings.Contains(out, "conflicting environment variable") {
+		t.Fatalf("etcd should refuse the raw environment; got %s", out)
+	}
+	if out := run(etcdEnviron(spec, args)); strings.Contains(out, "conflicting environment variable") {
+		t.Fatalf("etcd refused the agent's environment: %s", out)
+	}
+}
