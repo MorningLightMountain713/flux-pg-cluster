@@ -193,14 +193,24 @@ func runWALRestore(args []string) {
 	os.Exit(1)
 }
 
-// fetchPeerWAL reads name from peer's archive with pg_read_binary_file over
-// TLS; nil when the peer does not hold it.
+// peerWALQuery reads path from a peer's archive, or returns no row when the
+// peer does not hold it. It uses only pg_stat_file(path, missing_ok) and
+// pg_read_binary_file(path, offset, length, missing_ok), which every major a
+// peer may run has (the two-argument read exists from PostgreSQL 16); the
+// length is the file's size because PostgreSQL 15 allocates it before reading.
+func peerWALQuery(path string) string {
+	return fmt.Sprintf("SELECT encode(pg_read_binary_file(f.path, 0, s.size, true), 'base64') "+
+		"FROM (SELECT '%s'::text AS path) f, pg_stat_file(f.path, true) s WHERE s.size IS NOT NULL", path)
+}
+
+// fetchPeerWAL reads name from peer's archive over TLS; nil when the peer
+// does not hold it.
 func fetchPeerWAL(cfg *config.Config, peer, name string) ([]byte, error) {
 	conn := fmt.Sprintf("host=%s port=%d dbname=postgres user=postgres connect_timeout=5", peer, cfg.HostPostgresPort)
 	if cfg.SSLEnabled {
 		conn += " sslmode=verify-ca sslrootcert=/etc/ssl/cluster/ca/ca.crt"
 	}
-	query := fmt.Sprintf("SELECT encode(pg_read_binary_file('%s', true), 'base64')", filepath.Join(walArchiveDir, name))
+	query := peerWALQuery(filepath.Join(walArchiveDir, name))
 	cmd := exec.Command("psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", conn, "-c", query)
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.PostgresSuperuserPassword)
 	out, err := cmd.Output()
