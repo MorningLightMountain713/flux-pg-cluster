@@ -15,7 +15,7 @@ import time
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
-from tests.helpers.measure import node_for_member
+from tests.helpers.measure import member_name, node_for_member
 from tests.scenarios.test_major_upgrade import _scope
 
 
@@ -42,21 +42,37 @@ def test_replica_without_its_wal_is_cloned_again(cluster, pg_password):
     _set_dcs(cluster, leader, member_slots_ttl=0, parameters={"wal_keep_size": "16MB"})
     time.sleep(15)  # every Patroni applies the DCS config within a loop
     _sh(cluster, replica, "supervisorctl stop patroni")
+
+    # No slot may keep the stopped replica's WAL.
+    slot = member_name(BASE_NODES[replica].ip).replace("-", "_")
+    deadline = time.time() + 120
+    while cluster.exec_sql(f"SELECT count(*) FROM pg_replication_slots WHERE slot_name = '{slot}'") != [(0,)]:
+        cluster.exec_sql(f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots "
+                         f"WHERE slot_name = '{slot}' AND NOT active")
+        assert time.time() < deadline, f"the leader kept slot {slot} for the stopped replica"
+        time.sleep(5)
+
     cluster.exec_sql("CREATE TABLE IF NOT EXISTS stuck_probe (v int, pad text)")
     for _ in range(3):
         cluster.exec_sql("INSERT INTO stuck_probe SELECT g, repeat('x', 200) FROM generate_series(1, 400000) g")
         cluster.exec_sql("CHECKPOINT")
     _sh(cluster, replica, "supervisorctl start patroni")
 
+    # The replica must be starved: the leader no longer has the WAL it asks for.
+    deadline = time.time() + 300
+    while _sh(cluster, replica, "grep -c 'has already been removed' /var/log/supervisor/patroni.err.log") in ("", "0"):
+        assert time.time() < deadline, "the replica was never refused WAL: the test proved nothing"
+        time.sleep(5)
+
     deadline = time.time() + 2400
     reinit = ""
     while time.time() < deadline:
-        status = cluster.patroni_status(replica) or {}
+        state = (cluster.patroni_status(replica) or {}).get("replication_state")
         reinit = _sh(cluster, replica, "grep -c 'REPLICA RECLONE' /var/log/supervisor/updater.out.log")
-        if status.get("state") == "streaming" and reinit not in ("", "0"):
+        if state == "streaming" and reinit not in ("", "0"):
             break
         time.sleep(15)
     assert reinit not in ("", "0"), "the replica was never cloned again"
     cluster.wait_for_healthy(expected_members=3, timeout=600)
     assert cluster.get_pg_system_id(replica) == system_id
-    assert (cluster.patroni_status(replica) or {}).get("state") == "streaming"
+    assert (cluster.patroni_status(replica) or {}).get("replication_state") == "streaming"

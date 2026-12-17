@@ -6,7 +6,7 @@ import (
 )
 
 func TestAReplicaIsStuckOnlyAfterItsWindowWhileItsLeaderRuns(t *testing.T) {
-	base := replicaView{Role: "replica", State: "in archive recovery", SystemID: "7", LeaderUp: true, LeaderSID: "7"}
+	base := replicaView{Role: "replica", ReplicationState: "", SystemID: "7", LeaderUp: true, LeaderSID: "7"}
 	t0 := time.Unix(1_000_000, 0)
 	stuck, since := replicaStuck(base, time.Time{}, t0)
 	if stuck || !since.Equal(t0) {
@@ -18,12 +18,17 @@ func TestAReplicaIsStuckOnlyAfterItsWindowWhileItsLeaderRuns(t *testing.T) {
 	if stuck, _ := replicaStuck(base, since, t0.Add(stuckReplicaAfter)); !stuck {
 		t.Fatal("not stuck after its window")
 	}
+	catching := base
+	catching.ReplicationState = "catchup"
+	if stuck, _ := replicaStuck(catching, since, t0.Add(stuckReplicaAfter)); !stuck {
+		t.Fatal("a receiver that never reaches streaming is stuck after its window")
+	}
 	for name, v := range map[string]replicaView{
-		"streaming":      {Role: "replica", State: "streaming", SystemID: "7", LeaderUp: true, LeaderSID: "7"},
-		"primary":        {Role: "primary", State: "running", SystemID: "7", LeaderUp: true, LeaderSID: "7"},
-		"no leader":      {Role: "replica", State: "starting", SystemID: "7"},
-		"other cluster":  {Role: "replica", State: "starting", SystemID: "8", LeaderUp: true, LeaderSID: "7"},
-		"unknown system": {Role: "replica", State: "starting", LeaderUp: true, LeaderSID: "7"},
+		"streaming":      {Role: "replica", ReplicationState: "streaming", SystemID: "7", LeaderUp: true, LeaderSID: "7"},
+		"primary":        {Role: "primary", SystemID: "7", LeaderUp: true, LeaderSID: "7"},
+		"no leader":      {Role: "replica", SystemID: "7"},
+		"other cluster":  {Role: "replica", SystemID: "8", LeaderUp: true, LeaderSID: "7"},
+		"unknown system": {Role: "replica", LeaderUp: true, LeaderSID: "7"},
 	} {
 		stuck, since := replicaStuck(v, t0, t0.Add(time.Hour))
 		if stuck || !since.IsZero() {

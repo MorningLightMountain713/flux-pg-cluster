@@ -22,17 +22,18 @@ const stuckSinceFile = "/tmp/flux-replica-stuck-since"
 
 // replicaView is what decides whether a replica is stuck.
 type replicaView struct {
-	Role, State string // this member's, from its Patroni
-	SystemID    string // this member's data
-	LeaderUp    bool   // the leader's Patroni reports it running as primary
-	LeaderSID   string // the leader's data
+	Role             string // this member's, from its Patroni
+	ReplicationState string // its WAL receiver's state, "" when it has none
+	SystemID         string // this member's data
+	LeaderUp         bool   // the leader's Patroni reports it running as primary
+	LeaderSID        string // the leader's data
 }
 
 // replicaStuck reports whether this member is a replica of the leader's
-// cluster that has not streamed since since (zero when it has), and returns
-// the since to remember.
+// cluster whose WAL receiver has not been streaming since since (zero when it
+// was), and returns the since to remember.
 func replicaStuck(v replicaView, since, now time.Time) (bool, time.Time) {
-	waiting := v.Role == "replica" && (v.State == "starting" || v.State == "in archive recovery" || v.State == "start failed")
+	waiting := v.Role == "replica" && v.ReplicationState != "streaming"
 	if !waiting || !v.LeaderUp || v.SystemID == "" || v.SystemID != v.LeaderSID {
 		return false, time.Time{}
 	}
@@ -56,7 +57,7 @@ func reconcileStuckReplica(cfg *config.Config) {
 	defer cancel()
 	v := replicaView{}
 	if info, err := pc.GetInfo(ctx, "127.0.0.1"); err == nil {
-		v.Role, v.State, v.SystemID = info.Role, info.State, info.DatabaseSystemIdentifier
+		v.Role, v.ReplicationState, v.SystemID = info.Role, info.ReplicationState, info.DatabaseSystemIdentifier
 	}
 	if c, err := pc.Cluster(ctx, "127.0.0.1"); err == nil {
 		for _, m := range c.Members {
@@ -84,8 +85,8 @@ func reconcileStuckReplica(cfg *config.Config) {
 		return
 	}
 	pkglog.Section("REPLICA RECLONE")
-	pkglog.Warnf("replica %s has not streamed since %s while the leader runs; asking Patroni to clone it again from the leader",
-		v.State, since.UTC().Format(time.RFC3339))
+	pkglog.Warnf("replica has not streamed since %s while the leader runs; asking Patroni to clone it again from the leader",
+		since.UTC().Format(time.RFC3339))
 	if err := pc.Reinitialize(ctx, "127.0.0.1"); err != nil {
 		pkglog.Errorf("reinitialize: %v", err)
 		return

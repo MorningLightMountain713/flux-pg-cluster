@@ -125,6 +125,9 @@ type NodeInfo struct {
 	State                    string `json:"state"`
 	DatabaseSystemIdentifier string `json:"database_system_identifier"`
 	Pause                    bool   `json:"pause"` // the cluster is in maintenance mode
+	// ReplicationState is a replica's WAL receiver state ("streaming" while
+	// it streams from the leader); empty when it has none.
+	ReplicationState string `json:"replication_state"`
 }
 
 // GetInfo fetches the /patroni endpoint and returns the node info.
