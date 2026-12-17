@@ -20,16 +20,14 @@ import pytest
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.measure import MeasuredRun, node_for_member
 
-TIMERS = {
-    "test": {"ttl": 15, "loop_wait": 5},
-    "production": {"ttl": 30, "loop_wait": 10},
-}
 CLIENT_SLACK = 15  # reconnect, proxy poll and connect timeouts
 
 
 @pytest.fixture
-def timers(request):
-    return TIMERS[request.config.getoption("--timers")]
+def timers(cluster):
+    """The Patroni timers the members run, read from a member's environment."""
+    env = dict(item.split("=", 1) for item in cluster._container("postgres-node1").attrs["Config"]["Env"])
+    return {"ttl": int(env["PATRONI_TTL"]), "loop_wait": int(env["PATRONI_LOOP_WAIT"])}
 
 
 @pytest.fixture
