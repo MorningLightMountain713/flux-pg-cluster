@@ -122,7 +122,7 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 	}
 	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
 	defer pc.Close()
-	v.FailoverHeld = !patroniRunning()
+	v.FailoverHeld = !patroniRunning() || fileExists(patroniHeldFile)
 	if info, err := pc.GetInfo(ctx, "127.0.0.1"); err == nil {
 		v.Primary = info.State == "running" && (info.Role == "primary" || info.Role == "master")
 		v.FailoverHeld = v.FailoverHeld || info.Pause

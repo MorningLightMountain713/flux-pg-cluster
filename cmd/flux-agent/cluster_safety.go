@@ -545,7 +545,12 @@ func runRefuseInitDB() {
 	pkglog.Fatalf("Patroni cannot run initdb; use the opt-in all-empty bootstrap policy, flux-agent create-cluster, or restore the pinned cluster")
 }
 
+// patroniHeldFile exists while patroni-start holds Patroni back: this member's
+// Patroni is not running and cannot take over.
+const patroniHeldFile = "/tmp/flux-patroni-held"
+
 func runPatroniStart() {
+	_ = os.Remove(patroniHeldFile)
 	cfg := config.FromEnv()
 	if err := config.LoadClusterEnv(cfg); err != nil {
 		pkglog.Fatalf("load cluster environment: %v", err)
@@ -556,16 +561,19 @@ func runPatroniStart() {
 		}
 		if _, err := expectedSystemID(cfg); err != nil {
 			pkglog.Errorf("Patroni startup blocked: %v", err)
+			_ = os.WriteFile(patroniHeldFile, nil, 0o644)
 			time.Sleep(10 * time.Second)
 			continue
 		}
 		if why := upgradeHoldsPatroni(cfg); why != "" {
 			pkglog.Infof("Patroni startup held: %s", why)
+			_ = os.WriteFile(patroniHeldFile, nil, 0o644)
 			time.Sleep(10 * time.Second)
 			continue
 		}
 		break
 	}
+	_ = os.Remove(patroniHeldFile)
 	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	id, err := ec.ClusterID(ctx)

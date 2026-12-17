@@ -81,7 +81,7 @@ type upgradeView struct {
 	// DCSPaused: Patroni's cluster-wide pause is set in the DCS.
 	DCSPaused bool
 	// FailoverHeld: this member cannot take over: its Patroni reports the
-	// pause, or is not running.
+	// pause, is not running, or is held back by patroni-start.
 	FailoverHeld bool
 	Now          int64 // unix seconds
 }
