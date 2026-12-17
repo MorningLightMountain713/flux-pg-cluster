@@ -248,3 +248,10 @@ func FindByClientIP(members []Member, ipPort string) *Member {
 	}
 	return nil
 }
+
+// EndpointHealthy reports whether the endpoint answers etcd's health check,
+// which needs a committed (linearizable) read and so a quorum.
+func (c *Client) EndpointHealthy(ctx context.Context) bool {
+	_, err := c.run(ctx, 3*time.Second, "endpoint", "health")
+	return err == nil
+}

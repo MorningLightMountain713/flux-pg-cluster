@@ -168,3 +168,18 @@ func (c *Client) Cluster(ctx context.Context, ip string) (*ClusterInfo, error) {
 	}
 	return &info, nil
 }
+
+// Status returns the HTTP status Patroni answers for path on ip.
+func (c *Client) Status(ctx context.Context, ip, path string) (int, error) {
+	url := fmt.Sprintf("%s://%s:%d%s", c.Scheme, ip, c.Port, path)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, nil
+}

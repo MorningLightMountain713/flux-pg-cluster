@@ -125,6 +125,13 @@ WORKDIR /app
 # 5432 = postgres direct, 8008 = patroni REST, 2379/2380 = etcd, 5433 = primary-routing proxy
 EXPOSE 5432 5433 8008 2379 2380
 
+# Healthy once this member's etcd is a healthy voter and Patroni reports it
+# ready (a running leader, or a replica streaming within its lag limit). FluxOS
+# waits for healthy before the next member of the app goes down. A replica that
+# clones a large database stays "starting" until the clone finishes.
+HEALTHCHECK --interval=10s --timeout=10s --start-period=10m --start-interval=2s --retries=3 \
+    CMD ["/app/flux-agent", "healthcheck"]
+
 # Runtime volumes are mounted after the image is built and may hide directories
 # created above or replace them with root-owned mount points. Recreate the
 # Supervisor log directory and make the configured backup directory writable by
