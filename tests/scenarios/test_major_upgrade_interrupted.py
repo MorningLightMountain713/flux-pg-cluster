@@ -169,13 +169,18 @@ def test_upgrade_waits_until_every_member_spec_asks_for_it(
     first = node_for_member(cluster.get_leader())
     _recreate_with_target(project_dir, compose_cmd, [first])
     cluster.wait_for_healthy(expected_members=3, timeout=600)
-    if node_for_member(cluster.get_leader()) != first:
-        leader = cluster.get_leader()
-        out = cluster._container(node_for_member(leader)).exec_run(
-            ["patronictl", "-c", "/etc/patroni/patroni.yml", "switchover", "--leader", leader,
-             "--candidate", member_name(BASE_NODES[first].ip), "--force"], user="postgres")
-        assert out.exit_code == 0, out.output.decode(errors="replace")[-1000:]
-        cluster.wait_for_healthy(expected_members=3, timeout=300)
+    # Under quorum commit Patroni switches over only to a member /sync names.
+    candidate = member_name(BASE_NODES[first].ip)
+    deadline = time.time() + 300
+    while node_for_member(cluster.get_leader()) != first:
+        assert time.time() < deadline, "the member carrying the target never became the primary"
+        if candidate in cluster.synchronous_standbys():
+            leader = cluster.get_leader()
+            cluster._container(node_for_member(leader)).exec_run(
+                ["patronictl", "-c", "/etc/patroni/patroni.yml", "switchover", "--leader", leader,
+                 "--candidate", candidate, "--force"], user="postgres")
+        time.sleep(5)
+    cluster.wait_for_healthy(expected_members=3, timeout=300)
     assert node_for_member(cluster.get_leader()) == first, "the member carrying the target is not the primary"
 
     deadline = time.time() + 90
