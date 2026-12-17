@@ -3,7 +3,8 @@
 Before the leader has shut PostgreSQL down cleanly, its restarted data cannot
 seal the old cluster: the upgrade aborts and every member runs the old major
 again. Once it has recorded its shutdown checkpoint (StopLSN), a restart
-resumes the upgrade to the end. Once it has begun linking, the upgrade fails:
+resumes the upgrade to the end, also while the new major's directory is built
+beside the old one. Once it has begun linking, the upgrade fails:
 nothing starts, failover stays paused, and the kept replica holds every write
 the leader acknowledged, which a throwaway server on a copy of its data shows.
 
@@ -126,6 +127,29 @@ def test_leader_killed_after_it_sealed_resumes_the_upgrade(
                       on_record_for=on_record_for)
     assert kills and kills[0].killed, "the leader was never seen sealed"
     assert not _dcs_paused(cluster), "a finished upgrade resumes failover"
+
+
+@pytest.mark.timeout(3600)
+def test_leader_killed_while_checking_the_new_major_resumes_the_upgrade(
+        cluster, faults, project_dir, compose_cmd, pg_password, source_major):
+    """After the seal the leader builds the new major's directory beside the
+    old one and checks it; a restart then finds the old one active and redoes
+    the step."""
+    kills: list[KillLeaderOnce] = []
+
+    def new_major_present(record) -> bool:
+        if record["step"] != "stopping" or not record.get("stop_lsn"):
+            return False
+        node = node_for_member(record["leader"])
+        return _sh(cluster, node, f"test -f /var/lib/postgresql/data/pg{TARGET}/PG_VERSION && echo yes") == "yes"
+
+    def on_record_for(run):
+        kills.append(KillLeaderOnce(faults, run, new_major_present))
+        return kills[-1]
+
+    run_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major, image=None,
+                      on_record_for=on_record_for)
+    assert kills and kills[0].killed, "the leader was never seen building the new major"
 
 
 @pytest.mark.timeout(3600)

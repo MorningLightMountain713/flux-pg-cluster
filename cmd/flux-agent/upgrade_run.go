@@ -421,6 +421,11 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	if oldDir == "" {
 		oldDir = newDataDir(postgresMount, r.From)
 	}
+	// The old directory stays the active one until the new major is linked,
+	// so a restart part way finds its data while both directories exist.
+	if err := atomicWrite(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(oldDir)+"\n")); err != nil {
+		return err
+	}
 	resetDataDirCache()
 	newDir := newDataDir(postgresMount, r.To)
 	oldBin := filepath.Join(postgresRoot, r.From, "bin")
