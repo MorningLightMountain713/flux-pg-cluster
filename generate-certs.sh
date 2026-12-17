@@ -42,55 +42,32 @@ echo "Cluster IPs: $CLUSTER_IPS"
 # Create certificate directories
 mkdir -p "$CERT_DIR"/{ca,etcd,postgres,patroni}
 
-# Function to generate truly deterministic private key using GnuTLS certtool
+# Generates a private key determined by the passphrase, the service and the
+# cluster name, so every member derives the same keys. The seed is never
+# printed: every key, the CA's included, follows from it. Without certtool's
+# provable generation there is no deterministic key, and the script fails
+# rather than give this member keys its peers do not share.
 generate_deterministic_key() {
     local service=$1
     local keyfile=$2
     local seed="${SSL_PASSPHRASE}-${service}-${APP_NAME}"
-
-    echo "Generating deterministic key for service: $service"
-    echo "Using GnuTLS certtool with provable deterministic generation"
-
-    # Create deterministic seed from passphrase + service + cluster name
-    local seed_hex=$(echo -n "$seed" | openssl dgst -sha256 | awk '{print $2}')
-    echo "Using seed: $seed (hash: ${seed_hex:0:16}...)"
-
-    # Validate seed length (should be 64 hex characters = 256 bits)
+    local seed_hex
+    seed_hex=$(echo -n "$seed" | openssl dgst -sha256 | awk '{print $2}')
     if [ ${#seed_hex} -ne 64 ]; then
-        echo "Error: Seed generation failed - invalid length: ${#seed_hex}"
+        echo "ERROR: key seed for $service has length ${#seed_hex}, not 64" >&2
         exit 1
     fi
-
-    # Use GnuTLS certtool to generate truly deterministic private key
-    if command -v certtool >/dev/null 2>&1; then
-        echo "Generating deterministic RSA private key using certtool"
-
-        # Generate deterministic private key using the proven method
-        certtool --generate-privkey \
-                 --provable \
-                 --seed="$seed_hex" \
-                 --key-type=rsa \
-                 --sec-param=Medium \
-                 --outfile "$keyfile" 2>/dev/null || {
-            echo "Error: certtool key generation failed"
-            # Fallback to OpenSSL if certtool fails
-            echo "Falling back to OpenSSL key generation"
-            openssl genrsa -out "$keyfile" 2048 2>/dev/null
-        }
-
-        echo "Generated truly deterministic RSA key using GnuTLS (hash: ${seed_hex:0:16}...)"
-    else
-        echo "certtool not available, falling back to OpenSSL"
-        # Fallback to OpenSSL with seed
-        local temp_seed_file="/tmp/openssl_seed_$service"
-        echo -n "$seed_hex" | xxd -r -p > "$temp_seed_file" 2>/dev/null || echo -n "$seed_hex" > "$temp_seed_file"
-        RANDFILE="$temp_seed_file" openssl genrsa -out "$keyfile" 2048 2>/dev/null
-        rm -f "$temp_seed_file"
-        echo "Generated RSA key using OpenSSL fallback (hash: ${seed_hex:0:16}...)"
+    if ! command -v certtool >/dev/null 2>&1; then
+        echo "ERROR: certtool is required for deterministic keys" >&2
+        exit 1
     fi
-
+    if ! certtool --generate-privkey --provable --seed="$seed_hex" --key-type=rsa --sec-param=Medium \
+            --outfile "$keyfile" >/dev/null 2>&1; then
+        echo "ERROR: certtool could not generate the $service key" >&2
+        exit 1
+    fi
     chmod 600 "$keyfile"
-    echo "Generated key: $keyfile"
+    echo "Generated deterministic key for $service: $keyfile"
 }
 
 # Function to create certificate signing request with proper SANs
