@@ -72,6 +72,11 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
     system_id = cluster.get_pg_system_id(names[0])
     cluster.exec_sql("CREATE TABLE placement_sentinel (value text)")
     cluster.exec_sql("INSERT INTO placement_sentinel VALUES ('retained')")
+    # The image deployments run today arms the guard where the spec opts in:
+    # every old member records the voting membership before the rollout.
+    for name in names:
+        wait_until(lambda: cluster._container(name).exec_run(["test", "-s", COHORT]).exit_code == 0,
+                   f"{name} on the old image never recorded the voting membership")
 
     for i, name in enumerate(names):
         spec["services"][name]["image"] = new_image
@@ -82,7 +87,8 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
         assert cluster.get_pg_system_id(name) == system_id
         assert cluster.exec_sql("SELECT value FROM placement_sentinel") == [("retained",)]
         if i < len(names) - 1:
-            assert cluster._container(names[0]).exec_run(["test", "!", "-e", COHORT]).exit_code == 0
+            # Mixed images keep the recorded membership.
+            assert cluster._container(names[0]).exec_run(["test", "-s", COHORT]).exit_code == 0
         if i == 0:
             # One API reader has only a partial location list during the rollout.
             client_view(mock_api, initial_ips[0], initial_ips[:2])
