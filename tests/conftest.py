@@ -38,9 +38,15 @@ def pytest_runtest_makereport(item, call):
             container = manager._container(name)
             (target / name).mkdir(parents=True, exist_ok=True)
             (target / name / "docker.log").write_bytes(container.logs(tail=5000))
-            archive = container.exec_run(["sh", "-c", f"tar -cf - /var/log/supervisor $({DATA_DIR})/log 2>/dev/null"])
-            with tarfile.open(fileobj=io.BytesIO(archive.output)) as tar:
+            # The archive API also reads a stopped or killed member.
+            stream, _ = container.get_archive("/var/log/supervisor")
+            with tarfile.open(fileobj=io.BytesIO(b"".join(stream))) as tar:
                 tar.extractall(target / name, filter="data")
+            if container.status == "running":
+                archive = container.exec_run(["sh", "-c", f"tar -cf - $({DATA_DIR})/log 2>/dev/null"])
+                if archive.output:
+                    with tarfile.open(fileobj=io.BytesIO(archive.output)) as tar:
+                        tar.extractall(target / name, filter="data")
         except Exception as exc:
             report.sections.append((name + " logs unavailable", str(exc)))
     for name in manager._all_node_names():
