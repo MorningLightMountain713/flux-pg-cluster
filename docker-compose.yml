@@ -1,4 +1,4 @@
-version: '3.8'
+name: flux-pg-cluster
 
 networks:
   cluster_network:
@@ -27,6 +27,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        UBUNTU_MIRROR: ${UBUNTU_MIRROR:-http://archive.ubuntu.com/ubuntu/}
     env_file:
       - .env
     ports:
@@ -58,6 +60,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        UBUNTU_MIRROR: ${UBUNTU_MIRROR:-http://archive.ubuntu.com/ubuntu/}
     env_file:
       - .env
     ports:
@@ -88,6 +92,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        UBUNTU_MIRROR: ${UBUNTU_MIRROR:-http://archive.ubuntu.com/ubuntu/}
     env_file:
       - .env
     ports:

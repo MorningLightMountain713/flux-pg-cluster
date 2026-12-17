@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -43,6 +44,9 @@ def pytest_addoption(parser):
     parser.addoption("--postgres-major", choices=("15", "16", "17", "18", "19"), default="18", help="PostgreSQL major the test cluster is created at")
     parser.addoption("--upgrade-from-image", help="Pre-update safety-enabled image for the optional rolling package-upgrade test")
     parser.addoption("--timers", choices=("test", "production"), default="test", help="Patroni timers: the suite's fast ones, or a production deployment's")
+    parser.addoption("--network-matrix", action="store_true", help="Run the shaped-link matrix (tests/scenarios/test_network_matrix.py)")
+    parser.addoption("--etcd-env", action="append", default=[], metavar="NAME=VALUE",
+                     help="An ETCD_* setting for every member's etcd, e.g. ETCD_QUOTA_BACKEND_BYTES=67108864 (repeatable)")
     parser.addoption("--synchronous", action="store_true", help="Run the cluster with synchronous replication")
     parser.addoption("--legacy-from-image", help="Pre-safety auto-bootstrap image for the optional legacy-volume rollout tests")
 
@@ -65,6 +69,14 @@ def compose_cmd(request) -> list[str]:
         command += ["-f", "tests/compose/timers-production.yml"]
     if request.config.getoption("--synchronous"):
         command += ["-f", "tests/compose/synchronous.yml"]
+    etcd_env = dict(item.split("=", 1) for item in request.config.getoption("--etcd-env"))
+    if etcd_env:
+        overlay = Path(__file__).parent.parent / ".pytest_cache" / "etcd-env.json"
+        overlay.parent.mkdir(exist_ok=True)
+        overlay.write_text(json.dumps({"services": {
+            f"postgres-node{i}": {"environment": etcd_env} for i in range(1, 4)
+        }}))
+        command += ["-f", str(overlay)]
     return command
 
 

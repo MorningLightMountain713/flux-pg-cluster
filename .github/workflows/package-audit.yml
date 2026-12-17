@@ -20,7 +20,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Install etcd for the etcd tests
+        run: |
+          version="$(sed -n 's/^ARG ETCD_VERSION=//p' Dockerfile)"
+          sum="$(sed -n 's/^ARG ETCD_SHA256_AMD64=//p' Dockerfile)"
+          curl -fsSL "https://github.com/etcd-io/etcd/releases/download/v${version}/etcd-v${version}-linux-amd64.tar.gz" -o /tmp/etcd.tar.gz
+          echo "${sum}  /tmp/etcd.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/etcd.tar.gz -C /usr/local/bin --strip-components=1 "etcd-v${version}-linux-amd64/etcd" "etcd-v${version}-linux-amd64/etcdctl"
       - run: go test -race ./...
+        env:
+          REQUIRE_ETCD: "1"
       - run: go vet ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
@@ -31,15 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: pg14
+          - image: pg
             context: .
-            postgres: "14"
-          - image: pg15
-            context: .
-            postgres: "15"
-          - image: pg18
-            context: .
-            postgres: "18"
+            postgres: "all"
           - image: mock-api
             context: mock-api
             postgres: ""
@@ -49,13 +52,7 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
           BUILD_CONTEXT: ${{ matrix.context }}
-          POSTGRES_MAJOR: ${{ matrix.postgres }}
-        run: |
-          build_args=()
-          if [[ -n "$POSTGRES_MAJOR" ]]; then
-            build_args+=(--build-arg "POSTGRES_MAJOR=$POSTGRES_MAJOR")
-          fi
-          docker build --pull --no-cache "${build_args[@]}" -t "flux-pg-package-audit:$IMAGE" "$BUILD_CONTEXT"
+        run: docker build --pull --no-cache -t "flux-pg-package-audit:$IMAGE" "$BUILD_CONTEXT"
       - name: Verify Patroni API survives stalled clients
         if: matrix.postgres != ''
         env:

@@ -312,6 +312,22 @@ class ClusterManager:
             raise last_err
         raise last_err  # unreachable but satisfies type checker
 
+    def etcd_leader_changes(self, node_name: str) -> Optional[int]:
+        """etcd's count of leader changes seen by this member since it started."""
+        exit_code, output = self._container(node_name).exec_run([
+            "curl", "-s", "--max-time", "5",
+            "--cert", "/etc/ssl/cluster/etcd/client.crt",
+            "--key", "/etc/ssl/cluster/etcd/client.key",
+            "--cacert", "/etc/ssl/cluster/ca/ca.crt",
+            f"https://127.0.0.1:{self._config_for(node_name).etcd_client_port}/metrics",
+        ])
+        if exit_code != 0:
+            return None
+        for line in output.decode(errors="replace").splitlines():
+            if line.startswith("etcd_server_leader_changes_seen_total "):
+                return int(float(line.split()[1]))
+        return None
+
     def etcd_get(self, node_name: str, key: str) -> str:
         """Read an etcd v3 key value from a container."""
         return self.etcd_cmd(node_name, "get", "--print-value-only", key)

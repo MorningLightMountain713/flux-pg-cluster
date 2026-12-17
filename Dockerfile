@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM golang:1.27.4-alpine AS gobuild
 WORKDIR /src
 COPY go.mod ./
@@ -28,6 +29,8 @@ ARG DEFAULT_POSTGRES_MAJOR=18
 ARG VERSION=dev
 ARG TARGETARCH
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 ENV DEBIAN_FRONTEND=noninteractive
 ENV DEFAULT_POSTGRES_MAJOR=${DEFAULT_POSTGRES_MAJOR}
 ENV PATH="/opt/patroni/bin:${PATH}"
@@ -36,8 +39,20 @@ LABEL org.opencontainers.image.version="${VERSION}" \
       runonflux.postgres.majors="${POSTGRES_MAJORS}" \
       runonflux.postgres.default-major="${DEFAULT_POSTGRES_MAJOR}"
 
-# Install system dependencies and the selected PostgreSQL major from PGDG.
-RUN apt-get update && apt-get upgrade -y \
+# The Ubuntu archive mirror the build installs from.
+ARG UBUNTU_MIRROR=http://archive.ubuntu.com/ubuntu/
+
+# PGDG's archive signing key, checked by fingerprint before it is trusted.
+ARG PGDG_KEY_FINGERPRINT=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+
+# System dependencies and every PostgreSQL major from PGDG. The apt cache mounts
+# keep downloaded packages between builds; they are not part of the image.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    sed -i "s#http://archive.ubuntu.com/ubuntu/#${UBUNTU_MIRROR}#" /etc/apt/sources.list.d/ubuntu.sources \
+    && rm -f /etc/apt/apt.conf.d/docker-clean \
+    && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache \
+    && apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
     curl \
     jq \
@@ -56,14 +71,14 @@ RUN apt-get update && apt-get upgrade -y \
     gnutls-bin \
     && curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 60 \
         https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /tmp/postgresql-key.asc \
+    && test "$(gpg --batch --with-colons --show-keys /tmp/postgresql-key.asc | awk -F: '$1 == "fpr" {print $10; exit}')" = "$PGDG_KEY_FINGERPRINT" \
     && gpg --batch --dearmor -o /usr/share/keyrings/postgresql-keyring.gpg /tmp/postgresql-key.asc \
     && rm /tmp/postgresql-key.asc \
     && echo "deb [signed-by=/usr/share/keyrings/postgresql-keyring.gpg] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
         > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        $(for major in ${POSTGRES_MAJORS}; do printf 'postgresql-%s postgresql-client-%s postgresql-%s-pgvector ' "$major" "$major" "$major"; done) \
-    && rm -rf /var/lib/apt/lists/*
+        $(for major in ${POSTGRES_MAJORS}; do printf 'postgresql-%s postgresql-client-%s postgresql-%s-pgvector ' "$major" "$major" "$major"; done)
 
 COPY --from=pythonbuild /opt/patroni /opt/patroni
 

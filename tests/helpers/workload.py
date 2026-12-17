@@ -115,6 +115,8 @@ class WriterResult:
     unacknowledged_present: int
     rto_seconds: float
     longest_gap: tuple[float, float]
+    latency_p50_ms: float
+    latency_p99_ms: float
     errors: dict[str, int] = field(default_factory=dict)
 
 
@@ -153,6 +155,7 @@ def _analyse(ops: list[Op], present: set[int]) -> WriterResult:
         if not op.ok:
             key = op.error.split(":", 1)[0]
             errors[key] = errors.get(key, 0) + 1
+    latencies = sorted((op.done - op.sent) * 1000 for op in acked)
     gap, span = 0.0, (0.0, 0.0)
     for before, after in zip(acked, acked[1:]):
         if after.done - before.done > gap:
@@ -166,5 +169,13 @@ def _analyse(ops: list[Op], present: set[int]) -> WriterResult:
         unacknowledged_present=len(present - acked_seqs),
         rto_seconds=round(gap, 3),
         longest_gap=span,
+        latency_p50_ms=round(_percentile(latencies, 50), 1),
+        latency_p99_ms=round(_percentile(latencies, 99), 1),
         errors=errors,
     )
+
+
+def _percentile(values: list[float], pct: float) -> float:
+    if not values:
+        return 0.0
+    return values[min(len(values) - 1, int(len(values) * pct / 100))]

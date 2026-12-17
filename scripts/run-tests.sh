@@ -10,5 +10,5 @@ docker build -q -t flux-pg-cluster-test-runner -f "$repo/tests/runner/Dockerfile
 exec docker run --rm --network host \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$repo:$repo" -w "$repo" \
-  -e PYTHONDONTWRITEBYTECODE=1 \
+  -e PYTHONDONTWRITEBYTECODE=1 -e UBUNTU_MIRROR \
   flux-pg-cluster-test-runner python -m pytest "$@"
