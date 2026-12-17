@@ -46,11 +46,11 @@ def test_member_whose_rewind_fails_is_cloned_again(cluster, faults, pg_password)
     faults.partition(BASE_NODES[old].container_name, peers)
     try:
         threading.Thread(target=diverging_write, daemon=True).start()
+        # The isolated member still answers the test with its own stale view,
+        # so the new leader is read from the members it was cut off from.
         deadline = time.time() + 300
-        while True:
-            leader = cluster.get_leader()
-            if leader and node_for_member(leader) != old:
-                break
+        while not any((cluster.patroni_status(n) or {}).get("role") in ("primary", "master")
+                      for n in BASE_NODES if n != old):
             assert time.time() < deadline, "no new leader while the primary was partitioned"
             time.sleep(2)
         cluster.exec_sql("INSERT INTO rewind_probe VALUES (-1)")  # the new leader's timeline moves on
