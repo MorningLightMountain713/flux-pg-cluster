@@ -131,7 +131,9 @@ func probePrimary(ctx context.Context, cfg *config.Config, primaryIP *atomic.Val
 		primaryIP.Store("")
 		return
 	}
-	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// An unreachable member costs the whole timeout, and until the probe ends a
+	// cut-off proxy still routes to its old primary.
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	clients := newPatroniProbeClients(&probeCfg)
 	defer clients.close()
