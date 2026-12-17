@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -146,6 +147,58 @@ def test_leader_killed_before_it_seals_aborts_to_the_old_major(
     for name in BASE_NODES:
         assert cluster.get_pg_system_id(name) == old_id, name
         assert _sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
+    for result in run.results.values():
+        assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+
+
+def _recreate_with_target(project_dir, compose_cmd, names) -> None:
+    override = Path(project_dir) / ".pytest_cache" / "upgrade-target.json"
+    override.parent.mkdir(exist_ok=True)
+    override.write_text(json.dumps({"services": {n: {"environment": {"POSTGRES_MAJOR": TARGET}} for n in names}}))
+    for name in names:
+        subprocess.run(compose_cmd + ["-f", str(override), "up", "-d", "--no-deps", "--no-build", "--force-recreate", name],
+                       cwd=project_dir, check=True, capture_output=True)
+
+
+@pytest.mark.timeout(3600)
+def test_upgrade_waits_until_every_member_spec_asks_for_it(
+        cluster, project_dir, compose_cmd, pg_password, source_major):
+    """A spec update reaches members one at a time; the primary's member
+    carrying the target while the others do not yet must not begin it."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    first = node_for_member(cluster.get_leader())
+    _recreate_with_target(project_dir, compose_cmd, [first])
+    cluster.wait_for_healthy(expected_members=3, timeout=600)
+    if node_for_member(cluster.get_leader()) != first:
+        leader = cluster.get_leader()
+        out = cluster._container(node_for_member(leader)).exec_run(
+            ["patronictl", "-c", "/etc/patroni/patroni.yml", "switchover", "--leader", leader,
+             "--candidate", member_name(BASE_NODES[first].ip), "--force"], user="postgres")
+        assert out.exit_code == 0, out.output.decode(errors="replace")[-1000:]
+        cluster.wait_for_healthy(expected_members=3, timeout=300)
+    assert node_for_member(cluster.get_leader()) == first, "the member carrying the target is not the primary"
+
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        assert _record(cluster) is None, "the upgrade began before every member's spec asked for it"
+        time.sleep(5)
+    # Held by the rule, not by anything else: the cluster stayed healthy and
+    # the primary's agent named the members whose spec lacks the target.
+    cluster.wait_for_healthy(expected_members=3, timeout=60)
+    log = _sh(cluster, first, "cat /var/log/supervisor/updater.out.log")
+    assert "spec does not yet ask for PostgreSQL" in log, log[-2000:]
+
+    others = [n for n in BASE_NODES if n != first]
+    with MeasuredRun(cluster, pg_password, f"major-upgrade-staggered-{source_major}-to-{TARGET}") as run:
+        run.settle(10)
+        _recreate_with_target(project_dir, compose_cmd, others)
+        record = watch_upgrade(cluster, run)
+        assert record and record["step"] == "done", f"upgrade ended at {record}"
+        cluster.wait_for_healthy(expected_members=3, timeout=900)
+        run.wait_for_writes_after(time.time(), timeout=300)
+        run.settle(10)
+    for name in BASE_NODES:
+        assert _sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == TARGET, name
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
 
