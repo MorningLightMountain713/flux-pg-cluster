@@ -260,6 +260,14 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
 	}
 	newSID := control["Database system identifier"]
+	// Patroni logs in to the new cluster before it applies its own rules, as
+	// at a normal creation.
+	if err := os.WriteFile(filepath.Join(newDir, "pg_hba.conf"), []byte(strings.Join(requiredPatroniHBA, "\n")+"\n"), 0o600); err != nil {
+		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
+	}
+	if err := copyOwnership(oldDir, filepath.Join(newDir, "pg_hba.conf")); err != nil {
+		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
+	}
 	if err := carryAgentState(cfg, oldDir, newDir, r.FromSystemID, newSID); err != nil {
 		return setStep(cfg, ec, raw, r2, stepFailed, "carry the agent's state: "+err.Error())
 	}
@@ -279,10 +287,7 @@ func startNewMajor(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	newDir := newDataDir(postgresMount, r.To)
 	newBin := filepath.Join(postgresRoot, r.To, "bin")
 	if !patroniRunning() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := ec.RMRecursive(ctx, "/patroni/"+cfg.PatroniScope+"/")
-		cancel()
-		if err != nil {
+		if err := clearPatroniIdentity(cfg, ec); err != nil {
 			return fmt.Errorf("clear Patroni's state for the old identity: %w", err)
 		}
 		if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, newBin, newDir); err != nil {
@@ -570,4 +575,24 @@ func upgradeHoldsPatroni(cfg *config.Config) string {
 		return fmt.Sprintf("the major upgrade to %s is at %s", r.To, r.Step)
 	}
 	return ""
+}
+
+// clearPatroniIdentity removes Patroni's DCS keys that belong to the old
+// system identifier, so Patroni initialises them from the upgraded data. Its
+// dynamic configuration (/config: parameters, pg_hba, timers) is kept.
+func clearPatroniIdentity(cfg *config.Config, ec *etcdmgr.Client) error {
+	prefix := "/patroni/" + cfg.PatroniScope + "/"
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, key := range []string{"initialize", "leader", "history", "status", "failover", "sync", "failsafe"} {
+		if err := ec.RM(ctx, prefix+key); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []string{"members/", "optime/"} {
+		if err := ec.RMRecursive(ctx, prefix+dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
