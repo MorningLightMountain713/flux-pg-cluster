@@ -1,0 +1,45 @@
+name: Point a tag at a version
+
+# Moves a moving tag (latest, latest-pg15, latest-pg18, ...) onto a published
+# version. Every app on that tag redeploys onto the version within about 6 hours,
+# so this is run by hand, deliberately, after the version has been proven.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published version, e.g. 2.0.0"
+        required: true
+      tag:
+        description: "Tag to move, e.g. latest-pg15"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  point:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4.8.0
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Point the tag
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "only a release version can be pointed at, not $VERSION" >&2
+            exit 1
+          fi
+          if [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "$TAG is a version tag; version tags never move" >&2
+            exit 1
+          fi
+          docker buildx imagetools create -t "runonflux/flux-pg-cluster:$TAG" "runonflux/flux-pg-cluster:$VERSION"

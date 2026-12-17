@@ -1,60 +1,60 @@
 name: Docker Image CI
 
+# Publishes each VERSION once, as an immutable tag. FluxOS redeploys a running
+# component whenever its tag names a new digest (every 6 h per node, in no
+# coordinated order), so a published version is never overwritten. Moving an
+# existing tag such as latest-pg15 onto a version is a separate, manual run of
+# the "Point a tag at a version" workflow.
+
 on:
   push:
     branches: [ "master", "development" ]
-  pull_request:
-    types: [closed]
-    branches: [ "master", "development" ]
+
+permissions:
+  contents: read
 
 jobs:
-
-  push_to_registry:
-    name: Push Docker image (${{ matrix.postgres_major }})
-    if: github.event.pull_request.merged == true || github.event_name == 'push'
+  publish:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - postgres_major: "14"
-            tag_suffix: ""
-          - postgres_major: "15"
-            tag_suffix: "-pg15"
-          - postgres_major: "18"
-            tag_suffix: "-pg18"
     steps:
       - name: Check out the repo
         uses: actions/checkout@v7.0.1
 
       - name: Read image version
         id: version
-        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+        run: |
+          version="$(cat VERSION)"
+          if [[ "${{ github.ref }}" == "refs/heads/development" ]]; then
+            version="${version}-dev.${GITHUB_SHA::12}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4.6.0
+        uses: docker/login-action@v4.8.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Determine Docker tag
-        id: tag
+      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Refuse to overwrite a published version
+        env:
+          TAG: runonflux/flux-pg-cluster:${{ steps.version.outputs.version }}
         run: |
-          if [[ "${{ github.ref }}" == "refs/heads/master" ]]; then
-            echo "base=latest" >> "$GITHUB_OUTPUT"
-          elif [[ "${{ github.ref }}" == "refs/heads/development" ]]; then
-            echo "base=dev" >> "$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already published; raise VERSION to publish a change" >&2
+            exit 1
           fi
 
-      - name: Build and push Docker image
+      - name: Build and push
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           pull: true
-          no-cache: true
           push: true
           labels: org.opencontainers.image.revision=${{ github.sha }}
           build-args: |
-            POSTGRES_MAJOR=${{ matrix.postgres_major }}
             VERSION=${{ steps.version.outputs.version }}
-          tags: runonflux/flux-pg-cluster:${{ steps.tag.outputs.base }}${{ matrix.tag_suffix }}
+          tags: runonflux/flux-pg-cluster:${{ steps.version.outputs.version }}

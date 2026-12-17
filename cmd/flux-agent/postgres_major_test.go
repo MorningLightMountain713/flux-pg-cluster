@@ -9,7 +9,7 @@ import (
 )
 
 func TestPlanPostgresMajor(t *testing.T) {
-	carried := []string{"15", "16", "17", "18", "19"}
+	carried := []string{"14", "15", "16", "17", "18", "19"}
 	cases := []struct {
 		name                          string
 		data, requested, imageDefault string
@@ -22,13 +22,16 @@ func TestPlanPostgresMajor(t *testing.T) {
 		{name: "spec naming the data's major plans no upgrade", data: "17", requested: "17", imageDefault: "18", want: postgresMajorPlan{Run: "17"}},
 		{name: "spec naming a higher major plans an upgrade", data: "15", requested: "18", imageDefault: "18", want: postgresMajorPlan{Run: "15", UpgradeTo: "18"}},
 		{name: "a downgrade is refused", data: "18", requested: "15", imageDefault: "18", refused: "downgrade"},
-		{name: "data on a major the image lacks is refused", data: "14", imageDefault: "18", refused: "data directory holds PostgreSQL 14"},
+		{name: "existing data past end of life still runs", data: "14", imageDefault: "18", want: postgresMajorPlan{Run: "14"}},
+		{name: "existing data past end of life can be upgraded", data: "14", requested: "18", imageDefault: "18", want: postgresMajorPlan{Run: "14", UpgradeTo: "18"}},
+		{name: "data on a major the image lacks is refused", data: "13", imageDefault: "18", refused: "data directory holds PostgreSQL 13"},
 		{name: "an upgrade target the image lacks is refused", data: "15", requested: "20", imageDefault: "18", refused: "asks for PostgreSQL 20"},
-		{name: "a new cluster on a major the image lacks is refused", requested: "14", imageDefault: "18", refused: "new cluster needs PostgreSQL 14"},
+		{name: "a new cluster on a major the image lacks is refused", requested: "13", imageDefault: "18", refused: "new cluster needs PostgreSQL 13"},
+		{name: "a new cluster past end of life is refused", requested: "14", imageDefault: "18", refused: "past end of life"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := planPostgresMajor(tc.data, tc.requested, tc.imageDefault, carried)
+			got, err := planPostgresMajor(tc.data, tc.requested, tc.imageDefault, "15", carried)
 			if tc.refused != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.refused) {
 					t.Fatalf("want refusal containing %q, got plan %+v err %v", tc.refused, got, err)
@@ -46,7 +49,7 @@ func TestPlanPostgresMajor(t *testing.T) {
 }
 
 func TestPlanPostgresMajorNeedsABinary(t *testing.T) {
-	if _, err := planPostgresMajor("", "", "18", nil); err == nil {
+	if _, err := planPostgresMajor("", "", "18", "15", nil); err == nil {
 		t.Fatal("an image with no PostgreSQL must be refused")
 	}
 }

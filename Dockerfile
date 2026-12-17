@@ -21,10 +21,13 @@ RUN python3 -m venv /opt/patroni \
 
 FROM ubuntu:24.04
 
-# Every supported PostgreSQL major is installed side by side: existing data runs
-# on its own major and pg_upgrade needs the old and new binaries together. A new
-# cluster is created at the spec's POSTGRES_MAJOR, or at DEFAULT_POSTGRES_MAJOR.
-ARG POSTGRES_MAJORS="15 16 17 18 19"
+# Every PostgreSQL major a deployment may hold is installed side by side: existing
+# data runs on its own major, and pg_upgrade needs the old and new binaries
+# together. A new cluster is created at the spec's POSTGRES_MAJOR, or at
+# DEFAULT_POSTGRES_MAJOR, and never below OLDEST_NEW_CLUSTER_MAJOR (14 is past
+# end of life and is carried only to run existing data and upgrade it).
+ARG POSTGRES_MAJORS="14 15 16 17 18 19"
+ARG OLDEST_NEW_CLUSTER_MAJOR=15
 ARG DEFAULT_POSTGRES_MAJOR=18
 ARG VERSION=dev
 ARG TARGETARCH
@@ -33,6 +36,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV DEFAULT_POSTGRES_MAJOR=${DEFAULT_POSTGRES_MAJOR}
+ENV OLDEST_NEW_CLUSTER_MAJOR=${OLDEST_NEW_CLUSTER_MAJOR}
 ENV PATH="/opt/patroni/bin:${PATH}"
 
 LABEL org.opencontainers.image.version="${VERSION}" \

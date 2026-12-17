@@ -25,8 +25,9 @@ type postgresMajorPlan struct {
 // image's default. An upgrade is planned only when the spec names a higher
 // major explicitly (requested); a lower requested major is refused, because a
 // downgrade is a dump and restore. Without data, a new cluster is created at
-// requested, or at the image's default when the spec names none.
-func planPostgresMajor(dataMajor, requested, imageDefault string, available []string) (postgresMajorPlan, error) {
+// requested, or at the image's default when the spec names none, and never
+// below oldestNew: a major past end of life runs existing data only.
+func planPostgresMajor(dataMajor, requested, imageDefault, oldestNew string, available []string) (postgresMajorPlan, error) {
 	carried := map[string]bool{}
 	for _, major := range available {
 		carried[major] = true
@@ -47,6 +48,9 @@ func planPostgresMajor(dataMajor, requested, imageDefault string, available []st
 		}
 		if err := need(major, "a new cluster needs"); err != nil {
 			return postgresMajorPlan{}, err
+		}
+		if majorNumber(major) < majorNumber(oldestNew) {
+			return postgresMajorPlan{}, fmt.Errorf("a new cluster cannot be created at PostgreSQL %s, which is past end of life; use %s or later", major, oldestNew)
 		}
 		return postgresMajorPlan{Run: major}, nil
 	}
@@ -96,7 +100,8 @@ func dataPostgresMajor(dataDir string) (string, error) {
 }
 
 // currentPostgresPlan plans from this container's PGDATA, the spec's
-// POSTGRES_MAJOR and the image's DEFAULT_POSTGRES_MAJOR.
+// POSTGRES_MAJOR and the image's DEFAULT_POSTGRES_MAJOR and
+// OLDEST_NEW_CLUSTER_MAJOR.
 func currentPostgresPlan() (postgresMajorPlan, error) {
 	dataMajor, err := dataPostgresMajor(postgresDataDir)
 	if err != nil {
@@ -106,6 +111,7 @@ func currentPostgresPlan() (postgresMajorPlan, error) {
 		dataMajor,
 		strings.TrimSpace(os.Getenv("POSTGRES_MAJOR")),
 		strings.TrimSpace(os.Getenv("DEFAULT_POSTGRES_MAJOR")),
+		strings.TrimSpace(os.Getenv("OLDEST_NEW_CLUSTER_MAJOR")),
 		availablePostgresMajors(postgresRoot),
 	)
 }
