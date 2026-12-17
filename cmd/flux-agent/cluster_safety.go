@@ -87,6 +87,20 @@ type clusterHistory struct {
 	Scope    string   `json:"scope"`
 	SystemID string   `json:"system_id"`
 	Members  []string `json:"members"`
+	// Lineage holds the system identifiers this cluster had before major
+	// upgrades gave it a new one, oldest first.
+	Lineage []string `json:"lineage,omitempty"`
+}
+
+// historyVersion is written by this agent; version 1 histories have no lineage.
+const historyVersion = 2
+
+func validHistoryVersion(v int) bool { return v == 1 || v == historyVersion }
+
+// identityAccepts reports whether an identity pinned before a major upgrade,
+// or the cluster's current one, names the cluster h describes.
+func identityAccepts(pin string, h clusterHistory) bool {
+	return pin == h.SystemID || containsString(h.Lineage, pin)
 }
 
 func historyPath(dataDir string) string { return filepath.Join(dataDir, ".flux-agent", "cluster.json") }
@@ -100,7 +114,7 @@ func readHistory(dataDir string) (clusterHistory, error) {
 	if err := json.Unmarshal(b, &h); err != nil {
 		return h, err
 	}
-	if h.Version != 1 || !validSystemID(h.SystemID) || h.App == "" || h.Scope == "" {
+	if !validHistoryVersion(h.Version) || !validSystemID(h.SystemID) || h.App == "" || h.Scope == "" {
 		return h, errors.New("invalid persisted cluster identity")
 	}
 	return h, nil
@@ -175,7 +189,7 @@ func expectedSystemIDAt(cfg *config.Config, dataDir string) (string, error) {
 		if h.App != cfg.AppName || h.Scope != cfg.PatroniScope {
 			return "", errors.New("persisted cluster app/scope mismatch")
 		}
-		if id != "" && id != h.SystemID {
+		if id != "" && !identityAccepts(id, h) {
 			return "", errors.New("deployment identity conflicts with persisted cluster identity; preserve data and restore the correct deployment configuration")
 		}
 		id = h.SystemID
@@ -218,7 +232,7 @@ func rememberClusterAt(cfg *config.Config, dataDir string, ips []string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	h = clusterHistory{Version: 1, App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Members: unionIPs(h.Members, ips)}
+	h = clusterHistory{Version: historyVersion, App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Members: unionIPs(h.Members, ips), Lineage: h.Lineage}
 	b, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err

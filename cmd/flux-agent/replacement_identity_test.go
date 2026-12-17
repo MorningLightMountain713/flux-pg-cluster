@@ -131,7 +131,7 @@ func TestReplacementLearningPersistsWithoutDeploymentPin(t *testing.T) {
 	if _, err := expectedSystemIDAt(cfg, data); !errors.Is(err, errUnknownIdentity) {
 		t.Fatalf("empty replacement: %v", err)
 	}
-	if err := saveReplacementIdentity(cfg, data, marker, testSystemID, []string{"10.0.0.1"}); err != nil {
+	if err := saveReplacementIdentity(cfg, data, marker, testSystemID, []string{"10.0.0.1"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !directoryIsEmpty(data) {
@@ -161,7 +161,7 @@ func TestReplacementLearningPreservesPartialOrConflictingState(t *testing.T) {
 			case "deployment":
 				cfg.ExpectedSystemID = "7658016226426196167"
 			case "history", "scope":
-				if err := saveReplacementIdentity(cfg, data, marker, "7658016226426196167", nil); err != nil {
+				if err := saveReplacementIdentity(cfg, data, marker, "7658016226426196167", nil, nil); err != nil {
 					t.Fatal(err)
 				}
 				cfg.ExpectedSystemID = ""
@@ -174,7 +174,7 @@ func TestReplacementLearningPreservesPartialOrConflictingState(t *testing.T) {
 				}
 			}
 			before, _ := os.ReadFile(marker)
-			if err := saveReplacementIdentity(cfg, data, marker, testSystemID, nil); err == nil {
+			if err := saveReplacementIdentity(cfg, data, marker, testSystemID, nil, nil); err == nil {
 				t.Fatal("unsafe identity accepted")
 			}
 			after, _ := os.ReadFile(marker)

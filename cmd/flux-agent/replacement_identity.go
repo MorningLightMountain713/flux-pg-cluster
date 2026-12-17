@@ -46,10 +46,10 @@ func restoreReplacementIdentity(cfg *config.Config, path string) error {
 	if err := json.Unmarshal(b, &h); err != nil {
 		return fmt.Errorf("replacement history: %w", err)
 	}
-	if h.Version != 1 || h.App != cfg.AppName || h.Scope != cfg.PatroniScope || !validSystemID(h.SystemID) {
+	if !validHistoryVersion(h.Version) || h.App != cfg.AppName || h.Scope != cfg.PatroniScope || !validSystemID(h.SystemID) {
 		return errors.New("replacement history belongs to an invalid or different cluster")
 	}
-	if cfg.ExpectedSystemID != "" && cfg.ExpectedSystemID != h.SystemID {
+	if cfg.ExpectedSystemID != "" && !identityAccepts(cfg.ExpectedSystemID, h) {
 		return errors.New("deployment identity conflicts with remembered replacement identity")
 	}
 	cfg.ExpectedSystemID = h.SystemID
@@ -57,7 +57,9 @@ func restoreReplacementIdentity(cfg *config.Config, path string) error {
 	return nil
 }
 
-func saveReplacementIdentity(cfg *config.Config, dataDir, path, id string, peers []string) error {
+// saveReplacementIdentity remembers the identity an empty member learned.
+// lineage lists the identities the cluster had before major upgrades.
+func saveReplacementIdentity(cfg *config.Config, dataDir, path, id string, peers, lineage []string) error {
 	if !directoryIsEmpty(dataDir) || !validSystemID(id) {
 		return errors.New("only a strictly empty replacement may learn a valid identity")
 	}
@@ -65,10 +67,10 @@ func saveReplacementIdentity(cfg *config.Config, dataDir, path, id string, peers
 	if err := restoreReplacementIdentity(&copyCfg, path); err != nil {
 		return err
 	}
-	if copyCfg.ExpectedSystemID != "" && copyCfg.ExpectedSystemID != id {
+	h := clusterHistory{Version: historyVersion, App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Members: peers, Lineage: lineage}
+	if copyCfg.ExpectedSystemID != "" && !identityAccepts(copyCfg.ExpectedSystemID, h) {
 		return errors.New("refusing to replace an existing cluster identity")
 	}
-	h := clusterHistory{Version: 1, App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Members: peers}
 	b, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err
@@ -270,7 +272,7 @@ func learnReplacementIdentity(ctx context.Context, cfg *config.Config, seed *etc
 	if err != nil || current != p {
 		return "", errors.New("replacement authority changed during verification")
 	}
-	if err := saveReplacementIdentity(cfg, postgresMount, replacementIdentityFile, p.SystemID, ips); err != nil {
+	if err := saveReplacementIdentity(cfg, postgresMount, replacementIdentityFile, p.SystemID, ips, nil); err != nil {
 		return "", err
 	}
 	// Patroni starts as postgres and cannot traverse etcd's private directory.
