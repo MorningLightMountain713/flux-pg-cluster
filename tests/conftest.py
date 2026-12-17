@@ -59,7 +59,6 @@ def pytest_runtest_makereport(item, call):
 def pytest_addoption(parser):
     parser.addoption("--skip-image-build", action="store_true", help="Reuse images already built from the current runtime source")
     parser.addoption("--postgres-major", choices=("14", "15", "16", "17", "18", "19"), default="18", help="PostgreSQL major the test cluster is created at (14 only for an image that runs it, e.g. --cluster-image or --rollout-from-image)")
-    parser.addoption("--upgrade-from-image", help="Pre-update safety-enabled image for the optional rolling package-upgrade test")
     parser.addoption("--timers", choices=("test", "production"), default="test", help="Patroni timers: the suite's fast ones, or a production deployment's")
     parser.addoption("--network-matrix", action="store_true", help="Run the shaped-link matrix (tests/scenarios/test_network_matrix.py)")
     parser.addoption("--etcd-env", action="append", default=[], metavar="NAME=VALUE",

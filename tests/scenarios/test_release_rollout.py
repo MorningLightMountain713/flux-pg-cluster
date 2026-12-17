@@ -127,6 +127,10 @@ def test_rollout_onto_release(cluster, project_dir, compose_cmd, running_cluster
 
     assert cluster.etcd_cmd("postgres-node1", "member", "list") == members
     assert all("3.6." in v for v in versions.values()), versions
+    release = (project_dir / "VERSION").read_bytes().strip()
+    for name in BASE_NODES:
+        agent = cluster._container(name).exec_run(["/app/flux-agent", "version"])
+        assert agent.exit_code == 0 and agent.output.strip() == release, f"{name} runs agent {agent.output!r}"
     assert '"version":"3.6.' in run.extra["etcd_cluster_version"].replace(" ", "")
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"

@@ -11,7 +11,7 @@ import requests
 from tests.helpers.layout import DATA_DIR, NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
 from tests.helpers.lifecycle import start_new_cluster
-from tests.scenarios.test_package_upgrade import upgrade_images
+from tests.scenarios.test_release_rollout import rollout_images
 
 
 COHORT = "/var/lib/etcd/.flux-placement-cohort.json"
@@ -19,8 +19,8 @@ RETIRED = "$(" + DATA_DIR + ")/.flux-agent/placement-retired"
 
 
 @pytest.fixture(scope="module")
-def rolling_spec(project_dir, compose_cmd, upgrade_images):
-    old_id, _ = upgrade_images
+def rolling_spec(project_dir, compose_cmd, rollout_images):
+    old_id, _ = rollout_images
     override = project_dir / ".pytest_cache" / "placement-rollout.json"
     override.parent.mkdir(exist_ok=True)
     spec = {"services": {name: {
@@ -64,8 +64,8 @@ def client_view(mock_api, ip, ips):
 
 @pytest.mark.timeout(900)
 def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_dir, compose_cmd,
-                                                      upgrade_images, rolling_spec, pg_password, request):
-    _, new_image = upgrade_images
+                                                      rollout_images, rolling_spec, pg_password, request):
+    _, new_image = rollout_images
     override, spec = rolling_spec
     names = list(BASE_NODES)
     initial_ips = [BASE_NODES[name].ip for name in names]
