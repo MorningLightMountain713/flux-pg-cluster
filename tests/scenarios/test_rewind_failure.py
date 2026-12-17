@@ -49,11 +49,16 @@ def test_member_whose_rewind_fails_is_cloned_again(cluster, faults, pg_password)
         # The isolated member still answers the test with its own stale view,
         # so the new leader is read from the members it was cut off from.
         deadline = time.time() + 300
-        while not any((cluster.patroni_status(n) or {}).get("role") in ("primary", "master")
-                      for n in BASE_NODES if n != old):
-            assert time.time() < deadline, "no new leader while the primary was partitioned"
+        new = None
+        while new is None:
+            new = next((n for n in BASE_NODES if n != old
+                        and (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")), None)
+            assert new is not None or time.time() < deadline, "no new leader while the primary was partitioned"
             time.sleep(2)
-        cluster.exec_sql("INSERT INTO rewind_probe VALUES (-1)")  # the new leader's timeline moves on
+        with psycopg2.connect(host=BASE_NODES[new].ip, port=PG_PORT, user="postgres", password=pg_password,
+                              dbname="postgres", sslmode="require", connect_timeout=10) as conn:
+            with conn.cursor() as cur:
+                cur.execute("INSERT INTO rewind_probe VALUES (-1)")  # the new leader's timeline moves on
         _sh(cluster, old, "supervisorctl stop patroni; sleep 2; "
                           "su postgres -c \"$(ls -d /usr/lib/postgresql/*/bin | tail -1)/pg_ctl stop -D $(" + DATA_DIR
                           + ") -m fast\" 2>/dev/null; true")
