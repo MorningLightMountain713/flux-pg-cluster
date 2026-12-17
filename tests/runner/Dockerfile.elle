@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
     && git clone https://github.com/ligurio/elle-cli /src && cd /src && git checkout "$ELLE_CLI_COMMIT" \
     && lein uberjar && cp target/elle-cli-*-standalone.jar /elle-cli.jar
 
-FROM eclipse-temurin:21-jre
+# Jepsen draws on java.util.random (jdk.random), which the JRE image leaves out.
+FROM eclipse-temurin:21-jdk
 COPY --from=build /elle-cli.jar /elle-cli.jar
 ENTRYPOINT ["java", "-Xmx4g", "-jar", "/elle-cli.jar"]
