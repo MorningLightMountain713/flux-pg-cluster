@@ -441,11 +441,11 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 	setDefault("loop_wait", cfg.PatroniLoopWait)
 	setDefault("retry_timeout", cfg.PatroniRetryTimeout)
 	setDefault("maximum_lag_on_failover", cfg.PatroniMaxLag)
-	// A preinitialized seed may reach DCS before Patroni's bootstrap callback.
-	// Preserve configured durability/HA policy even when we create /config first.
-	setDefault("synchronous_mode", cfg.PatroniSynchronousMode)
-	setDefault("synchronous_mode_strict", cfg.PatroniSynchronousModeStrict)
-	setDefault("synchronous_node_count", cfg.PatroniSynchronousNodeCount)
+	// Replication durability is the spec's (PATRONI_SYNCHRONOUS_MODE, default
+	// on): a cluster created under asynchronous replication is moved to it too.
+	root["synchronous_mode"] = cfg.PatroniSynchronousMode
+	root["synchronous_mode_strict"] = cfg.PatroniSynchronousModeStrict
+	root["synchronous_node_count"] = cfg.PatroniSynchronousNodeCount
 	setDefault("failsafe_mode", cfg.PatroniFailsafeMode)
 	setDefault("primary_start_timeout", cfg.PatroniMasterStartTimeout)
 	setDefault("primary_stop_timeout", cfg.PatroniMasterStopTimeout)

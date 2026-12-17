@@ -161,7 +161,7 @@ func FromEnv() *Config {
 		PatroniMasterStopTimeout:      envInt("PATRONI_MASTER_STOP_TIMEOUT", 300),
 		PatroniUseSlots:               envBool("PATRONI_USE_SLOTS", false),
 		PatroniLogLevel:               env("PATRONI_LOG_LEVEL", "INFO"),
-		PatroniSynchronousMode:        envBool("PATRONI_SYNCHRONOUS_MODE", false),
+		PatroniSynchronousMode:        envBool("PATRONI_SYNCHRONOUS_MODE", true),
 		PatroniSynchronousModeStrict:  envBool("PATRONI_SYNCHRONOUS_MODE_STRICT", false),
 		PatroniSynchronousNodeCount:   envInt("PATRONI_SYNCHRONOUS_NODE_COUNT", 1),
 		PatroniFailsafeMode:           envBool("PATRONI_FAILSAFE_MODE", true),
