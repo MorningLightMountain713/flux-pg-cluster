@@ -22,9 +22,10 @@ import time
 
 import pytest
 
-from tests.helpers.cluster import BASE_NODES
+from tests.helpers.cluster import BASE_NODES, ClusterManager
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import MeasuredRun, node_for_member
+from tests.helpers.mock_api import MockApiClient
 
 NEW_IMAGE = "flux-pg-cluster-postgres-node1:latest"
 
@@ -39,7 +40,9 @@ def rollout_images(request, docker_client, built_image):
     return old.id, new.id
 
 
-@pytest.fixture(scope="module")
+# Every case starts from a fresh cluster on the old image, so these fixtures
+# are per test rather than per module.
+@pytest.fixture
 def running_cluster(project_dir, compose_cmd, rollout_images, built_image):
     previous = compose_cmd[:]
     pin = project_dir / ".pytest_cache" / "cluster-pin.json"
@@ -58,6 +61,19 @@ def running_cluster(project_dir, compose_cmd, rollout_images, built_image):
     finally:
         subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
         compose_cmd[:] = previous
+
+
+@pytest.fixture
+def cluster(running_cluster, docker_client):
+    manager = ClusterManager(docker_client)
+    manager.wait_for_healthy(timeout=480)
+    yield manager
+    manager.cleanup_dynamic()
+
+
+@pytest.fixture
+def mock_api(running_cluster):
+    return MockApiClient("http://172.20.0.5:80")
 
 
 def _wait_docker_healthy(container, timeout: float) -> float:
