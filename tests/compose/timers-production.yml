@@ -1,0 +1,20 @@
+# The timers a production deployment runs with (internal/config defaults).
+services:
+  postgres-node1:
+    environment:
+      PATRONI_TTL: "30"
+      PATRONI_LOOP_WAIT: "10"
+      PATRONI_RETRY_TIMEOUT: "30"
+      PATRONI_MASTER_START_TIMEOUT: "300"
+  postgres-node2:
+    environment:
+      PATRONI_TTL: "30"
+      PATRONI_LOOP_WAIT: "10"
+      PATRONI_RETRY_TIMEOUT: "30"
+      PATRONI_MASTER_START_TIMEOUT: "300"
+  postgres-node3:
+    environment:
+      PATRONI_TTL: "30"
+      PATRONI_LOOP_WAIT: "10"
+      PATRONI_RETRY_TIMEOUT: "30"
+      PATRONI_MASTER_START_TIMEOUT: "300"

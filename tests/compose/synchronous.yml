@@ -1,0 +1,14 @@
+# Synchronous replication: a commit waits for one standby.
+services:
+  postgres-node1:
+    environment:
+      PATRONI_SYNCHRONOUS_MODE: "true"
+      PATRONI_SYNCHRONOUS_NODE_COUNT: "1"
+  postgres-node2:
+    environment:
+      PATRONI_SYNCHRONOUS_MODE: "true"
+      PATRONI_SYNCHRONOUS_NODE_COUNT: "1"
+  postgres-node3:
+    environment:
+      PATRONI_SYNCHRONOUS_MODE: "true"
+      PATRONI_SYNCHRONOUS_NODE_COUNT: "1"

@@ -38,3 +38,6 @@ htmlcov/
 !RECOVERY_CONTROLLER_PLAN.md
 !CLUSTER_SAFETY.md
 !bin/ETCD_BUILD.md
+
+# Measured test runs
+test-results/

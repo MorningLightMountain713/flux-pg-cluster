@@ -1,0 +1,3 @@
+# tc and iptables, run inside a member's network namespace by tests/helpers/faults.py.
+FROM alpine:3.23
+RUN apk add --no-cache iproute2 iptables
