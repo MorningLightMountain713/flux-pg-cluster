@@ -122,15 +122,22 @@ class ClusterManager:
         """Under synchronous or quorum replication Patroni promotes only a member
         the /sync key names, so the cluster can fail over only once it names a
         synchronous or quorum standby."""
-        node = next((n for n in BASE_NODES if self._container(n).status == "running"), None)
-        if node is None:
-            return False
-        scope = next((item.split("=", 1)[1] for item in self._container(node).attrs["Config"]["Env"]
-                      if item.startswith("PATRONI_SCOPE=")), "postgres-cluster")
-        try:
-            raw = self.etcd_cmd(node, "get", "--print-value-only", f"/patroni/{scope}/config", retries=1)
-            mode = json.loads(raw).get("synchronous_mode", False) if raw.strip() else False
-        except Exception:  # noqa: BLE001 - etcd busy; the next pass reads it again
+        # Any running member's etcd, replacements first: after a majority
+        # replacement the base members are fenced and run no etcd.
+        mode = None
+        for node in [*self.dynamic_nodes, *BASE_NODES]:
+            try:
+                container = self._container(node)
+                if container.status != "running":
+                    continue
+                scope = next((item.split("=", 1)[1] for item in container.attrs["Config"]["Env"]
+                              if item.startswith("PATRONI_SCOPE=")), "postgres-cluster")
+                raw = self.etcd_cmd(node, "get", "--print-value-only", f"/patroni/{scope}/config", retries=1)
+                mode = json.loads(raw).get("synchronous_mode", False) if raw.strip() else False
+                break
+            except Exception:  # noqa: BLE001 - no etcd here, or busy: try the next member
+                continue
+        if mode is None:
             return False
         if mode in (False, "off", "false"):
             return True
