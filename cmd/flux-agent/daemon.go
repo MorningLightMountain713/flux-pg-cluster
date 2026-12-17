@@ -149,6 +149,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 	} else {
 		_ = os.WriteFile(noQuorumFile, []byte("0"), 0o644)
 		reconcilePatroniDCSConfig(cfg, ec)
+		reconcileStuckReplica(cfg)
 		reconcilePostgresCredentials(cfg)
 		if err := reconcilePatroniDCSEpoch(cfg, ec, patroniDCSIdentityFile, func() error {
 			pkglog.Warnf("verified control-plane identity changed — restarting Patroni to reset its cached Raft term")
