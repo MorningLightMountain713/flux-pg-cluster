@@ -14,21 +14,51 @@ enough to kill the leader in it.
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 
 import pytest
 
-from tests.helpers.cluster import BASE_NODES
+from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL
+from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.layout import DATA_DIR
 from tests.helpers.measure import MeasuredRun, node_for_member
+from tests.helpers.mock_api import MockApiClient
 from tests.helpers.workload import TABLE, _analyse
 from tests.scenarios.test_major_upgrade import (
-    TARGET, _scope, _sh, deliver_target, run_major_upgrade, watch_upgrade,
+    TARGET, _record, _scope, _sh, deliver_target, run_major_upgrade, watch_upgrade,
 )
 
 SCHEMA_TABLES = 3000
 VERIFY_DIR = "/tmp/flux-verify-kept"
 VERIFY_PORT = 5499
+
+
+# Every case starts from a new cluster at the source major: an aborted upgrade
+# holds the next one for six hours and a finished one leaves the target major,
+# so these fixtures are per test rather than per module.
+@pytest.fixture
+def running_cluster(project_dir, compose_cmd, built_image):
+    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
+    start_new_cluster(project_dir, compose_cmd)
+    yield
+    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
+
+
+@pytest.fixture
+def cluster(source_major, running_cluster, docker_client):
+    manager = ClusterManager(docker_client)
+    manager.wait_for_healthy(expected_members=3, timeout=480)
+    assert _record(manager) is None, "a new cluster carries an upgrade record"
+    for name in BASE_NODES:
+        assert _sh(manager, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
+    yield manager
+    manager.cleanup_dynamic()
+
+
+@pytest.fixture
+def mock_api(running_cluster):
+    return MockApiClient(MOCK_API_URL)
 
 
 @pytest.fixture(scope="module")
