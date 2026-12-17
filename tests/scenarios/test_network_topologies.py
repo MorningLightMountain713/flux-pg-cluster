@@ -58,6 +58,16 @@ def _shape(faults, roles: dict[str, str], topology) -> dict:
     return described
 
 
+def _nearest(primary_role: str, topology) -> set[str]:
+    """The replica roles with the lowest RTT to the primary's role."""
+    rtts = {}
+    for (x, y), (rtt, _) in topology.items():
+        if primary_role in (x, y):
+            rtts[y if x == primary_role else x] = rtt
+    best = min(rtts.values())
+    return {r for r, rtt in rtts.items() if rtt == best}
+
+
 def _sync_standby(cluster):
     members = (cluster.cluster_status() or {}).get("members", [])
     return [m["name"] for m in members if m.get("role") == "sync_standby"]
@@ -75,9 +85,15 @@ def test_topology(cluster, faults, pg_password, topology_name, where):
         with MeasuredRun(cluster, pg_password, f"topology-{topology_name}-primary-{where}-steady") as steady:
             steady.extra.update(links=links, roles={r: member_name(BASE_NODES[n].ip) for r, n in roles.items()})
             steady.settle(STEADY_SECONDS)
-            steady.extra["sync_standby"] = _sync_standby(cluster)
+            standby = _sync_standby(cluster)
+            steady.extra["sync_standby"] = standby
+            primary_role = "a" if where == "near" else "c"
+            nearest = {member_name(BASE_NODES[roles[r]].ip) for r in _nearest(primary_role, TOPOLOGIES[topology_name])}
+            steady.extra["nearest"] = sorted(nearest)
             steady.extra["patroni_primary_changes"] = sum(
                 1 for e in steady.timeline.events if e.get("kind") == "member" and e.get("role") == "primary") - 1
+
+        assert set(standby) <= nearest and standby, f"synchronous standby {standby}, nearest replica {sorted(nearest)}"
 
         leader = cluster.get_leader()
         killed = node_for_member(leader)
