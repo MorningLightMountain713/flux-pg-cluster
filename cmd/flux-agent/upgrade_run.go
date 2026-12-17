@@ -160,8 +160,14 @@ func runUpgradeAction(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw
 	case actStopSelf:
 		return stopReplicaAtStopLSN(cfg, ec, *v.Record)
 	case actAbort:
-		return setStep(cfg, ec, raw, *v.Record, stepAborted,
-			fmt.Sprintf("not every replica replayed %s and stopped within %d s", v.Record.StopLSN, stopTimeout))
+		why := fmt.Sprintf("not every replica replayed %s and stopped within %d s", v.Record.StopLSN, stopTimeout)
+		for _, m := range v.Members {
+			if v.Acks[m] == ackBehind {
+				why = fmt.Sprintf("%s cannot replay %s: its PostgreSQL is not running", m, v.Record.StopLSN)
+				break
+			}
+		}
+		return setStep(cfg, ec, raw, *v.Record, stepAborted, why)
 	case actUpgrade:
 		return upgradeLeader(cfg, ec, v, raw)
 	case actStartNew:
@@ -295,10 +301,13 @@ func sealLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw strin
 
 // stopReplicaAtStopLSN stops this replica once it has replayed the leader's
 // shutdown checkpoint, and acknowledges "stopped". A replica that is not
-// running confirms it from its own last restartpoint.
+// running confirms it from its own last restartpoint, and one whose
+// restartpoint is short of StopLSN acknowledges ackBehind: nothing starts its
+// PostgreSQL while the step lasts.
 func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecord) error {
 	var at string
-	if postgresListening(cfg) {
+	running := postgresListening(cfg)
+	if running {
 		out, err := localPSQL(cfg.PostgresPort, "SELECT pg_last_wal_replay_lsn();")
 		if err != nil {
 			return fmt.Errorf("read replay position: %v: %s", err, out)
@@ -317,6 +326,9 @@ func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecor
 	}
 	if !reached {
 		pkglog.Infof("replayed %s of the leader's %s", at, r.StopLSN)
+		if !running {
+			return setAck(cfg, ec, ackBehind)
+		}
 		return nil
 	}
 	if err := stopPatroni(); err != nil {

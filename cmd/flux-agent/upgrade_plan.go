@@ -60,6 +60,11 @@ const abortedRetryAfter = 6 * 60 * 60
 // replica to replay it and stop before it aborts the upgrade.
 const stopTimeout = 10 * 60
 
+// ackBehind is a replica's acknowledgement that it can never replay StopLSN:
+// its PostgreSQL is not running (its Patroni is held for the step) and its
+// last restartpoint is short of StopLSN, so the leader aborts at once.
+const ackBehind = "behind"
+
 // memberAdvert is what each member's daemon publishes about its image and data.
 type memberAdvert struct {
 	Version   string   `json:"version"`
@@ -151,6 +156,11 @@ func decideUpgrade(v upgradeView) (upgradeAction, string) {
 				}
 			}
 			return actSeal, ""
+		}
+		for _, m := range v.Members {
+			if m != r.Leader && v.Acks[m] == ackBehind {
+				return actAbort, ""
+			}
 		}
 		for _, m := range v.Members {
 			if m != r.Leader && v.Acks[m] != "stopped" {
