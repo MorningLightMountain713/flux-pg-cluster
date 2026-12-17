@@ -9,6 +9,9 @@ log:
 restapi:
   listen: 0.0.0.0:__PATRONI_API_PORT__
   connect_address: __MY_IP__:__HOST_PATRONI_API_PORT__
+  # Unsafe endpoints answer the cluster's members and this member's own agent
+  # (which asks for /reinitialize).
+  allowlist: ['127.0.0.1']
   allowlist_include_members: true
   certfile: /etc/ssl/cluster/patroni/server.crt
   keyfile: /etc/ssl/cluster/patroni/server.key

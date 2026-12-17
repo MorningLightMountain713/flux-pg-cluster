@@ -42,10 +42,11 @@ func replicaStuck(v replicaView, since, now time.Time) (bool, time.Time) {
 	return now.Sub(since) >= stuckReplicaAfter, since
 }
 
-// reconcileStuckReplica clones this member again from the leader once it has
-// been a replica out of streaming for stuckReplicaAfter while the leader of
-// the same cluster runs: a replica whose WAL the leader no longer holds never
-// catches up on its own.
+// reconcileStuckReplica asks Patroni to clone this member again from the
+// leader once it has been a replica out of streaming for stuckReplicaAfter
+// while the leader of the same cluster runs: a replica whose WAL the leader no
+// longer holds never catches up, and Patroni re-clones on its own only after a
+// failed rewind or a diverged timeline.
 func reconcileStuckReplica(cfg *config.Config) {
 	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
 	defer pc.Close()
@@ -83,28 +84,11 @@ func reconcileStuckReplica(cfg *config.Config) {
 		return
 	}
 	pkglog.Section("REPLICA RECLONE")
-	pkglog.Warnf("replica %s has not streamed since %s while the leader runs; cloning it again from the leader",
+	pkglog.Warnf("replica %s has not streamed since %s while the leader runs; asking Patroni to clone it again from the leader",
 		v.State, since.UTC().Format(time.RFC3339))
-	if err := recloneFromLeader(cfg, v.LeaderSID); err != nil {
-		pkglog.Errorf("clone again from the leader: %v", err)
+	if err := pc.Reinitialize(ctx, "127.0.0.1"); err != nil {
+		pkglog.Errorf("reinitialize: %v", err)
 		return
 	}
 	_ = os.Remove(stuckSinceFile)
-}
-
-// recloneFromLeader empties this member's volume, remembers the leader's
-// identity for the empty member, and starts Patroni, which clones the leader.
-func recloneFromLeader(cfg *config.Config, leaderSID string) error {
-	if err := stopPatroni(); err != nil {
-		return err
-	}
-	if err := dropOldData(postgresMount); err != nil {
-		return err
-	}
-	resetDataDirCache()
-	if err := saveReplacementIdentity(cfg, postgresMount, replacementIdentityFile, leaderSID, candidateIPs(cfg), nil); err != nil {
-		return err
-	}
-	supervisorctl("start", "patroni")
-	return nil
 }

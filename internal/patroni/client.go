@@ -7,8 +7,10 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -183,4 +185,26 @@ func (c *Client) Status(ctx context.Context, ip, path string) (int, error) {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+// Reinitialize asks the Patroni at ip to remove its data directory and clone
+// the leader again (POST /reinitialize, forced, from the leader). Patroni
+// accepts it only on a replica.
+func (c *Client) Reinitialize(ctx context.Context, ip string) error {
+	url := fmt.Sprintf("%s://%s:%d/reinitialize", c.Scheme, ip, c.Port)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(`{"force": true, "from-leader": true}`))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("reinitialize: %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
 }
