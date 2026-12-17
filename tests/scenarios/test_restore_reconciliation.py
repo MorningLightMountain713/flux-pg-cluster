@@ -8,12 +8,17 @@ import time
 from tests.helpers.cluster import BASE_NODES, ClusterManager
 
 
+# The rules a member needs with TLS on (the suite's clusters run SSL_ENABLED):
+# replication only over TLS.
 REQUIRED_HBA = {
     "local all postgres peer",
-    "hostssl replication replicator 0.0.0.0/0 cert clientcert=verify-full",
+    "hostssl replication replicator 0.0.0.0/0 md5",
     "hostssl all all 0.0.0.0/0 md5",
-    "host replication replicator 0.0.0.0/0 md5",
     "host all all 0.0.0.0/0 md5",
+}
+SUPERSEDED_HBA = {
+    "hostssl replication replicator 0.0.0.0/0 cert clientcert=verify-full",
+    "host replication replicator 0.0.0.0/0 md5",
 }
 
 
@@ -60,7 +65,7 @@ def test_restored_dcs_hba_and_roles_are_reconciled(cluster: ClusterManager):
     assert code == 0, output
 
     deadline = time.time() + 120
-    last_config = {}
+    last_config, role = {}, None
     while time.time() < deadline:
         last_config = json.loads(cluster.etcd_get(leader_service, config_key))
         rules = set(last_config.get("postgresql", {}).get("pg_hba", []))
@@ -70,6 +75,7 @@ def test_restored_dcs_hba_and_roles_are_reconciled(cluster: ClusterManager):
         )
         if (
             REQUIRED_HBA.issubset(rules)
+            and not SUPERSEDED_HBA & rules
             and last_config["postgresql"].get("use_pg_rewind") is True
             and last_config.get("restore_test_sentinel") == {"preserve": True}
             and role == [(True, True)]
@@ -78,7 +84,7 @@ def test_restored_dcs_hba_and_roles_are_reconciled(cluster: ClusterManager):
         time.sleep(5)
     else:
         raise AssertionError(
-            f"restore invariants were not reconciled; config={last_config}"
+            f"restore invariants were not reconciled; replicator={role} config={last_config}"
         )
 
     cluster.wait_for_healthy(expected_members=3, timeout=120)
