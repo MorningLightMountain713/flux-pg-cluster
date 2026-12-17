@@ -42,6 +42,11 @@ type Config struct {
 	// a Go duration; etcd compacts everything older.
 	EtcdAutoCompactionRetention string
 
+	// EtcdHeartbeatIntervalMS and EtcdElectionTimeoutMS are etcd's raft
+	// timers, the same on every member.
+	EtcdHeartbeatIntervalMS int
+	EtcdElectionTimeoutMS   int
+
 	EtcdHosts          string // comma-separated IP:port pairs (no scheme)
 	PatroniEtcdHosts   string // node-local Patroni endpoints; self uses loopback
 	EtcdInitialCluster string // comma-separated name=URL pairs
@@ -88,6 +93,14 @@ type Config struct {
 // DefaultEtcdAutoCompactionRetention is used when ETCD_AUTO_COMPACTION_RETENTION
 // is unset or is not a positive duration.
 const DefaultEtcdAutoCompactionRetention = "1h"
+
+// DefaultEtcdHeartbeatIntervalMS and DefaultEtcdElectionTimeoutMS fit members
+// on home links across countries: an election timeout of at least ten round
+// trips (etcd's tuning guide) for links up to 200 ms.
+const (
+	DefaultEtcdHeartbeatIntervalMS = 200
+	DefaultEtcdElectionTimeoutMS   = 2000
+)
 
 func env(key, def string) string {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
@@ -138,6 +151,8 @@ func FromEnv() *Config {
 		EtcdClientPort:              envInt("ETCD_CLIENT_PORT", 2379),
 		EtcdPeerPort:                envInt("ETCD_PEER_PORT", 2380),
 		EtcdAutoCompactionRetention: env("ETCD_AUTO_COMPACTION_RETENTION", DefaultEtcdAutoCompactionRetention),
+		EtcdHeartbeatIntervalMS:     envInt("ETCD_HEARTBEAT_INTERVAL", DefaultEtcdHeartbeatIntervalMS),
+		EtcdElectionTimeoutMS:       envInt("ETCD_ELECTION_TIMEOUT", DefaultEtcdElectionTimeoutMS),
 		AllowNewClusterBootstrap:    envBool("ALLOW_NEW_CLUSTER_BOOTSTRAP", false),
 		AllowAnyNodeBootstrap:       envBool("ALLOW_ANY_NODE_BOOTSTRAP", false),
 		// Automatic creation is opt-in and requires full-deployment empty-state

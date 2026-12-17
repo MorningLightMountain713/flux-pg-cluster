@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -175,5 +176,20 @@ func TestEtcdStartsWithAFlagAlsoSetInTheSpec(t *testing.T) {
 	}
 	if out := run(etcdEnviron(spec, args)); strings.Contains(out, "conflicting environment variable") {
 		t.Fatalf("etcd refused the agent's environment: %s", out)
+	}
+}
+
+func TestEtcdTimersFallBackToDefaultsWhereEtcdWouldRefuseThem(t *testing.T) {
+	def := []string{
+		fmt.Sprintf("--heartbeat-interval=%d", config.DefaultEtcdHeartbeatIntervalMS),
+		fmt.Sprintf("--election-timeout=%d", config.DefaultEtcdElectionTimeoutMS),
+	}
+	for _, bad := range [][2]int{{0, 1000}, {100, 400}, {1000, 60000}, {-5, 2000}} {
+		if got := etcdTimerArgs(bad[0], bad[1]); !reflect.DeepEqual(got, def) {
+			t.Errorf("etcdTimerArgs(%v) = %v, want %v", bad, got, def)
+		}
+	}
+	if got := etcdTimerArgs(300, 3000); !reflect.DeepEqual(got, []string{"--heartbeat-interval=300", "--election-timeout=3000"}) {
+		t.Errorf("etcdTimerArgs(300, 3000) = %v", got)
 	}
 }

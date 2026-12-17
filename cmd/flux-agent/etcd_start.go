@@ -577,6 +577,21 @@ func etcdCompactionArgs(retention string) []string {
 	}
 }
 
+// etcdTimerArgs are etcd's raft timers. Values etcd would refuse (not
+// positive, an election timeout under five heartbeats or over 50 s) fall back
+// to the defaults rather than stop etcd from starting.
+func etcdTimerArgs(heartbeatMS, electionMS int) []string {
+	if heartbeatMS <= 0 || electionMS < 5*heartbeatMS || electionMS > 50000 {
+		pkglog.Warnf("etcd heartbeat %d ms / election timeout %d ms is not valid; using %d / %d",
+			heartbeatMS, electionMS, config.DefaultEtcdHeartbeatIntervalMS, config.DefaultEtcdElectionTimeoutMS)
+		heartbeatMS, electionMS = config.DefaultEtcdHeartbeatIntervalMS, config.DefaultEtcdElectionTimeoutMS
+	}
+	return []string{
+		fmt.Sprintf("--heartbeat-interval=%d", heartbeatMS),
+		fmt.Sprintf("--election-timeout=%d", electionMS),
+	}
+}
+
 // buildEtcdArgs constructs the argument list for the etcd binary.
 func buildEtcdArgs(cfg *config.Config, dataDir, token, state string, forceNewCluster bool, sslOpts []string) []string {
 	args := []string{
@@ -591,6 +606,7 @@ func buildEtcdArgs(cfg *config.Config, dataDir, token, state string, forceNewClu
 		"--data-dir=" + dataDir,
 	}
 	args = append(args, etcdCompactionArgs(cfg.EtcdAutoCompactionRetention)...)
+	args = append(args, etcdTimerArgs(cfg.EtcdHeartbeatIntervalMS, cfg.EtcdElectionTimeoutMS)...)
 	if forceNewCluster {
 		args = append(args, "--force-new-cluster")
 	}

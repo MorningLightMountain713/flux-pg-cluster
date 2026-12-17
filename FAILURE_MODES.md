@@ -85,3 +85,8 @@ description keys before its tag moves to this release.
 - Clients may connect without TLS; replication between members requires TLS.
 - The members of one cluster should not share a failure domain: three members
   in one data centre survive a node, not the site.
+- etcd runs a 200 ms heartbeat and a 2 s election timeout, at least ten round
+  trips on links up to 200 ms. An app whose members sit further apart sets
+  `ETCD_HEARTBEAT_INTERVAL` and `ETCD_ELECTION_TIMEOUT` (milliseconds, the same
+  on every member) in its spec; etcd reads them when it starts, so they apply
+  as the spec update redeploys each member.

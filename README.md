@@ -214,7 +214,8 @@ Key Points:
 | `PATRONI_SYNCHRONOUS_MODE_STRICT` | With no replica reachable, block writes rather than continue asynchronously | `false` |
 | `PATRONI_SYNCHRONOUS_NODE_COUNT` | Replicas a commit waits for | `1` |
 | `ETCD_AUTO_COMPACTION_RETENTION` | Keyspace history etcd keeps before compacting (a duration) | `1h` |
-| `ETCD_*` | Any other etcd setting by its environment name, e.g. `ETCD_QUOTA_BACKEND_BYTES`, `ETCD_HEARTBEAT_INTERVAL`, `ETCD_ELECTION_TIMEOUT` (the same on every member) | etcd's |
+| `ETCD_HEARTBEAT_INTERVAL`, `ETCD_ELECTION_TIMEOUT` | etcd's raft timers in milliseconds, the same on every member; an election timeout under five heartbeats or over 50 s falls back to the defaults | `200`, `2000` |
+| `ETCD_*` | Any other etcd setting by its environment name, e.g. `ETCD_QUOTA_BACKEND_BYTES` (the same on every member) | etcd's |
 | `CLUSTER_SEED_IPS` | Optional comma-separated known peer IPs, probed in addition to discovery and persisted membership. | empty |
 | `RETIRED_CLUSTER_IPS` | Operator-confirmed fenced former peers excluded from active discovery/recovery. Never use merely because Flux omitted a node. | empty |
 | `ALLOW_NEW_CLUSTER_BOOTSTRAP` | Opt in to automatic creation after the full deployment confirms empty data and no identity. Same checks as `AUTO_BOOTSTRAP_IF_FRESH`. | `false` |
