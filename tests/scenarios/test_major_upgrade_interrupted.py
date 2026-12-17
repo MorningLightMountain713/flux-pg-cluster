@@ -58,7 +58,13 @@ def cluster(source_major, running_cluster, docker_client):
 
 @pytest.fixture
 def mock_api(running_cluster):
-    return MockApiClient(MOCK_API_URL)
+    api = MockApiClient(MOCK_API_URL)
+    deadline = time.time() + 60
+    while not api.health():
+        if time.time() > deadline:
+            raise TimeoutError("the mock Flux API did not start")
+        time.sleep(1)
+    return api
 
 
 @pytest.fixture(scope="module")
