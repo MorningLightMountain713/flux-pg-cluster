@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from tests.helpers.cluster import BASE_NODES, NODE_IMAGE
+from tests.helpers.cluster import BASE_NODES, MOCK_API_URL, NODE_IMAGE, ip
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.mock_api import MockApiClient
 from tests.scenarios.test_major_upgrade import TARGET, run_major_upgrade
@@ -50,7 +50,7 @@ def running_cluster(project_dir, compose_cmd, production_image, built_image):
 
 @pytest.fixture(scope="module")
 def mock_api(running_cluster):
-    api = MockApiClient("http://172.20.0.5:80")
+    api = MockApiClient(MOCK_API_URL)
     deadline = time.time() + 60
     while not api.health():
         if time.time() > deadline:

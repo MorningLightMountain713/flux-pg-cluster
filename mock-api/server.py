@@ -44,7 +44,10 @@ async def load_initial_nodes() -> None:
         _state["nodes"] = []
         return
 
-    data = json.loads(Path(initial_nodes_file).read_text())
+    # The node list is written for 172.20.0.0/16; a cluster on another network
+    # (PGC_NET) gets the same list on its own.
+    text = Path(initial_nodes_file).read_text().replace("172.20.", os.environ.get("PGC_NET", "172.20") + ".")
+    data = json.loads(text)
     nodes = data.get("data", data)
     if not isinstance(nodes, list):
         raise RuntimeError("INITIAL_NODES_FILE must contain a node list or a JSON object with a data field")

@@ -22,7 +22,7 @@ import time
 
 import pytest
 
-from tests.helpers.cluster import BASE_NODES, NODE_IMAGE, ClusterManager
+from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL, NODE_IMAGE, ip
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import MeasuredRun, node_for_member
 from tests.helpers.mock_api import MockApiClient
@@ -73,7 +73,7 @@ def cluster(running_cluster, docker_client):
 
 @pytest.fixture
 def mock_api(running_cluster):
-    api = MockApiClient("http://172.20.0.5:80")
+    api = MockApiClient(MOCK_API_URL)
     deadline = time.time() + 60
     while not api.health():
         if time.time() > deadline:

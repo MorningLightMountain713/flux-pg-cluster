@@ -10,7 +10,7 @@ import docker
 import pytest
 import urllib3
 
-from tests.helpers.cluster import ClusterManager
+from tests.helpers.cluster import ClusterManager, MOCK_API_URL
 from tests.helpers.faults import Faults, build_tools_image
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.mock_api import MockApiClient
@@ -127,7 +127,7 @@ def cluster(running_cluster, docker_client):
 
 @pytest.fixture(scope="module")
 def mock_api(running_cluster):
-    return MockApiClient("http://172.20.0.5:80")
+    return MockApiClient(MOCK_API_URL)
 
 
 @pytest.fixture(scope="session")

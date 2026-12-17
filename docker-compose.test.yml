@@ -1,14 +1,19 @@
+# Test overrides. No member publishes host ports: concurrent clusters on one
+# host (each with its own PGC_PROJECT and PGC_NET) reach members by address.
 services:
   mock-api:
+    ports: !reset []
     image: flux-pg-cluster-mock-api:test
     build:
       context: ./mock-api
     environment:
       INITIAL_NODES_FILE: /data/myapp-postgres.json
+      PGC_NET: "${PGC_NET:-172.20}"
     volumes:
       - ./mock-api/apps/location:/data:ro
 
   postgres-node1:
+    ports: !reset []
     environment:
       POSTGRES_MAJOR: "${TEST_POSTGRES_MAJOR:-18}"
       UPDATE_INTERVAL_SECONDS: "5"
@@ -28,6 +33,7 @@ services:
       PG_WIPE_COOLDOWN_SECS: "60"
 
   postgres-node2:
+    ports: !reset []
     environment:
       POSTGRES_MAJOR: "${TEST_POSTGRES_MAJOR:-18}"
       UPDATE_INTERVAL_SECONDS: "5"
@@ -45,6 +51,7 @@ services:
       PG_WIPE_COOLDOWN_SECS: "60"
 
   postgres-node3:
+    ports: !reset []
     environment:
       POSTGRES_MAJOR: "${TEST_POSTGRES_MAJOR:-18}"
       UPDATE_INTERVAL_SECONDS: "5"

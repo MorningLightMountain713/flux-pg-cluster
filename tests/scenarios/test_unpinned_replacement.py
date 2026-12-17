@@ -8,7 +8,7 @@ import pytest
 import psycopg2
 
 from tests.helpers.layout import NO_CLUSTER
-from tests.helpers.cluster import BASE_NODES, NODE_IMAGE
+from tests.helpers.cluster import BASE_NODES, NODE_IMAGE, ip
 from tests.helpers.lifecycle import start_new_cluster
 
 
@@ -42,7 +42,7 @@ def running_cluster(project_dir, compose_cmd, built_image, request):
 
 
 def replacement_rows(password):
-    with psycopg2.connect(host="172.20.0.13", port=5432, dbname="postgres", user="postgres", password=password, sslmode="require", connect_timeout=5) as conn:
+    with psycopg2.connect(host=ip(13), port=5432, dbname="postgres", user="postgres", password=password, sslmode="require", connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT value FROM unpinned_replacement_sentinel")
             return cur.fetchall()
@@ -56,7 +56,7 @@ def test_unpinned_replacement_clones_existing_data_and_remembers_identity(cluste
     victim = next(name for name, node in BASE_NODES.items() if "node-" + node.ip.replace(".", "-") != leader)
     cluster.kill_node(victim)
     # Leave the failed node advertised to exercise a stale discovery entry.
-    mock_api.set_nodes([node.ip for node in BASE_NODES.values()] + ["172.20.0.13"])
+    mock_api.set_nodes([node.ip for node in BASE_NODES.values()] + [ip(13)])
     cluster.spawn_fresh_node("test-node4", unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref=NODE_IMAGE)
     deadline = time.time() + 120
     while time.time() < deadline:
@@ -69,7 +69,7 @@ def test_unpinned_replacement_clones_existing_data_and_remembers_identity(cluste
         raise AssertionError("unreachable advertised peer blocked identity learning")
     # etcd's strict reconfiguration check waits for the failed voter to be
     # removed before adding a learner. Model Flux's subsequent placement view.
-    mock_api.set_nodes([node.ip for name, node in BASE_NODES.items() if name != victim] + ["172.20.0.13"])
+    mock_api.set_nodes([node.ip for name, node in BASE_NODES.items() if name != victim] + [ip(13)])
     cluster.wait_for_healthy(expected_members=3, timeout=300)
     container = cluster._container("test-node4")
     assert not any(item.startswith("EXPECTED_POSTGRES_SYSTEM_ID=") for item in container.attrs["Config"]["Env"])
@@ -83,7 +83,7 @@ def test_unpinned_replacement_clones_existing_data_and_remembers_identity(cluste
     cluster.wait_for_healthy(expected_members=3, timeout=240)
     assert cluster.get_pg_system_id("test-node4") == original_id
     assert replacement_rows(pg_password) == [("preserved",)]
-    mock_api.set_nodes([node.ip for node in BASE_NODES.values()] + ["172.20.0.13"])
+    mock_api.set_nodes([node.ip for node in BASE_NODES.values()] + [ip(13)])
     cluster.start_node(victim)
     cluster.wait_for_healthy(expected_members=4, timeout=180)
 
@@ -96,7 +96,7 @@ def test_unpinned_empty_nodes_do_not_initialize_after_total_outage(cluster, mock
     try:
         for name in BASE_NODES:
             cluster.kill_node(name)
-        mock_api.set_nodes(["172.20.0.13", "172.20.0.14"])
+        mock_api.set_nodes([ip(13), ip(14)])
         for name in ("test-node4", "test-node5"):
             cluster.spawn_fresh_node(name, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref=NODE_IMAGE)
         time.sleep(75)

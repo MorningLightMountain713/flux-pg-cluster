@@ -3,7 +3,7 @@
 import time
 
 from tests.helpers.layout import NO_CLUSTER
-from tests.helpers.cluster import BASE_NODES
+from tests.helpers.cluster import BASE_NODES, ip
 
 
 def test_explicit_creation_keeps_application_roles_and_database(cluster):
@@ -21,7 +21,7 @@ def test_two_empty_replacements_cannot_initialize_another_cluster(cluster, mock_
     try:
         # All original nodes remain healthy, but discovery reports only empty
         # replacements. Their inherited deployment pin must not become initdb.
-        mock_api.set_nodes(["172.20.0.13", "172.20.0.14"])
+        mock_api.set_nodes([ip(13), ip(14)])
         cluster.spawn_fresh_node("test-node4")
         cluster.spawn_fresh_node("test-node5")
         time.sleep(90)  # Beyond discovery, confirmation, and membership windows.
@@ -72,7 +72,7 @@ def test_all_originals_unavailable_does_not_create_empty_database(cluster, mock_
     try:
         for node in BASE_NODES:
             cluster.kill_node(node)
-        mock_api.set_nodes(["172.20.0.13", "172.20.0.14"])
+        mock_api.set_nodes([ip(13), ip(14)])
         cluster.spawn_fresh_node("test-node4")
         cluster.spawn_fresh_node("test-node5")
         time.sleep(75)
@@ -98,7 +98,7 @@ def test_total_dcs_loss_recovers_preserved_database_and_archived_state(cluster):
     cluster.exec_sql("INSERT INTO dcs_loss_sentinel VALUES ('preserved')")
     # Prior incident tests observed these disposable replacements. They have
     # been stopped and removed; explicitly retire them before recovery.
-    cluster.retire_fenced_nodes(["172.20.0.13", "172.20.0.14"])
+    cluster.retire_fenced_nodes([ip(13), ip(14)])
     for name in BASE_NODES:
         result = cluster._container(name).exec_run(["supervisorctl", "stop", "etcd"])
         assert result.exit_code == 0, result.output

@@ -10,7 +10,7 @@ from tests.helpers.lifecycle import start_new_cluster
 import docker as docker_sdk
 import pytest
 
-from tests.helpers.cluster import ClusterManager
+from tests.helpers.cluster import ClusterManager, ip
 from tests.helpers.mock_api import MockApiClient
 
 
@@ -47,11 +47,11 @@ def test_majority_replacement_recovery(cluster, mock_api):
     cluster.kill_node("postgres-node2")
     cluster.kill_node("postgres-node3")
 
-    mock_api.set_nodes(["172.20.0.10", "172.20.0.13", "172.20.0.14"])
+    mock_api.set_nodes([ip(10), ip(13), ip(14)])
 
     cluster.spawn_fresh_node("test-node4")
     cluster.spawn_fresh_node("test-node5")
-    cluster.retire_fenced_nodes(["172.20.0.11", "172.20.0.12"])
+    cluster.retire_fenced_nodes([ip(11), ip(12)])
 
     cluster.wait_for_healthy(expected_members=3, timeout=300)
 
@@ -75,10 +75,10 @@ def test_data_survives_majority_replacement(cluster, mock_api):
 
     cluster.kill_node("postgres-node2")
     cluster.kill_node("postgres-node3")
-    mock_api.set_nodes(["172.20.0.10", "172.20.0.13", "172.20.0.14"])
+    mock_api.set_nodes([ip(10), ip(13), ip(14)])
     cluster.spawn_fresh_node("test-node4")
     cluster.spawn_fresh_node("test-node5")
-    cluster.retire_fenced_nodes(["172.20.0.11", "172.20.0.12"])
+    cluster.retire_fenced_nodes([ip(11), ip(12)])
 
     cluster.wait_for_healthy(expected_members=3, timeout=300)
 

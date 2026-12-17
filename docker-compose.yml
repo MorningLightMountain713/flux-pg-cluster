@@ -5,7 +5,7 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.20.0.0/16
+        - subnet: ${PGC_NET:-172.20}.0.0/16
 
 services:
   # Mock Flux API Server
@@ -19,7 +19,7 @@ services:
       - ./mock-api:/usr/share/nginx/html:ro
     networks:
       cluster_network:
-        ipv4_address: 172.20.0.5
+        ipv4_address: ${PGC_NET:-172.20}.0.5
     restart: unless-stopped
 
   # PostgreSQL Cluster Node 1
@@ -45,10 +45,10 @@ services:
       - /etc/localtime:/etc/localtime:ro
     networks:
       cluster_network:
-        ipv4_address: 172.20.0.10
+        ipv4_address: ${PGC_NET:-172.20}.0.10
     restart: unless-stopped
     environment:
-      - FLUX_API_URL=http://172.20.0.5:80
+      - FLUX_API_URL=http://${PGC_NET:-172.20}.0.5:80
       - AUTO_BOOTSTRAP_IF_FRESH=true
       - SSL_ENABLED=true
     depends_on:
@@ -76,10 +76,10 @@ services:
       - /etc/localtime:/etc/localtime:ro
     networks:
       cluster_network:
-        ipv4_address: 172.20.0.11
+        ipv4_address: ${PGC_NET:-172.20}.0.11
     restart: unless-stopped
     environment:
-      - FLUX_API_URL=http://172.20.0.5:80
+      - FLUX_API_URL=http://${PGC_NET:-172.20}.0.5:80
       - AUTO_BOOTSTRAP_IF_FRESH=true
       - SSL_ENABLED=true
     depends_on:
@@ -107,10 +107,10 @@ services:
       - /etc/localtime:/etc/localtime:ro
     networks:
       cluster_network:
-        ipv4_address: 172.20.0.12
+        ipv4_address: ${PGC_NET:-172.20}.0.12
     restart: unless-stopped
     environment:
-      - FLUX_API_URL=http://172.20.0.5:80
+      - FLUX_API_URL=http://${PGC_NET:-172.20}.0.5:80
       - AUTO_BOOTSTRAP_IF_FRESH=true
       - SSL_ENABLED=true
     depends_on:

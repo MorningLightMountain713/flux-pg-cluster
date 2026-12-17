@@ -24,20 +24,32 @@ class NodeConfig:
 # network after it.
 PROJECT = os.environ.get("PGC_PROJECT", "flux-pg-cluster")
 
+# The cluster network's first two octets; concurrent runs on one host each take
+# their own (docker-compose.yml subnet ${PGC_NET}.0.0/16).
+NET = os.environ.get("PGC_NET", "172.20")
+
+
+def ip(host: int) -> str:
+    """An address on the cluster network."""
+    return f"{NET}.0.{host}"
+
+
+MOCK_API_URL = f"http://{ip(5)}:80"
+
 # The image compose builds for the cluster under test.
 NODE_IMAGE = f"{PROJECT}-postgres-node1:latest"
 
 BASE_NODES = {
-    "postgres-node1": NodeConfig(f"{PROJECT}-postgres-node1-1", "172.20.0.10"),
-    "postgres-node2": NodeConfig(f"{PROJECT}-postgres-node2-1", "172.20.0.11"),
-    "postgres-node3": NodeConfig(f"{PROJECT}-postgres-node3-1", "172.20.0.12"),
+    "postgres-node1": NodeConfig(f"{PROJECT}-postgres-node1-1", ip(10)),
+    "postgres-node2": NodeConfig(f"{PROJECT}-postgres-node2-1", ip(11)),
+    "postgres-node3": NodeConfig(f"{PROJECT}-postgres-node3-1", ip(12)),
 }
 
 EXTRA_NODES = {
-    "test-node4": NodeConfig("test-node4", "172.20.0.13"),
-    "test-node5": NodeConfig("test-node5", "172.20.0.14"),
-    "test-node6": NodeConfig("test-node6", "172.20.0.15"),
-    "test-node7": NodeConfig("test-node7", "172.20.0.16"),
+    "test-node4": NodeConfig(f"{PROJECT}-test-node4", ip(13)),
+    "test-node5": NodeConfig(f"{PROJECT}-test-node5", ip(14)),
+    "test-node6": NodeConfig(f"{PROJECT}-test-node6", ip(15)),
+    "test-node7": NodeConfig(f"{PROJECT}-test-node7", ip(16)),
 }
 
 NETWORK_NAME = f"{PROJECT}_cluster_network"

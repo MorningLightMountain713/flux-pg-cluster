@@ -4,7 +4,9 @@ import requests
 
 
 class MockApiClient:
-    def __init__(self, base_url: str = "http://172.20.0.5:80") -> None:
+    def __init__(self, base_url: str = "") -> None:
+        from tests.helpers.cluster import MOCK_API_URL
+        base_url = base_url or MOCK_API_URL
         self.base_url = base_url.rstrip("/")
 
     def set_nodes(self, ips: List[str]) -> None:

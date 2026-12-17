@@ -12,7 +12,7 @@ import time
 import docker as docker_sdk
 import pytest
 
-from tests.helpers.cluster import ClusterManager
+from tests.helpers.cluster import ClusterManager, ip
 from tests.helpers.mock_api import MockApiClient
 
 
@@ -134,7 +134,7 @@ def test_fresh_isolated_node_cannot_bootstrap_competing_epoch(
     # test-node4 has no volumes and temporarily sees only itself. This is
     # ambiguous (first deployment vs partition/churn), so automatic bootstrap
     # must fail closed.
-    mock_api.set_nodes(["172.20.0.13"])
+    mock_api.set_nodes([ip(13)])
     cluster.spawn_fresh_node("test-node4")
 
     time.sleep(75)
@@ -149,7 +149,7 @@ def test_fresh_isolated_node_cannot_bootstrap_competing_epoch(
     assert cluster.patroni_status("test-node4") is None
 
     cluster.remove_fresh_node("test-node4")
-    mock_api.set_nodes(["172.20.0.10", "172.20.0.11", "172.20.0.12"])
+    mock_api.set_nodes([ip(10), ip(11), ip(12)])
     for node in ["postgres-node1", "postgres-node2", "postgres-node3"]:
         cluster.start_node(node)
 
