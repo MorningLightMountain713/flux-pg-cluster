@@ -6,7 +6,7 @@ the previous reports healthy. This test starts a cluster on the image a deployme
 runs today (``--rollout-from-image``), with that image's own settings (no
 ``POSTGRES_MAJOR`` in the spec), then recreates each member on the image under
 test with the workload running. ``wait`` is what FluxOS waits for before the
-next member goes: ``healthy`` (the app's description carries ``waitHealthy``,
+next member goes: ``healthy`` (the app's description carries ``waitHealthy:true``,
 so FluxOS waits for Docker to report the member healthy) or ``started`` (no
 token: the next member goes as soon as the previous container runs).
 
