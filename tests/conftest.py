@@ -25,14 +25,17 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
     manager = item.funcargs.get("cluster")
-    if report.when != "call" or not report.failed or manager is None:
+    keep = item.config.getoption("--keep-logs")
+    if report.when != "call" or not (report.failed or keep) or manager is None:
         return
-    # Preserve failure evidence before fixtures remove disposable containers:
+    # Preserve the evidence before fixtures remove disposable containers:
     # every member's supervisor logs and PostgreSQL log directory under
-    # test-results/failure-<test>/<member>/, and their tails in the report.
+    # test-results/{failure,logs}-<test>/<member>/, and on a failure their
+    # tails in the report.
     from tests.helpers.layout import DATA_DIR
     from tests.helpers.timeline import RESULTS_DIR
-    target = RESULTS_DIR / f"failure-{item.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    kind = "failure" if report.failed else "logs"
+    target = RESULTS_DIR / f"{kind}-{item.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
     for name in manager._all_node_names():
         try:
             container = manager._container(name)
@@ -49,6 +52,8 @@ def pytest_runtest_makereport(item, call):
                         tar.extractall(target / name, filter="data")
         except Exception as exc:
             report.sections.append((name + " logs unavailable", str(exc)))
+    if not report.failed:
+        return
     for name in manager._all_node_names():
         try:
             result = manager._container(name).exec_run([
@@ -75,6 +80,7 @@ def pytest_addoption(parser):
     parser.addoption("--synchronous", action="store_true", help="Shorthand for --replication on")
     parser.addoption("--cluster-image", help="Run every member on this image, with its own POSTGRES_MAJOR (e.g. the image production runs today)")
     parser.addoption("--rollout-from-image", help="Image a deployment runs today, rolled onto the image under test (test_release_rollout)")
+    parser.addoption("--keep-logs", action="store_true", help="Save every member's logs after each test, passed or failed, as test-results/logs-<test>-<time>/")
     parser.addoption("--legacy-from-image", help="Pre-safety auto-bootstrap image for the optional legacy-volume rollout tests")
 
 
