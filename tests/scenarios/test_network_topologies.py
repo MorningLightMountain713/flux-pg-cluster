@@ -9,8 +9,10 @@ changes, write latency, which member is the synchronous standby), then kills
 the primary and records the failover: RTO, lost writes, and which member took
 over.
 
-Runs only with ``--network-matrix``. Each case requires the steady commit
-latency to follow the nearest replica's round trip, not the farthest's.
+Runs only with ``--network-matrix``. Each case first measures commit latency
+on unshaped links (the box's own commit cost), then requires the shaped steady
+commit latency to sit closer to the nearest replica's round trip than to the
+next replica's.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ from tests.helpers.faults import Link
 from tests.helpers.measure import MeasuredRun, member_name, node_for_member
 
 STEADY_SECONDS = 90
+BASELINE_SECONDS = 30
 
 # Pair RTT (ms) and loss (%) for roles a, b, c: a and b are "near" each other.
 TOPOLOGIES = {
@@ -59,19 +62,28 @@ def _shape(faults, roles: dict[str, str], topology) -> dict:
     return described
 
 
+def _replica_rtts(primary_role: str, topology) -> dict[str, int]:
+    """Each replica role's RTT to the primary's role."""
+    return {(y if x == primary_role else x): rtt
+            for (x, y), (rtt, _) in topology.items() if primary_role in (x, y)}
+
+
 def _nearest(primary_role: str, topology) -> set[str]:
     """The replica roles with the lowest RTT to the primary's role."""
-    rtts = {}
-    for (x, y), (rtt, _) in topology.items():
-        if primary_role in (x, y):
-            rtts[y if x == primary_role else x] = rtt
+    rtts = _replica_rtts(primary_role, topology)
     best = min(rtts.values())
     return {r for r, rtt in rtts.items() if rtt == best}
 
 
-def _sync_standby(cluster):
-    members = (cluster.cluster_status() or {}).get("members", [])
-    return [m["name"] for m in members if m.get("role") in ("sync_standby", "quorum_standby")]
+def _commit_bound(baseline_p50: float, primary_role: str, topology) -> float:
+    """Highest steady commit p50 that still follows the nearest replica.
+
+    Halfway between the nearest and the next replica's RTT, above the unshaped
+    baseline; with every replica equally far, 1.5 x that RTT.
+    """
+    rtts = sorted(set(_replica_rtts(primary_role, topology).values()))
+    added = (rtts[0] + rtts[1]) / 2 if len(rtts) > 1 else rtts[0] * 1.5
+    return baseline_p50 + added
 
 
 @pytest.mark.timeout(1800)
@@ -81,12 +93,14 @@ def test_topology(cluster, faults, pg_password, topology_name, where):
     primary = node_for_member(cluster.get_leader())
     roles = _roles(primary, where)
     killed = None
+    with MeasuredRun(cluster, pg_password, f"topology-{topology_name}-primary-{where}-baseline") as baseline:
+        baseline.settle(BASELINE_SECONDS)
     try:
         links = _shape(faults, roles, TOPOLOGIES[topology_name])
         with MeasuredRun(cluster, pg_password, f"topology-{topology_name}-primary-{where}-steady") as steady:
             steady.extra.update(links=links, roles={r: member_name(BASE_NODES[n].ip) for r, n in roles.items()})
             steady.settle(STEADY_SECONDS)
-            standby = _sync_standby(cluster)
+            standby = cluster.synchronous_standbys()
             steady.extra["sync_standby"] = standby
             primary_role = "a" if where == "near" else "c"
             nearest = {member_name(BASE_NODES[roles[r]].ip) for r in _nearest(primary_role, TOPOLOGIES[topology_name])}
@@ -95,16 +109,18 @@ def test_topology(cluster, faults, pg_password, topology_name, where):
                 1 for e in steady.timeline.events if e.get("kind") == "member" and e.get("role") == "primary") - 1
 
         # A commit waits for the nearest replica: one round trip to it, not to
-        # the farthest.
-        nearest_rtt = min(rtt for (x, y), (rtt, _) in TOPOLOGIES[topology_name].items() if primary_role in (x, y))
+        # a farther one.
+        baseline_p50 = baseline.results["direct"].latency_p50_ms
         p50 = steady.results["direct"].latency_p50_ms
-        steady_bound = nearest_rtt * 1.5 + 25
-        assert p50 <= steady_bound, f"commit p50 {p50} ms against the nearest replica's {nearest_rtt} ms RTT"
+        bound = _commit_bound(baseline_p50, primary_role, TOPOLOGIES[topology_name])
+        assert p50 <= bound, (
+            f"commit p50 {p50} ms over {bound} ms: baseline {baseline_p50} ms, "
+            f"replica RTTs {_replica_rtts(primary_role, TOPOLOGIES[topology_name])}")
 
         leader = cluster.get_leader()
         killed = node_for_member(leader)
         with MeasuredRun(cluster, pg_password, f"topology-{topology_name}-primary-{where}-failover") as failover:
-            failover.extra.update(links=links, killed=leader, sync_standby_before=_sync_standby(cluster))
+            failover.extra.update(links=links, killed=leader, sync_standby_before=cluster.synchronous_standbys())
             failover.settle(10)
             t_fault = failover.timeline.mark("fault", action="docker kill", member=leader)
             faults.kill(BASE_NODES[killed].container_name)
