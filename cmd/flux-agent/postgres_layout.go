@@ -27,6 +27,9 @@ var versionedDataDir = regexp.MustCompile(`^pg([0-9]+)$`)
 //
 // found is false when the mount holds no cluster.
 func locateDataDir(mount string) (dir string, found bool, err error) {
+	if layoutMoveInProgress(mount) {
+		return "", false, fmt.Errorf("%s: a cluster is part-way through its move into the versioned layout", mount)
+	}
 	if fileExists(filepath.Join(mount, "PG_VERSION")) {
 		return mount, true, nil
 	}

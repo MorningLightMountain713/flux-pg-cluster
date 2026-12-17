@@ -32,6 +32,13 @@ func runInit(args []string) {
 	_ = fs.Parse(args)
 
 	pkglog.Section("FLUX PG CLUSTER — DYNAMIC PATRONI CLUSTER (Go agent)")
+	if layoutMoveInProgress(postgresMount) {
+		dest, err := moveRootCluster(postgresMount, "")
+		if err != nil {
+			pkglog.Fatalf("finish moving the cluster into the versioned layout: %v", err)
+		}
+		pkglog.Infof("finished moving the cluster into %s", dest)
+	}
 	if _, _, err := locateDataDir(postgresMount); err != nil {
 		pkglog.Fatalf("PostgreSQL data directory: %v", err)
 	}
