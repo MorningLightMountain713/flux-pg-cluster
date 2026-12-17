@@ -138,6 +138,10 @@ func probePrimary(ctx context.Context, cfg *config.Config, primaryIP *atomic.Val
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	primaries := map[string]string{}
+	// The majority is of the current members (the daemon keeps EtcdHosts to
+	// them); ips also holds every member this one remembers.
+	members := candidateIPs(&probeCfg)
+	answering := 0
 	for _, ip := range ips {
 		wg.Add(1)
 		go func(ip string) {
@@ -147,13 +151,21 @@ func probePrimary(ctx context.Context, cfg *config.Config, primaryIP *atomic.Val
 			if port == probeCfg.PatroniAPIPort {
 				pc = clients.local
 			}
-			// /primary checks the leader lock; /patroni supplies identity.
-			role, err := pc.CheckRole(pctx, host)
-			if err != nil || role != patroni.RolePrimary {
+			// /patroni supplies identity and shows the member answers; /primary
+			// checks the leader lock.
+			info, err := pc.GetInfo(pctx, host)
+			if err != nil {
 				return
 			}
-			info, err := pc.GetInfo(pctx, host)
-			if err != nil || info.State != "running" {
+			if containsString(members, ip) {
+				mu.Lock()
+				answering++
+				mu.Unlock()
+			}
+			if info.State != "running" {
+				return
+			}
+			if role, err := pc.CheckRole(pctx, host); err != nil || role != patroni.RolePrimary {
 				return
 			}
 			mu.Lock()
@@ -162,6 +174,15 @@ func probePrimary(ctx context.Context, cfg *config.Config, primaryIP *atomic.Val
 		}(ip)
 	}
 	wg.Wait()
+	if !seesMajority(answering, len(members)) {
+		// A proxy cut off from most members could be beside a primary that
+		// the rest of the cluster has already replaced; its writes would be lost.
+		if prev, _ := primaryIP.Load().(string); prev != "" {
+			pkglog.Warnf("proxy: %d of %d members answer, no majority; not routing", answering, len(members))
+		}
+		primaryIP.Store("")
+		return
+	}
 	found := selectPinnedPrimary(id, primaries)
 	prev, _ := primaryIP.Load().(string)
 	primaryIP.Store(found)
@@ -362,6 +383,11 @@ func (w *connResponseWriter) Write(p []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	return w.Conn.Write(p)
+}
+
+// seesMajority reports whether answering members are a majority of members.
+func seesMajority(answering, members int) bool {
+	return members > 0 && answering*2 > members
 }
 
 // Multiple primaries (including a foreign identity) are a conflict, never a
