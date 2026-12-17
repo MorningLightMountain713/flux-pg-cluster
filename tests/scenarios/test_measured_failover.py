@@ -13,7 +13,9 @@ may be lost.
 """
 from __future__ import annotations
 
+import re
 import time
+from datetime import datetime
 
 import pytest
 
@@ -21,6 +23,7 @@ from tests.helpers.cluster import BASE_NODES
 from tests.helpers.measure import MeasuredRun, node_for_member
 
 CLIENT_SLACK = 15  # reconnect, proxy poll and connect timeouts
+PROMOTION_BOUND = 5  # PostgreSQL's promotion, from the request to accepting connections
 
 
 @pytest.fixture
@@ -39,6 +42,27 @@ def synchronous(request):
 
 def _failover_bound(timers) -> float:
     return timers["ttl"] + 2 * timers["loop_wait"] + CLIENT_SLACK
+
+
+def _promotion_seconds(cluster, node: str) -> float:
+    """How long the latest promotion on ``node`` took, from PostgreSQL's log."""
+    log = cluster._container(node).exec_run(["sh", "-c", "cat /var/log/supervisor/patroni.err.log"]).output.decode(errors="replace")
+    stamp = r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) UTC"
+    requested = re.findall(stamp + r" \[\d+\] LOG:  received promote request", log)
+    ready = re.findall(stamp + r" \[\d+\] LOG:  database system is ready to accept connections", log)
+    assert requested, f"{node} logged no promotion"
+    start = datetime.strptime(requested[-1], "%Y-%m-%d %H:%M:%S.%f")
+    after = [datetime.strptime(t, "%Y-%m-%d %H:%M:%S.%f") for t in ready]
+    after = [t for t in after if t >= start]
+    assert after, f"{node} never accepted connections after its promotion"
+    return (after[0] - start).total_seconds()
+
+
+def _check_promotion(cluster, run) -> None:
+    node = node_for_member(cluster.get_leader())
+    seconds = _promotion_seconds(cluster, node)
+    run.extra["promotion_seconds"] = seconds
+    assert seconds <= PROMOTION_BOUND, f"{node} took {seconds}s to promote"
 
 
 def _peers(node: str) -> list[str]:
@@ -73,6 +97,7 @@ def test_kill_primary(cluster, faults, pg_password, timers, synchronous):
     _restore(cluster, faults, node)
     for result in run.results.values():
         assert result.rto_seconds <= _failover_bound(timers), f"{result.writer} RTO {result.rto_seconds}s"
+    _check_promotion(cluster, run)
     _check_rpo(run, synchronous)
 
 
@@ -146,5 +171,10 @@ def test_partition_primary(cluster, faults, pg_password, timers, synchronous):
             faults.heal(container)
         run.wait_for_writes_after(t_heal, timeout=300)
         run.settle(20)
+    _check_promotion(cluster, run)
     _restore(cluster, faults, node)
     _check_rpo(run, synchronous)
+    # The partitioned primary takes no write it cannot confirm, so the outage
+    # is the failover's: measured until writes resume, before the heal.
+    for result in run.results.values():
+        assert result.rto_seconds <= _failover_bound(timers), f"{result.writer} RTO {result.rto_seconds}s"
