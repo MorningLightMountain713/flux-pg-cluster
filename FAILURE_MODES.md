@@ -1,0 +1,87 @@
+# Failure modes
+
+What a cluster survives, what clients see while it recovers, and what needs an
+operator. Times are measured on a three-member cluster under a write workload
+with the default timers (`PATRONI_TTL` 30, `PATRONI_LOOP_WAIT` 5,
+`PATRONI_RETRY_TIMEOUT` 12) and quorum commit (`PATRONI_SYNCHRONOUS_MODE`
+quorum); "outage" is the longest gap between two acknowledged writes.
+
+## The guarantee
+
+With quorum commit a write is acknowledged only once the primary and at least
+one replica hold it. A failover promotes only a member that holds every
+acknowledged write. So **no acknowledged write is lost** in any failure below
+that leaves the cluster a majority of its members; the price is that writes
+pause when no replica can confirm them.
+
+## Cluster size
+
+etcd and the quorum both need a majority of members.
+
+| Members | Failures survived with writes | What the next failure does |
+|---|---|---|
+| 1 | none | no availability; data only on one volume |
+| 2 | none | either member's loss stops writes ([two-node analysis](TWO_NODE_ANALYSIS.md)) |
+| **3 (default)** | **one member** | a second concurrent loss makes the cluster read-only until a member returns; nothing acknowledged is lost |
+| 5 | two members | a third concurrent loss makes the cluster read-only |
+
+Three members is the default. Five costs two more members and two more clones
+per rolling replacement, and is for an app that must keep taking writes while
+two members are down at once (measured: two of five lost, writes never paused).
+
+With three members and two down, no write completes (none can be confirmed),
+and once etcd has lost its majority Patroni demotes the primary to a replica
+(measured: demoted 19 s after the second loss). Writes resume as soon as one
+of the two returns.
+
+## Failures and recovery
+
+| Failure | What happens | Outage | Operator action |
+|---|---|---|---|
+| Primary's container or node lost | a replica holding every acknowledged write is promoted after the leader lock expires (`PATRONI_TTL`) | 32–38 s | none |
+| PostgreSQL crash, Patroni alive | Patroni restarts PostgreSQL in place on the same member | ~3 s | none |
+| Planned switchover | the named replica takes over | ~3 s | none |
+| Primary partitioned from its peers, clients still reach it | it cannot confirm writes, so it acknowledges none; the others promote one of them | ~32 s | none |
+| One replica lost | writes continue on the other; the lost member clones or catches up on return | none | none |
+| Slow or lossy links between members (1–300 ms RTT, up to 5 % loss) | no false failovers; a commit waits one round trip to the nearest replica | 33–46 s on failover | none |
+| etcd out of space (`NOSPACE`) | PostgreSQL keeps taking writes; leader changes are impossible until etcd is recovered | none | recover etcd ([cluster safety](CLUSTER_SAFETY.md)) |
+| A replica too far behind (its WAL recycled on the leader) | the leader keeps the WAL members need (replication slots, up to 2 GB, plus the last 1 GB); a replica that still cannot stream for 15 minutes while the leader runs is cloned again from the leader | none | none |
+| A former primary whose `pg_rewind` fails or whose timeline cannot be rewound | it is cloned again from the leader; its diverged WAL holds no acknowledged write | none | none |
+| A majority of members lost at once | the cluster stops; it never initialises a new database on its own | until recovered | [majority loss and disaster recovery](CLUSTER_SAFETY.md) |
+
+## Major upgrades
+
+An in-place upgrade (`POSTGRES_MAJOR` raised in the spec) checks the target
+against the running primary, then stops the cluster with the leader first and
+links the new major. The cluster takes no writes from the leader's shutdown
+until the new major starts.
+
+| Event | Result | Outage |
+|---|---|---|
+| Upgrade completes | every member on the new major, one new system identifier, the old one kept as lineage | 40–90 s direct, up to 140 s through the proxy |
+| `pg_upgrade --check` refuses the data | aborted before anything stops; retried after 6 h | none |
+| Leader restarted before its clean shutdown | aborted; every member restarts the old major | ~26 s |
+| Leader restarted after its clean shutdown | the upgrade resumes to the end | 80–100 s direct |
+| Leader restarted while linking | failed: nothing starts and failover stays paused; the kept replica holds the old data with every acknowledged write | until an operator acts |
+
+## Releases rolled onto a running cluster
+
+FluxOS redeploys members whose image tag changed. An app whose description
+carries `waitHealthy:true` and `quorum:true` is redeployed one member at a
+time, each waiting for the previous to report healthy: no acknowledged write
+is lost and the outage is a few seconds. Without them members may restart back
+to back, which costs a failover per member.
+
+A cluster still on an image that replicates asynchronously can lose writes its
+primary acknowledged while members restart back to back; the first member on
+this release moves the cluster to quorum commit as it starts, and
+`waitHealthy:true` closes the remaining window. Every existing app takes both
+description keys before its tag moves to this release.
+
+## Limits
+
+- WAL older than the retention above exists only on the leader: a member that
+  needs it is cloned again in full rather than fetching it.
+- Clients may connect without TLS; replication between members requires TLS.
+- The members of one cluster should not share a failure domain: three members
+  in one data centre survive a node, not the site.

@@ -258,6 +258,7 @@ Key Points:
 - **Preserve PostgreSQL data.** A mismatched identity is quarantined. The proxy rejects unknown/foreign identities and conflicting primaries, clears unverified targets, and closes connections to invalidated targets.
 - **Recovery requires evidence from remembered active peers.** After majority loss, fence and explicitly retire unreachable former placements before authorizing control-plane recovery.
 - See [CLUSTER_SAFETY.md](CLUSTER_SAFETY.md) for creation, upgrades, replacement, disaster recovery, and backup requirements.
+- See [FAILURE_MODES.md](FAILURE_MODES.md) for what a cluster of each size survives, what clients see while it recovers, and what needs an operator.
 
 ### Recovering the cluster from a backup
 
