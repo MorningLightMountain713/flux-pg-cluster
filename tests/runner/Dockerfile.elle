@@ -7,5 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 
 # Jepsen draws on java.util.random (jdk.random), which the JRE image leaves out.
 FROM eclipse-temurin:21-jdk
+# Elle draws each anomaly's dependency cycle with Graphviz before it reports.
+RUN apt-get update && apt-get install -y --no-install-recommends graphviz && rm -rf /var/lib/apt/lists/*
 COPY --from=build /elle-cli.jar /elle-cli.jar
 ENTRYPOINT ["java", "-Xmx4g", "-jar", "/elle-cli.jar"]

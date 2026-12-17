@@ -145,4 +145,5 @@ def run_elle(history_path: Path, model: str = "snapshot-isolation") -> tuple[boo
         ["docker", "run", "--rm", "-v", f"{history_path.parent}:{history_path.parent}", ELLE_IMAGE,
          "--model", "list-append", "-c", model, "-d", str(out_dir), str(history_path)],
         capture_output=True, text=True)
+    (out_dir / "elle-cli.txt").write_text(result.stdout + result.stderr)
     return result.returncode == 0, (result.stdout + result.stderr)[-4000:]
