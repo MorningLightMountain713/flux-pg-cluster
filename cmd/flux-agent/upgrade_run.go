@@ -208,13 +208,28 @@ func beginUpgrade(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw str
 	if err != nil {
 		return err
 	}
+	r := upgradeRecord{From: from, To: to, FromSystemID: v.LocalSID, Leader: v.Me,
+		Keep: keptReplica(v.Members, v.Me), Step: stepStopping, Locale: locale, Updated: time.Now().Unix()}
+	if refusal := liveUpgradeCheck(cfg, r); refusal != "" {
+		// Nothing has stopped: every member acknowledges the abort where it runs.
+		r.Step, r.Error = stepAborted, refusal
+		if err := createRecord(cfg, ec, v, raw, r); err != nil {
+			return err
+		}
+		return errors.New(refusal)
+	}
 	dump, err := preUpgradeDump(cfg, from, to)
 	if err != nil {
 		return fmt.Errorf("pre-upgrade dump: %w", err)
 	}
 	pkglog.Infof("pre-upgrade dump: %s", dump)
-	r := upgradeRecord{From: from, To: to, FromSystemID: v.LocalSID, Leader: v.Me,
-		Keep: keptReplica(v.Members, v.Me), Step: stepStopping, Locale: locale, Updated: time.Now().Unix()}
+	r.Updated = time.Now().Unix()
+	return createRecord(cfg, ec, v, raw, r)
+}
+
+// createRecord clears every member's acknowledgement and writes r as the
+// upgrade record in place of raw, the record this begin replaces.
+func createRecord(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string, r upgradeRecord) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, m := range v.Members {
@@ -228,6 +243,33 @@ func beginUpgrade(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw str
 		return ec.CreateIfAbsent(ctx, upgradeRecordKey(cfg), enc)
 	}
 	return ec.CompareAndSwap(ctx, upgradeRecordKey(cfg), strings.TrimSpace(raw), enc)
+}
+
+// liveUpgradeCheck runs pg_upgrade --check against the running primary and a
+// scratch cluster of the new major, and returns why the upgrade is refused,
+// or "". A refusal found here costs no outage.
+func liveUpgradeCheck(cfg *config.Config, r upgradeRecord) string {
+	oldBin := filepath.Join(postgresRoot, r.From, "bin")
+	newBin := filepath.Join(postgresRoot, r.To, "bin")
+	dir := "/tmp/flux-pg-upgrade-check"
+	defer os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return "pg_upgrade --check: " + err.Error()
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "pg_upgrade --check: " + err.Error()
+	}
+	if err := copyOwnership(pgDataDir(), dir); err != nil {
+		return "pg_upgrade --check: " + err.Error()
+	}
+	if out, err := runAsPostgres(upgradeInitdbArgs(r.To, newBin, dir, r.Locale)); err != nil {
+		return fmt.Sprintf("pg_upgrade --check: initdb: %v: %s", err, tail(out))
+	}
+	args := pgUpgradeLiveCheckArgs(oldBin, newBin, pgDataDir(), dir, "/var/run/postgresql", cfg.PostgresPort)
+	if out, err := runAsPostgres(args); err != nil {
+		return fmt.Sprintf("pg_upgrade --check (live): %v: %s", err, tail(out))
+	}
+	return ""
 }
 
 // sealLeader shuts the leader's PostgreSQL down cleanly while failover is

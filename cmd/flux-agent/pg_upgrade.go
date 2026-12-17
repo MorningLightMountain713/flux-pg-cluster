@@ -73,6 +73,19 @@ func pgUpgradeArgs(oldBin, newBin, oldDir, newDir, socketDir string, check bool)
 	return args
 }
 
+// pgUpgradeLiveCheckArgs checks the running old cluster, through its own
+// socket and port, against newDir without stopping it. It runs in copy mode,
+// so newDir may sit on another filesystem; whether the data directories can
+// be linked is checked again once the leader has shut down.
+func pgUpgradeLiveCheckArgs(oldBin, newBin, oldDir, newDir, oldSocketDir string, oldPort int) []string {
+	return []string{filepath.Join(newBin, "pg_upgrade"),
+		"--old-bindir=" + oldBin, "--new-bindir=" + newBin,
+		"--old-datadir=" + oldDir, "--new-datadir=" + newDir,
+		"--username=postgres", "--socketdir=" + oldSocketDir,
+		fmt.Sprintf("--old-port=%d", oldPort), "--check",
+	}
+}
+
 // parseLocaleRow reads localeQuery's single row (psql -XAt -F '|').
 func parseLocaleRow(row string, checksums bool) (clusterLocale, error) {
 	fields := strings.Split(strings.TrimSpace(row), "|")

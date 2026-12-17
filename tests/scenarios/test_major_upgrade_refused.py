@@ -1,6 +1,7 @@
-"""An upgrade that pg_upgrade --check refuses aborts before anything is linked,
-and every member runs the old major again: a table with a reg* column (which
-pg_upgrade cannot carry) makes the refusal real, with no test hook."""
+"""An upgrade that pg_upgrade --check refuses aborts before anything stops: the
+leader checks against the running primary, so no member shuts down and every
+member stays on the old major. A table with a reg* column (which pg_upgrade
+cannot carry) makes the refusal real, with no test hook."""
 from __future__ import annotations
 
 import json
@@ -54,7 +55,8 @@ def test_refused_upgrade_restores_the_old_major(cluster, project_dir, compose_cm
             time.sleep(2)
         run.extra["record"] = record
         assert record and record["step"] == "aborted", f"upgrade ended at {record}"
-        assert "pg_upgrade --check" in record.get("error", ""), record
+        assert "pg_upgrade --check (live)" in record.get("error", ""), record
+        assert not record.get("stop_lsn"), f"the leader shut down for a refused upgrade: {record}"
         cluster.wait_for_healthy(expected_members=3, timeout=900)
         run.wait_for_writes_after(time.time(), timeout=300)
         run.settle(10)

@@ -67,3 +67,15 @@ func TestPgUpgradeStartsTheOldServerWithItsOwnAccessFiles(t *testing.T) {
 		t.Fatalf("missing %q in %v", want, args)
 	}
 }
+
+func TestTheLiveCheckReachesTheRunningServerAndLinksNothing(t *testing.T) {
+	args := pgUpgradeLiveCheckArgs("/o/bin", "/n/bin", "/data/pg15", "/tmp/check", "/var/run/postgresql", 5432)
+	for _, want := range []string{"--check", "--old-port=5432", "--socketdir=/var/run/postgresql", "--new-datadir=/tmp/check"} {
+		if !slices.Contains(args, want) {
+			t.Fatalf("missing %s: %v", want, args)
+		}
+	}
+	if slices.Contains(args, "--link") {
+		t.Fatalf("a live check across filesystems cannot test linking: %v", args)
+	}
+}
