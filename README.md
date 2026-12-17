@@ -1,7 +1,8 @@
 # Flux PostgreSQL Cluster
-![Version](https://img.shields.io/badge/version-1.5.5-blue.svg)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14-blue.svg)
-![Patroni](https://img.shields.io/badge/Patroni-latest-green.svg)
+![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14%E2%80%9319-blue.svg)
+![Patroni](https://img.shields.io/badge/Patroni-5.0.0-green.svg)
+![etcd](https://img.shields.io/badge/etcd-3.6.18-green.svg)
 ![Docker](https://img.shields.io/badge/Docker-required-blue.svg)
 
 This project creates a self-configuring, highly-available PostgreSQL cluster that dynamically discovers its members through the Flux API. The cluster uses Patroni for PostgreSQL high availability, etcd for distributed coordination, and automatically adapts to nodes being added or removed from the environment.
@@ -14,16 +15,51 @@ This project creates a self-configuring, highly-available PostgreSQL cluster tha
 
 ## Docker image tags
 
-| Tag | Branch | PostgreSQL |
-|-----|--------|------------|
-| `latest` | `master` | 14 |
-| `dev` | `development` | 14 |
-| `latest-pg15` | `master` | 15 |
-| `dev-pg15` | `development` | 15 |
-| `latest-pg18` | `master` | 18 |
-| `dev-pg18` | `development` | 18 |
+Each release is published once, as `runonflux/flux-pg-cluster:<version>` (for
+amd64 and arm64), and never overwritten. Name a version in the spec: FluxOS
+redeploys a component whenever its tag points at a new image, on each node at
+its own time, so a moving tag restarts every member after every release.
 
-Choose the tag that matches your cluster's PostgreSQL major. For a new PostgreSQL 18 deployment, use `latest-pg18` with fresh PostgreSQL and etcd volumes. To migrate an existing cluster, take a verified logical backup, restore it into a fresh cluster, validate the restored data, and then switch application traffic. Stop application writes before taking the final dump for cutover.
+One image carries every PostgreSQL major a deployment may hold, 14 to 19.
+Existing data runs on its own major; a new cluster is created at
+`POSTGRES_MAJOR`, or 18 when the spec names none, and never below 15 (14 is past
+end of life and is carried only to run and upgrade existing data).
+
+The moving tags `latest`, `latest-pg15` and `latest-pg18` are pointed at a
+proven version by hand (the "Point a tag at a version" workflow).
+
+## PostgreSQL majors and upgrades
+
+| Spec | Result |
+|---|---|
+| no `POSTGRES_MAJOR`, empty volume | a new cluster at 18 |
+| `POSTGRES_MAJOR=19`, empty volume | a new cluster at 19 |
+| no `POSTGRES_MAJOR`, existing data | runs the data's own major |
+| `POSTGRES_MAJOR` higher than the data's | an in-place upgrade, once every member runs an image carrying it |
+| `POSTGRES_MAJOR` lower than the data's | refused: a downgrade is a dump and restore |
+
+An in-place upgrade is run by the agents, step by step through etcd:
+
+1. The primary takes a verified `pg_dumpall` dump into `BACKUP_DIR`.
+2. Every replica stops Patroni; then the primary stops its own.
+3. The primary initialises the new major to match the old cluster (encoding,
+   locale, checksums), runs `pg_upgrade --check`, then `pg_upgrade --link`
+   (no data is copied).
+4. The primary starts the new major. `pg_upgrade` gives the cluster a new system
+   identifier; the old one is kept in the cluster's lineage, so an
+   `EXPECTED_POSTGRES_SYSTEM_ID` pinned before the upgrade still names it.
+5. Each replica drops its old data and clones the new primary; one replica keeps
+   the old data until every other has cloned, so the upgrade can be backed out.
+
+If `pg_upgrade --check` refuses the cluster (for example a column of a `reg*`
+type), the upgrade aborts, every member starts the old major again, and the
+attempt is repeated after 6 hours. Writes stop for about 30–80 s.
+
+A new cluster keeps its data in `pg<major>/` inside the PostgreSQL volume, so a
+major upgrade links a sibling directory on the same filesystem. A cluster
+created before 2.0.0 keeps its data at the volume's root until its first major
+upgrade, which moves it into `pg<major>/` by renames, recorded in a journal so
+an interruption resumes.
 
 ### pgvector
 
@@ -173,6 +209,12 @@ Key Points:
 | `SSL_PASSPHRASE` | Deterministic passphrase for certificate generation | Required if SSL_ENABLED=true |
 | `SSL_CERT_VALIDITY_DAYS` | Certificate validity period in days | `3650` |
 | `EXPECTED_POSTGRES_SYSTEM_ID` | Optional explicit database identity constraint. Existing volumes derive their own identity; blank replacements learn and persist it from an authenticated, quorum-backed initialized cluster before cloning. Conflicting or unavailable evidence blocks learning. | empty |
+| `POSTGRES_MAJOR` | The major a new cluster is created at; set above the data's major to upgrade in place ([PostgreSQL majors and upgrades](#postgresql-majors-and-upgrades)) | image default (18) |
+| `PATRONI_SYNCHRONOUS_MODE` | A commit waits for one replica ([Synchronous Replication](#synchronous-replication)) | `true` |
+| `PATRONI_SYNCHRONOUS_MODE_STRICT` | With no replica reachable, block writes rather than continue asynchronously | `false` |
+| `PATRONI_SYNCHRONOUS_NODE_COUNT` | Replicas a commit waits for | `1` |
+| `ETCD_AUTO_COMPACTION_RETENTION` | Keyspace history etcd keeps before compacting (a duration) | `1h` |
+| `ETCD_*` | Any other etcd setting by its environment name, e.g. `ETCD_QUOTA_BACKEND_BYTES`, `ETCD_HEARTBEAT_INTERVAL`, `ETCD_ELECTION_TIMEOUT` (the same on every member) | etcd's |
 | `CLUSTER_SEED_IPS` | Optional comma-separated known peer IPs, probed in addition to discovery and persisted membership. | empty |
 | `RETIRED_CLUSTER_IPS` | Operator-confirmed fenced former peers excluded from active discovery/recovery. Never use merely because Flux omitted a node. | empty |
 | `ALLOW_NEW_CLUSTER_BOOTSTRAP` | Opt in to automatic creation after the full deployment confirms empty data and no identity. Same checks as `AUTO_BOOTSTRAP_IF_FRESH`. | `false` |
@@ -229,29 +271,42 @@ and a deliberately updated deployment identity.
 
 ### Synchronous Replication
 
-By default the cluster uses **asynchronous replication** — the primary commits writes without waiting for replicas. This maximises availability on Flux where nodes can be geographically distributed or intermittently unreachable.
-
-Set `PATRONI_SYNCHRONOUS_MODE=true` to switch to **synchronous quorum replication**:
-
-```json
-"PATRONI_SYNCHRONOUS_MODE=true",
-"PATRONI_SYNCHRONOUS_MODE_STRICT=false",
-"PATRONI_SYNCHRONOUS_NODE_COUNT=1"
-```
+Replication is **synchronous by default**: a commit waits for one replica.
+Under asynchronous replication a partitioned primary, a fast rolling restart
+and back-to-back failovers each lost acknowledged writes in testing; under
+synchronous replication none did.
 
 | `PATRONI_SYNCHRONOUS_MODE` | `PATRONI_SYNCHRONOUS_MODE_STRICT` | Behavior |
 |---|---|---|
-| `false` | — | Async replication (default) |
-| `true` | `false` | Sync replication; silently falls back to async if no replica is available |
-| `true` | `true` | Sync replication; **blocks all writes** if no replica is available |
+| `true` (default) | `false` (default) | a commit waits for one replica; with no replica reachable the primary continues asynchronously |
+| `true` | `true` | a commit waits for one replica; with none reachable writes block |
+| `false` | — | asynchronous: a failover can lose the last acknowledged writes |
 
-| | Async (default) | Synchronous |
-|---|---|---|
-| **Write latency** | Low | Higher (one replica round-trip per commit) |
-| **Data loss on failover** | Possible (last WAL records) | None |
-| **Availability if replicas down** | Primary keeps writing | Primary **pauses writes** until a replica reconnects |
+The agent applies these settings to Patroni's configuration in etcd every
+cycle, so changing them in the spec changes a running cluster.
 
-> **Warning**: With `PATRONI_SYNCHRONOUS_MODE=true`, if the number of available replicas drops below `PATRONI_MINIMUM_SYNCHRONOUS_REPLICAS`, the primary will stop accepting writes until a replica comes back online. Only enable this if your workload can tolerate that trade-off.
+### Health check and rolling updates on Flux
+
+The image's Docker `HEALTHCHECK` (`flux-agent healthcheck`) passes once the
+member's etcd is a healthy voting member and Patroni reports it ready (a
+running leader, or a replica streaming within its lag limit). A replica cloning
+a large database stays "starting" until the clone finishes.
+
+FluxOS takes members of an app down in turns for updates. Put both keys in the
+app's description so it never takes down more than a minority, and waits for
+each member to be healthy before the next:
+
+```
+quorum:true waitHealthy:true
+```
+
+Without them, a rolling update restarts the next member as soon as the previous
+container runs, before it has rejoined; with asynchronous replication that
+lost acknowledged writes in testing.
+
+A spec declaring two instances is refused at creation: two etcd members need
+each other for a quorum, so losing either stops writes. Use one instance (no
+failover) or three or more.
 
 ## How It Works
 
@@ -419,55 +474,31 @@ The local setup includes:
 
 ### Integration Test Suite
 
-A pytest-based integration test suite is included under `tests/` for verifying cluster behaviour under failure scenarios.
+The suite under `tests/` drives a three-member compose cluster with a mock Flux
+API. Run it from a container on the docker host, which carries Python, the
+docker CLI, compose and buildx:
 
-**Install dependencies**:
 ```bash
-pip install -r requirements-test.txt
+./scripts/run-tests.sh tests/ -v                       # everything that needs no option
+./scripts/run-tests.sh tests/scenarios/test_measured_failover.py -v -s --timers production [--synchronous]
 ```
 
-**Run tests** (uses `docker-compose.test.yml` with fast timing overrides):
-```bash
-# All scenarios
-pytest tests/ -v
+| Suite | What it measures |
+|---|---|
+| `test_measured_failover` | RTO and lost writes when the primary is killed, its postmaster crashes, it is switched over or partitioned |
+| `test_network_matrix` (`--network-matrix`) | leader changes, write latency and failover across RTT 1–300 ms and loss 0–5 % |
+| `test_etcd_space` (`--etcd-env ETCD_QUOTA_BACKEND_BYTES=…`) | compaction under rewritten history; NOSPACE and its recovery |
+| `test_release_rollout` (`--rollout-from-image`) | a release rolled onto a running cluster, member by member |
+| `test_major_upgrade`, `_from_production`, `_refused` | in-place major upgrades, from both layouts, and a refused one |
+| `test_consistency` (`--elle-seconds`) | Elle checks a list-append history recorded under random faults for snapshot isolation |
+| the remaining `test_*` | bootstrap, replacement, identity, placement and recovery safety |
 
-# Real empty-volume startup and complete volume loss, without a precreated seed
-pytest tests/scenarios/test_automatic_bootstrap.py -v
-
-# Exercise the PostgreSQL 15 variant, including explicit creation and recovery
-pytest tests/ -v --postgres-major=15
-
-# Exercise the PostgreSQL 18 variant
-pytest tests/ -v --postgres-major=18
-
-# Optional rolling security-build upgrade from a previous safety-enabled etcd 3.5 image
-pytest tests/scenarios/test_package_upgrade.py -v --upgrade-from-image=OLD_IMAGE
-
-# Automatic placement recovery after a staggered upgrade using the mock Flux API
-pytest tests/scenarios/test_placement_recovery.py -v --upgrade-from-image=OLD_IMAGE
-
-# Optional rollout from an actual pre-safety, auto-bootstrap deployment
-pytest tests/scenarios/test_unpinned_replacement.py -v --legacy-from-image=LEGACY_IMAGE
-
-# Individual scenarios
-pytest tests/scenarios/test_normal_failover.py -v
-pytest tests/scenarios/test_ec1_unreachable_node.py -v
-pytest tests/scenarios/test_ec2_late_api_registration.py -v
-pytest tests/scenarios/test_ec3_majority_replacement.py -v
-```
-
-Recovery scenarios explicitly create and pin each fresh test cluster; the automatic-bootstrap scenarios instead start empty volumes through the normal entrypoint without preinitialization. Readiness requires a writable primary and direct live-member probes; cached DCS membership alone is insufficient. Use `pytest tests/unit/ -q` for the harness regression checks. After building the selected PostgreSQL variant from the current runtime source, `--skip-image-build` reuses those images while iterating on tests. The variants use the same local Compose image names, so run them sequentially and rebuild when switching majors. The package-upgrade and legacy-rollout options select separate baselines: safety-enabled releases require explicit creation, while the legacy fixture intentionally exercises the older auto-bootstrap contract. Both options may be supplied to a full-suite run.
-
-The image audit also runs `tests/runtime/check_patroni_api_timeouts.py` inside each PostgreSQL image. It occupies all five API workers with silent TLS clients or completed TLS connections that never send HTTP, then verifies that normal API requests recover within bounded time. The Go client tests cover repeated cancelled probes against a silent TLS peer and release of discarded transports.
-
-The test suite automatically builds images, starts a fresh cluster per module, and tears it down after. The `docker-compose.test.yml` override shortens all timeouts for faster test runs:
-
-| Override | Test value | Purpose |
-|---|---|---|
-| `UPDATE_INTERVAL_SECONDS` | `5` | Faster updater loop |
-| `DESIRED_STATE_STABILITY_CYCLES` | `2` | Repeated equal discovery views |
-| `PATRONI_TTL` | `15` | Faster leader failover |
-| `PATRONI_LOOP_WAIT` | `5` | Faster Patroni loop |
+Every measured run writes its timeline and results to `test-results/`. A
+writer inserts a numbered row every 100 ms through the proxy and directly: RTO
+is its longest gap between acknowledged writes, and lost writes are
+acknowledged rows missing afterwards. `PGC_PROJECT` names the compose project,
+`UBUNTU_MIRROR` the archive the image builds from. The Go tests that run etcd
+need `etcd` on `PATH`; set `REQUIRE_ETCD=1` to fail rather than skip without it.
 
 The mock Flux API (`mock-api/server.py`) exposes admin endpoints for injecting failures mid-test:
 - `POST /admin/set-nodes` — update the node list the cluster sees
@@ -488,15 +519,16 @@ Check logs for each component:
 
 ### Dependency maintenance
 
-The agent is built with Go 1.27.4. Patroni runs under `/opt/patroni/bin/python3` in an isolated environment installed from `requirements-runtime.txt`, which pins all runtime Python packages and their PyPI SHA256 hashes. Refresh the lock for Ubuntu 24.04's Python 3.12, including transitive dependencies, and run `pip check`, vulnerability scans, and the cluster scenarios before publishing. The newer runtime supports dnspython 2.9.2, which fixes CVE-2026-114605 and CVE-2026-128089 and requires Python 3.11 or later. Python installation tools and C development packages are excluded from the runtime image.
+The agent is built with Go 1.27.4. Patroni 5.0.0 runs under
+`/opt/patroni/bin/python3`, installed from `requirements-runtime.txt`, which
+`scripts/compile-requirements.sh` compiles from `requirements-runtime.in` with
+every transitive dependency pinned by hash. etcd and etcdctl 3.6.18 come from
+the upstream release, checked against its published SHA-256. PostgreSQL
+packages come from PGDG, whose signing key the build checks by fingerprint.
 
-Version 1.5.2 backports Patroni API socket timeouts through `scripts/patch-patroni-api.py`: TLS handshakes are bounded to two seconds, HTTP request/response socket I/O to five seconds, and TLS shutdown to one second. The script checks the pinned API source checksum and stops the build if a dependency upgrade changes it; review or remove the backport when updating Patroni. The agent also bounds its outgoing TLS handshakes and closes discarded probe transports. These protections apply without new deployment ENVs and support staggered updates with older peers. If direct SQL works while the proxy reports no primary and the API stalls during TLS, inspect API worker/socket exhaustion before attempting any PostgreSQL or etcd recovery.
-
-`bin/etcd` and `bin/etcdctl` are Linux/amd64 **etcd 3.5.35** executables rebuilt from the pinned upstream source with `golang.org/x/net` upgraded to **v0.62.0**, fixing CVE-2026-78661, and OpenTelemetry core/SDK upgraded to **v1.47.0**, fixing CVE-2026-128085. `golang.org/x/crypto` is updated to **v0.59.0** for GO-2026-5932. The existing compatible gRPC instrumentation and exporter versions are retained. See [build provenance and reproduction](bin/ETCD_BUILD.md). `bin/SHA256SUMS` verifies both executables during image builds. Rebuild both binaries and update the checksums together when upgrading; an APT refresh does not update these embedded Go dependencies.
-
-The package-audit workflow checks Go vulnerabilities and builds/scans all PostgreSQL variants and the mock API on pushes and pull requests targeting `development`, or manually on `development`. Fixable high/critical image findings fail the workflow. Dependabot checks Docker, Python, and Actions dependencies weekly. Image publishing uses fresh base images and uncached package installation to pick up Ubuntu security backports, and records the source commit in the `org.opencontainers.image.revision` label.
-
-PostgreSQL minor releases are installed from PGDG. PostgreSQL 14 reached upstream end of life on November 12, 2026. Major-version migrations require a data migration separate from package refreshes.
+The package-audit workflow runs the Go tests (with etcd installed), `go vet` and
+govulncheck, builds the image and the mock API, and rejects fixable high and
+critical findings.
 
 ## Related Projects
 
