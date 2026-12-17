@@ -11,8 +11,11 @@ import (
 type upgradeStep string
 
 const (
-	// stepStopping: every replica stops Patroni and acknowledges; then the
-	// leader stops its own and upgrades its data with pg_upgrade --link.
+	// stepStopping: the leader pauses Patroni's automatic failover; once every
+	// replica's Patroni reports the pause, the leader shuts PostgreSQL down
+	// cleanly and records its shutdown checkpoint as StopLSN. Each replica
+	// stops once it has replayed StopLSN, so every replica holds every write
+	// the leader acknowledged. Then the leader links the new major.
 	stepStopping upgradeStep = "stopping"
 	// stepUpgrading: the leader's pg_upgrade --link has begun. From here the
 	// old data on the leader is no longer safe to start.
@@ -29,7 +32,8 @@ const (
 	// every member starts Patroni on the old major again.
 	stepAborted upgradeStep = "aborted"
 	// stepFailed: the upgrade stopped after the leader began linking. Nothing
-	// is started automatically; the kept replica holds the old data.
+	// is started automatically and failover stays paused; the kept replica
+	// holds the old data with every acknowledged write.
 	stepFailed upgradeStep = "failed"
 )
 
@@ -40,6 +44,7 @@ type upgradeRecord struct {
 	FromSystemID string        `json:"from_system_id"`
 	ToSystemID   string        `json:"to_system_id,omitempty"`
 	Leader       string        `json:"leader"`
+	StopLSN      string        `json:"stop_lsn,omitempty"` // the leader's clean shutdown checkpoint
 	Keep         string        `json:"keep"`
 	Step         upgradeStep   `json:"step"`
 	Error        string        `json:"error,omitempty"`
@@ -50,6 +55,10 @@ type upgradeRecord struct {
 // abortedRetryAfter is how long an aborted upgrade waits before the leader
 // tries it again, each attempt taking a fresh dump.
 const abortedRetryAfter = 6 * 60 * 60
+
+// stopTimeout is how long the leader waits, from recording StopLSN, for every
+// replica to replay it and stop before it aborts the upgrade.
+const stopTimeout = 10 * 60
 
 // memberAdvert is what each member's daemon publishes about its image and data.
 type memberAdvert struct {
@@ -69,7 +78,12 @@ type upgradeView struct {
 	Acks     map[string]string // member -> the step it last completed
 	Record   *upgradeRecord
 	LocalSID string // this member's PostgreSQL system identifier, if it has data
-	Now      int64  // unix seconds
+	// DCSPaused: Patroni's cluster-wide pause is set in the DCS.
+	DCSPaused bool
+	// FailoverHeld: this member cannot take over: its Patroni reports the
+	// pause, or is not running.
+	FailoverHeld bool
+	Now          int64 // unix seconds
 }
 
 type upgradeAction string
@@ -77,7 +91,11 @@ type upgradeAction string
 const (
 	actNone        upgradeAction = ""
 	actBegin       upgradeAction = "begin"        // leader: record the upgrade, move to stopping
-	actStopSelf    upgradeAction = "stop-self"    // replica: stop Patroni, ack "stopped"
+	actPause       upgradeAction = "pause"        // leader: pause Patroni's failover in the DCS
+	actAckPaused   upgradeAction = "ack-paused"   // replica: ack "paused"
+	actSeal        upgradeAction = "seal"         // leader: shut PostgreSQL down cleanly, record StopLSN
+	actStopSelf    upgradeAction = "stop-self"    // replica: replay StopLSN, stop, ack "stopped"
+	actAbort       upgradeAction = "abort"        // leader: replicas did not stop in time
 	actUpgrade     upgradeAction = "upgrade"      // leader: stop Patroni, link the new major
 	actStartNew    upgradeAction = "start-new"    // leader: start Patroni on the new major
 	actRecloneSelf upgradeAction = "reclone-self" // replica: drop old data, clone the new primary
@@ -111,14 +129,35 @@ func decideUpgrade(v upgradeView) (upgradeAction, string) {
 	switch r.Step {
 	case stepStopping:
 		if !leader {
-			if v.Acks[v.Me] != "stopped" {
+			switch {
+			case v.Acks[v.Me] == "stopped":
+				return actNone, "waiting for the leader to upgrade"
+			case r.StopLSN != "":
 				return actStopSelf, ""
+			case v.Acks[v.Me] == "paused":
+				return actNone, "waiting for the leader to shut down"
+			case v.FailoverHeld:
+				return actAckPaused, ""
 			}
-			return actNone, "waiting for the leader to upgrade"
+			return actNone, "waiting for Patroni to report the pause"
+		}
+		if r.StopLSN == "" {
+			if !v.DCSPaused {
+				return actPause, ""
+			}
+			for _, m := range v.Members {
+				if m != r.Leader && v.Acks[m] != "paused" && v.Acks[m] != "stopped" {
+					return actNone, fmt.Sprintf("waiting for %s to report the pause", m)
+				}
+			}
+			return actSeal, ""
 		}
 		for _, m := range v.Members {
 			if m != r.Leader && v.Acks[m] != "stopped" {
-				return actNone, fmt.Sprintf("waiting for %s to stop", m)
+				if v.Now-r.Updated > stopTimeout {
+					return actAbort, ""
+				}
+				return actNone, fmt.Sprintf("waiting for %s to replay %s and stop", m, r.StopLSN)
 			}
 		}
 		return actUpgrade, ""
@@ -178,14 +217,15 @@ func upgradeActive(r *upgradeRecord) bool {
 }
 
 // patroniMayStart says whether this member's Patroni may run while r is the
-// upgrade record: no member's while replicas stop and the leader links, only
-// the leader's while it starts the new major, and any member's from then on.
+// upgrade record: no member's while replicas stop and the leader links, or
+// after the link failed; only the leader's while it starts the new major; and
+// any member's from then on.
 func patroniMayStart(r *upgradeRecord, me string) bool {
 	if r == nil {
 		return true
 	}
 	switch r.Step {
-	case stepStopping, stepUpgrading:
+	case stepStopping, stepUpgrading, stepFailed:
 		return false
 	case stepStarting:
 		return me == r.Leader

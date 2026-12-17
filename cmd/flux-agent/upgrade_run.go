@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -121,8 +122,15 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 	}
 	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
 	defer pc.Close()
+	v.FailoverHeld = !patroniRunning()
 	if info, err := pc.GetInfo(ctx, "127.0.0.1"); err == nil {
 		v.Primary = info.State == "running" && (info.Role == "primary" || info.Role == "master")
+		v.FailoverHeld = v.FailoverHeld || info.Pause
+	}
+	if paused, err := patroniPaused(ctx, cfg, ec); err == nil {
+		v.DCSPaused = paused
+	} else {
+		return v, raw, err
 	}
 	if c, err := pc.Cluster(ctx, "127.0.0.1"); err == nil {
 		healthy := len(c.Members) == len(v.Members)
@@ -143,11 +151,17 @@ func runUpgradeAction(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw
 	switch act {
 	case actBegin:
 		return beginUpgrade(cfg, ec, v, raw)
+	case actPause:
+		return setPatroniPause(cfg, ec, true)
+	case actAckPaused:
+		return setAck(cfg, ec, "paused")
+	case actSeal:
+		return sealLeader(cfg, ec, v, raw)
 	case actStopSelf:
-		if err := stopPatroni(); err != nil {
-			return err
-		}
-		return setAck(cfg, ec, "stopped")
+		return stopReplicaAtStopLSN(cfg, ec, *v.Record)
+	case actAbort:
+		return setStep(cfg, ec, raw, *v.Record, stepAborted,
+			fmt.Sprintf("not every replica replayed %s and stopped within %d s", v.Record.StopLSN, stopTimeout))
 	case actUpgrade:
 		return upgradeLeader(cfg, ec, v, raw)
 	case actStartNew:
@@ -214,6 +228,136 @@ func beginUpgrade(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw str
 		return ec.CreateIfAbsent(ctx, upgradeRecordKey(cfg), enc)
 	}
 	return ec.CompareAndSwap(ctx, upgradeRecordKey(cfg), strings.TrimSpace(raw), enc)
+}
+
+// sealLeader shuts the leader's PostgreSQL down cleanly while failover is
+// paused, and records its shutdown checkpoint as StopLSN: the last write any
+// replica must hold before it stops. Data that was not shut down cleanly (the
+// leader restarted mid-stop) aborts the upgrade.
+func sealLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
+	r := *v.Record
+	if err := stopPatroni(); err != nil {
+		return err
+	}
+	control, err := pgControlData(filepath.Join(postgresRoot, r.From, "bin"), pgDataDir())
+	if err != nil {
+		return err
+	}
+	if state := control["Database cluster state"]; state != "shut down" {
+		return setStep(cfg, ec, raw, r, stepAborted, "the leader's PostgreSQL was not shut down cleanly: "+state)
+	}
+	r.StopLSN = control["Latest checkpoint location"]
+	pkglog.Infof("leader shut down at %s", r.StopLSN)
+	return setStepRecord(cfg, ec, raw, r, stepStopping, "")
+}
+
+// stopReplicaAtStopLSN stops this replica once it has replayed the leader's
+// shutdown checkpoint, and acknowledges "stopped". A replica that is not
+// running confirms it from its own last restartpoint.
+func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecord) error {
+	var at string
+	if postgresListening(cfg) {
+		out, err := localPSQL(cfg.PostgresPort, "SELECT pg_last_wal_replay_lsn();")
+		if err != nil {
+			return fmt.Errorf("read replay position: %v: %s", err, out)
+		}
+		at = strings.TrimSpace(string(out))
+	} else {
+		control, err := pgControlData(filepath.Join(postgresRoot, r.From, "bin"), pgDataDir())
+		if err != nil {
+			return err
+		}
+		at = control["Latest checkpoint location"]
+	}
+	reached, err := lsnAtLeast(at, r.StopLSN)
+	if err != nil {
+		return err
+	}
+	if !reached {
+		pkglog.Infof("replayed %s of the leader's %s", at, r.StopLSN)
+		return nil
+	}
+	if err := stopPatroni(); err != nil {
+		return err
+	}
+	return setAck(cfg, ec, "stopped")
+}
+
+// lsnAtLeast compares two PostgreSQL LSNs written as hi/lo hex.
+func lsnAtLeast(lsn, target string) (bool, error) {
+	a, err := parseLSN(lsn)
+	if err != nil {
+		return false, err
+	}
+	b, err := parseLSN(target)
+	if err != nil {
+		return false, err
+	}
+	return a >= b, nil
+}
+
+func parseLSN(s string) (uint64, error) {
+	hi, lo, ok := strings.Cut(strings.TrimSpace(s), "/")
+	if !ok {
+		return 0, fmt.Errorf("LSN %q", s)
+	}
+	h, err := strconv.ParseUint(hi, 16, 32)
+	if err != nil {
+		return 0, fmt.Errorf("LSN %q: %w", s, err)
+	}
+	l, err := strconv.ParseUint(lo, 16, 32)
+	if err != nil {
+		return 0, fmt.Errorf("LSN %q: %w", s, err)
+	}
+	return h<<32 | l, nil
+}
+
+func patroniConfigKey(cfg *config.Config) string { return "/patroni/" + cfg.PatroniScope + "/config" }
+
+// patroniPaused reports whether Patroni's cluster-wide pause is set in the DCS.
+func patroniPaused(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (bool, error) {
+	raw, err := ec.Get(ctx, patroniConfigKey(cfg))
+	if err != nil {
+		return false, fmt.Errorf("read Patroni DCS config: %w", err)
+	}
+	if strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
+		return false, fmt.Errorf("Patroni DCS config unreadable: %w", err)
+	}
+	return root["pause"] == true, nil
+}
+
+// setPatroniPause sets or clears Patroni's cluster-wide pause: while it is
+// set no member's Patroni fails over, starts or stops PostgreSQL.
+func setPatroniPause(cfg *config.Config, ec *etcdmgr.Client, pause bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	raw, err := ec.Get(ctx, patroniConfigKey(cfg))
+	if err != nil {
+		return fmt.Errorf("read Patroni DCS config: %w", err)
+	}
+	root := map[string]any{}
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &root); err != nil {
+			return fmt.Errorf("Patroni DCS config unreadable: %w", err)
+		}
+	}
+	if (root["pause"] == true) == pause {
+		return nil
+	}
+	if pause {
+		root["pause"] = true
+	} else {
+		delete(root, "pause")
+	}
+	encoded, err := json.Marshal(root)
+	if err != nil {
+		return err
+	}
+	return ec.Set(ctx, patroniConfigKey(cfg), string(encoded))
 }
 
 // upgradeLeader stops the leader's Patroni, moves a root cluster into the
@@ -440,7 +584,15 @@ func setStep(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgradeRecord
 	return nil
 }
 
+// setStepRecord records step. Failover resumes before an aborted upgrade's
+// members restart the old major and before the leader starts the new one; a
+// failed upgrade keeps it paused.
 func setStepRecord(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgradeRecord, step upgradeStep, why string) error {
+	if step == stepAborted || step == stepStarting {
+		if err := setPatroniPause(cfg, ec, false); err != nil {
+			return fmt.Errorf("resume failover: %w", err)
+		}
+	}
 	r.Step, r.Error, r.Updated = step, why, time.Now().Unix()
 	_, err := writeRecord(cfg, ec, raw, r)
 	return err
@@ -451,11 +603,32 @@ func patroniRunning() bool {
 	return strings.Contains(string(out), "RUNNING")
 }
 
-// stopPatroni stops Patroni, which shuts PostgreSQL down cleanly.
+// stopPatroni stops Patroni and shuts PostgreSQL down cleanly: Patroni does
+// that itself unless failover is paused, when pg_ctl does.
 func stopPatroni() error {
 	supervisorctl("stop", "patroni")
 	for i := 0; i < 120; i++ {
-		if !patroniRunning() && !postgresListening(config.FromEnv()) {
+		if !patroniRunning() {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if patroniRunning() {
+		return errors.New("Patroni did not stop")
+	}
+	if postgresListening(config.FromEnv()) {
+		dir := pgDataDir()
+		major, err := os.ReadFile(filepath.Join(dir, "PG_VERSION"))
+		if err != nil {
+			return err
+		}
+		pgCtl := filepath.Join(postgresRoot, strings.TrimSpace(string(major)), "bin", "pg_ctl")
+		if out, err := runAsPostgres([]string{pgCtl, "stop", "-D", dir, "-m", "fast", "-w", "-t", "120"}); err != nil {
+			return fmt.Errorf("pg_ctl stop: %v: %s", err, tail(out))
+		}
+	}
+	for i := 0; i < 30; i++ {
+		if !postgresListening(config.FromEnv()) {
 			return nil
 		}
 		time.Sleep(time.Second)

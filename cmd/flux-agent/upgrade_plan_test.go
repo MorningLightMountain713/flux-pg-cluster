@@ -47,23 +47,55 @@ func TestUpgradeBeginsOnlyOnAHealthyPrimaryWhoseMembersAllCarryTheTarget(t *test
 	}
 }
 
-func TestUpgradeStopsReplicasBeforeTheLeaderLinks(t *testing.T) {
-	rec := &upgradeRecord{From: "15", To: "18", Leader: "node-a", Keep: "node-b", Step: stepStopping}
+func TestTheLeaderShutsDownFirstAndReplicasStopOnceTheyHoldItsLastWrite(t *testing.T) {
+	rec := &upgradeRecord{From: "15", To: "18", Leader: "node-a", Keep: "node-b", Step: stepStopping, Updated: 1000}
+	lead := readyView("node-a", true)
+	lead.Record, lead.Now = rec, 1001
+	if a, _ := decideUpgrade(lead); a != actPause {
+		t.Fatalf("the leader first pauses failover, got %q", a)
+	}
+	lead.DCSPaused = true
+	if a, _ := decideUpgrade(lead); a != actNone {
+		t.Fatalf("the leader shuts down only once every replica reports the pause, got %q", a)
+	}
 	for _, m := range []string{"node-b", "node-c"} {
 		v := readyView(m, false)
 		v.Record = rec
-		if a, _ := decideUpgrade(v); a != actStopSelf {
-			t.Fatalf("%s must stop, got %q", m, a)
+		if a, _ := decideUpgrade(v); a != actNone {
+			t.Fatalf("%s acknowledges the pause only once its Patroni reports it, got %q", m, a)
 		}
+		v.FailoverHeld = true
+		if a, _ := decideUpgrade(v); a != actAckPaused {
+			t.Fatalf("%s: got %q", m, a)
+		}
+		v.Acks[m] = "paused"
+		if a, _ := decideUpgrade(v); a != actNone {
+			t.Fatalf("%s keeps streaming until the leader records StopLSN, got %q", m, a)
+		}
+		lead.Acks[m] = "paused"
 	}
-	v := readyView("node-a", true)
-	v.Record = rec
-	v.Acks["node-b"] = "stopped"
-	if a, _ := decideUpgrade(v); a != actNone {
+	if a, _ := decideUpgrade(lead); a != actSeal {
+		t.Fatalf("got %q", a)
+	}
+	sealed := *rec
+	sealed.StopLSN = "0/3000028"
+	replica := readyView("node-c", false)
+	replica.Record, replica.Acks["node-c"] = &sealed, "paused"
+	if a, _ := decideUpgrade(replica); a != actStopSelf {
+		t.Fatalf("a replica stops once the leader recorded StopLSN, got %q", a)
+	}
+	lead.Record = &sealed
+	lead.Acks["node-b"] = "stopped"
+	if a, _ := decideUpgrade(lead); a != actNone {
 		t.Fatalf("the leader links only once every replica stopped, got %q", a)
 	}
-	v.Acks["node-c"] = "stopped"
-	if a, _ := decideUpgrade(v); a != actUpgrade {
+	lead.Now = sealed.Updated + stopTimeout + 1
+	if a, _ := decideUpgrade(lead); a != actAbort {
+		t.Fatalf("a replica that never stops aborts the upgrade, got %q", a)
+	}
+	lead.Now = sealed.Updated + 1
+	lead.Acks["node-c"] = "stopped"
+	if a, _ := decideUpgrade(lead); a != actUpgrade {
 		t.Fatalf("got %q", a)
 	}
 }
@@ -147,7 +179,7 @@ func TestPatroniIsHeldWhileTheLeaderUpgrades(t *testing.T) {
 		stepRecloning: {true, true},
 		stepDone:      {true, true},
 		stepAborted:   {true, true},
-		stepFailed:    {true, true},
+		stepFailed:    {false, false},
 	} {
 		r := &upgradeRecord{Leader: "node-a", Step: step}
 		if got := patroniMayStart(r, "node-a"); got != want[0] {
@@ -159,5 +191,26 @@ func TestPatroniIsHeldWhileTheLeaderUpgrades(t *testing.T) {
 	}
 	if !patroniMayStart(nil, "node-a") {
 		t.Error("no upgrade holds nothing")
+	}
+}
+
+func TestLSNsCompareAcrossTheirHighWord(t *testing.T) {
+	for _, c := range []struct {
+		lsn, target string
+		want        bool
+	}{
+		{"0/3000028", "0/3000028", true},
+		{"0/30000A0", "0/3000028", true},
+		{"0/2FFFFFF", "0/3000028", false},
+		{"1/0", "0/FFFFFFFF", true},
+		{"0/FFFFFFFF", "1/0", false},
+	} {
+		got, err := lsnAtLeast(c.lsn, c.target)
+		if err != nil || got != c.want {
+			t.Errorf("%s >= %s: %v %v", c.lsn, c.target, got, err)
+		}
+	}
+	if _, err := lsnAtLeast("", "0/1"); err == nil {
+		t.Error("an empty LSN must not compare")
 	}
 }

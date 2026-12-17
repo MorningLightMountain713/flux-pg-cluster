@@ -122,6 +122,7 @@ type NodeInfo struct {
 	Role                     string `json:"role"`
 	State                    string `json:"state"`
 	DatabaseSystemIdentifier string `json:"database_system_identifier"`
+	Pause                    bool   `json:"pause"` // the cluster is in maintenance mode
 }
 
 // GetInfo fetches the /patroni endpoint and returns the node info.
