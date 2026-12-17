@@ -1,0 +1,9 @@
+# elle-cli (Jepsen's Elle checker as a command), built from a pinned commit.
+FROM clojure:temurin-21-lein AS build
+ARG ELLE_CLI_COMMIT=b6cd8c1aa87c4f7d1728d25bdae946fa0ae9ed4a
+RUN git clone https://github.com/ligurio/elle-cli /src && cd /src && git checkout "$ELLE_CLI_COMMIT" \
+    && lein uberjar && cp target/elle-cli-*-standalone.jar /elle-cli.jar
+
+FROM eclipse-temurin:21-jre
+COPY --from=build /elle-cli.jar /elle-cli.jar
+ENTRYPOINT ["java", "-Xmx4g", "-jar", "/elle-cli.jar"]

@@ -47,6 +47,7 @@ def pytest_addoption(parser):
     parser.addoption("--network-matrix", action="store_true", help="Run the shaped-link matrix (tests/scenarios/test_network_matrix.py)")
     parser.addoption("--etcd-env", action="append", default=[], metavar="NAME=VALUE",
                      help="An ETCD_* setting for every member's etcd, e.g. ETCD_QUOTA_BACKEND_BYTES=67108864 (repeatable)")
+    parser.addoption("--elle-seconds", default="300", help="How long test_consistency injects faults")
     parser.addoption("--synchronous", action="store_true", help="Run the cluster with synchronous replication")
     parser.addoption("--cluster-image", help="Run every member on this image, with its own POSTGRES_MAJOR (e.g. the image production runs today)")
     parser.addoption("--rollout-from-image", help="Image a deployment runs today, rolled onto the image under test (test_release_rollout)")
