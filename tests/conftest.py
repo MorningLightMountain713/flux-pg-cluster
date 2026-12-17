@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
+import tarfile
 import time
 from pathlib import Path
 
@@ -25,7 +27,22 @@ def pytest_runtest_makereport(item, call):
     manager = item.funcargs.get("cluster")
     if report.when != "call" or not report.failed or manager is None:
         return
-    # Preserve failure evidence before fixtures remove disposable containers.
+    # Preserve failure evidence before fixtures remove disposable containers:
+    # every member's supervisor logs and PostgreSQL log directory under
+    # test-results/failure-<test>/<member>/, and their tails in the report.
+    from tests.helpers.layout import DATA_DIR
+    from tests.helpers.timeline import RESULTS_DIR
+    target = RESULTS_DIR / f"failure-{item.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    for name in manager._all_node_names():
+        try:
+            container = manager._container(name)
+            (target / name).mkdir(parents=True, exist_ok=True)
+            (target / name / "docker.log").write_bytes(container.logs(tail=5000))
+            archive = container.exec_run(["sh", "-c", f"tar -cf - /var/log/supervisor $({DATA_DIR})/log 2>/dev/null"])
+            with tarfile.open(fileobj=io.BytesIO(archive.output)) as tar:
+                tar.extractall(target / name, filter="data")
+        except Exception as exc:
+            report.sections.append((name + " logs unavailable", str(exc)))
     for name in manager._all_node_names():
         try:
             result = manager._container(name).exec_run([
