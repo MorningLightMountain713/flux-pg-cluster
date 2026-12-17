@@ -48,6 +48,8 @@ def pytest_addoption(parser):
     parser.addoption("--etcd-env", action="append", default=[], metavar="NAME=VALUE",
                      help="An ETCD_* setting for every member's etcd, e.g. ETCD_QUOTA_BACKEND_BYTES=67108864 (repeatable)")
     parser.addoption("--synchronous", action="store_true", help="Run the cluster with synchronous replication")
+    parser.addoption("--cluster-image", help="Run every member on this image, with its own POSTGRES_MAJOR (e.g. the image production runs today)")
+    parser.addoption("--rollout-from-image", help="Image a deployment runs today, rolled onto the image under test (test_release_rollout)")
     parser.addoption("--legacy-from-image", help="Pre-safety auto-bootstrap image for the optional legacy-volume rollout tests")
 
 
@@ -69,6 +71,14 @@ def compose_cmd(request) -> list[str]:
         command += ["-f", "tests/compose/timers-production.yml"]
     if request.config.getoption("--synchronous"):
         command += ["-f", "tests/compose/synchronous.yml"]
+    cluster_image = request.config.getoption("--cluster-image")
+    if cluster_image:
+        overlay = Path(__file__).parent.parent / ".pytest_cache" / "cluster-image.json"
+        overlay.parent.mkdir(exist_ok=True)
+        overlay.write_text(json.dumps({"services": {
+            f"postgres-node{i}": {"image": cluster_image, "environment": {"POSTGRES_MAJOR": ""}} for i in range(1, 4)
+        }}))
+        command += ["-f", str(overlay)]
     etcd_env = dict(item.split("=", 1) for item in request.config.getoption("--etcd-env"))
     if etcd_env:
         overlay = Path(__file__).parent.parent / ".pytest_cache" / "etcd-env.json"
@@ -91,7 +101,7 @@ def pg_password(project_dir: Path) -> str:
 
 @pytest.fixture(scope="session")
 def built_image(project_dir: Path, compose_cmd: list[str], request):
-    if not request.config.getoption("--skip-image-build"):
+    if not request.config.getoption("--skip-image-build") and not request.config.getoption("--cluster-image"):
         subprocess.run(compose_cmd + ["build"], cwd=project_dir, check=True)
     return True
 
