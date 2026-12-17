@@ -307,7 +307,8 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 		return
 	}
 	if primaryIP == "" {
-		pkglog.Warnf("proxy: rejecting connection from %s — no primary known yet", client.RemoteAddr())
+		pkglog.Warnf("proxy: rejecting connection from %s — no primary known", client.RemoteAddr())
+		_ = rejectWithoutPrimary(client, reader)
 		return
 	}
 	if len(registries) > 0 {
