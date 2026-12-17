@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -112,7 +113,7 @@ func runEtcdStart(args []string) {
 	// authority, and bootstrap a new single-member control plane immediately.
 	// Consuming the flag here also prevents it from being misapplied later if a
 	// peer happens to recover while validation is in progress.
-	if clusterState == "" && !dataPresent && cfg.DeadClusterRecovery && dirExists("/var/lib/postgresql/data/global") {
+	if clusterState == "" && !dataPresent && cfg.DeadClusterRecovery && dirExists(filepath.Join(pgDataDir(), "global")) {
 		state, hinted := consumeEmptyDCSRecoveryHint(cfg, *dataDir, *forceNewClusterFlagFile, decideBootstrap)
 		if hinted {
 			if state == "new" {
@@ -157,7 +158,7 @@ func runEtcdStart(args []string) {
 			// allowed to reach decideBootstrap regardless of node ordering;
 			// decideBootstrap will require unanimous proof that it is the sole
 			// PostgreSQL authority before returning "new".
-			if !mayEvaluateBootstrap(isCandidate, cfg.DeadClusterRecovery, dirExists("/var/lib/postgresql/data/global")) {
+			if !mayEvaluateBootstrap(isCandidate, cfg.DeadClusterRecovery, dirExists(filepath.Join(pgDataDir(), "global"))) {
 				pkglog.Errorf("non-candidate %s could not reach any peer after %d attempts — exiting (supervisor will retry)", cfg.MyName, maxRetries)
 				os.Exit(1)
 			}
@@ -448,9 +449,9 @@ func rebuildInitialCluster(members []etcdmgr.Member, myName, myPeerURL string) s
 // opt-in and repeated authenticated empty-state evidence from the full deployment.
 func decideBootstrap(cfg *config.Config, dataDir string) string {
 	etcdDataEmpty := !etcdHasLocalState(dataDir)
-	pgDataEmpty := !fileExists(postgresDataDir + "/global/pg_control")
+	pgDataEmpty := !fileExists(filepath.Join(pgDataDir(), "global", "pg_control"))
 	if pgDataEmpty && (cfg.AutoBootstrapIfFresh || cfg.AllowNewClusterBootstrap) {
-		if cfg.ExpectedSystemID != "" || !directoryIsEmpty(postgresDataDir) ||
+		if cfg.ExpectedSystemID != "" || !directoryIsEmpty(postgresMount) ||
 			!etcdDataDirectoryIsFresh(dataDir) ||
 			cfg.MyName != bootstrapCandidate(cfg.EtcdInitialCluster) ||
 			!cfg.ProxyEnabled || cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "" {
@@ -479,7 +480,11 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 			return ""
 		}
 		pkglog.Warnf("AUTOMATIC DATABASE CREATION: every declared instance confirmed empty data; external backups are operator-managed")
-		if err := initializePostgresCluster(cfg, postgresDataDir); err != nil {
+		newDir, err := newClusterDataDir()
+		if err == nil {
+			err = initializePostgresCluster(cfg, postgresMount, newDir)
+		}
+		if err != nil {
 			pkglog.Errorf("automatic database creation failed; preserving all files: %v", err)
 			return ""
 		}

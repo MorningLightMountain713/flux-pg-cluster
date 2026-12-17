@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, ClusterManager
 from tests.helpers.mock_api import MockApiClient
 
@@ -43,7 +44,7 @@ def running_cluster(project_dir, compose_cmd, built_image, docker_client):
         time.sleep(45)
         for name in list(BASE_NODES)[:2]:
             result = docker_client.containers.get(BASE_NODES[name].container_name).exec_run(
-                ["sh", "-ec", "test ! -e /var/lib/postgresql/data/global/pg_control"])
+                ["sh", "-ec", NO_CLUSTER])
             assert result.exit_code == 0, "incomplete placement initialized PostgreSQL"
         api.reset()
         subprocess.run(compose_cmd + ["up", "-d", "--no-build", "postgres-node3"], cwd=project_dir, check=True)

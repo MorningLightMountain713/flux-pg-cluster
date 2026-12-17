@@ -8,13 +8,14 @@ import psycopg2
 import pytest
 import requests
 
+from tests.helpers.layout import DATA_DIR, NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
 from tests.helpers.lifecycle import start_new_cluster
 from tests.scenarios.test_package_upgrade import upgrade_images
 
 
 COHORT = "/var/lib/etcd/.flux-placement-cohort.json"
-RETIRED = "/var/lib/postgresql/data/.flux-agent/placement-retired"
+RETIRED = "$(" + DATA_DIR + ")/.flux-agent/placement-retired"
 
 
 @pytest.fixture(scope="module")
@@ -155,7 +156,7 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
         "expected the conflicting Flux view to block majority recovery")
     for name in replacements:
         assert cluster._container(name).exec_run(
-            ["test", "!", "-e", "/var/lib/postgresql/data/global/pg_control"]).exit_code == 0
+            ["sh", "-c", NO_CLUSTER]).exit_code == 0
 
     print("Both old voters fenced and the conflicting placement view blocked recovery.", flush=True)
     client_view(mock_api, fresh_ips[0], None)

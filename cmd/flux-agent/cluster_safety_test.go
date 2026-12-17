@@ -196,11 +196,12 @@ esac
 func TestOperatorCreationRequiresConfirmationTokenAndEmptyData(t *testing.T) {
 	cfg := bootstrapTestConfig()
 	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "pg18")
 	token := filepath.Join(t.TempDir(), "token")
-	if err := createCluster(cfg, dir, "wrong", token); err == nil {
+	if err := createCluster(cfg, dir, dataDir, "wrong", token); err == nil {
 		t.Fatal("wrong app authorized")
 	}
-	if err := createCluster(cfg, dir, cfg.AppName, token); err == nil {
+	if err := createCluster(cfg, dir, dataDir, cfg.AppName, token); err == nil {
 		t.Fatal("missing token authorized")
 	}
 	if err := os.WriteFile(token, []byte(strings.Repeat("x", 32)), 0600); err != nil {
@@ -209,8 +210,10 @@ func TestOperatorCreationRequiresConfirmationTokenAndEmptyData(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "valuable-data"), []byte("preserve"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := createCluster(cfg, dir, cfg.AppName, token); err == nil {
-		t.Fatal("nonempty PGDATA overwritten")
+	// A file anywhere on the volume blocks creation, even with the new
+	// cluster's own directory still absent.
+	if err := createCluster(cfg, dir, dataDir, cfg.AppName, token); err == nil {
+		t.Fatal("nonempty volume overwritten")
 	}
 	if _, err := os.Stat(token); err != nil {
 		t.Fatal("token consumed before safety validation")
@@ -237,7 +240,8 @@ func TestOperatorTokenCannotBeReusedAfterConsumption(t *testing.T) {
 	if err := os.WriteFile(token+".consumed", nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := createCluster(cfg, t.TempDir(), cfg.AppName, token); err == nil {
+	mount := t.TempDir()
+	if err := createCluster(cfg, mount, filepath.Join(mount, "pg18"), cfg.AppName, token); err == nil {
 		t.Fatal("used token authorized initdb")
 	}
 }

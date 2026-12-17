@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -73,7 +74,7 @@ func localNodeIdentity(cfg *config.Config) nodeIdentity {
 		AppName:            cfg.AppName,
 		PatroniScope:       cfg.PatroniScope,
 		NodeName:           cfg.MyName,
-		PGDataEmpty:        directoryIsEmpty("/var/lib/postgresql/data"),
+		PGDataEmpty:        directoryIsEmpty(postgresMount),
 		EtcdDataEmpty:      etcdRecoveryDataEmpty("/var/lib/etcd"),
 		MembershipView:     membershipNames(cfg.EtcdInitialCluster),
 	}
@@ -100,9 +101,9 @@ func localNodeIdentity(cfg *config.Config) nodeIdentity {
 				identity.PostgresWALPosition = formatPostgresLSN(position.LSN)
 			}
 		}
-		identity.PostgresDurableRole = postgresDurableRole("/var/lib/postgresql/data")
+		identity.PostgresDurableRole = postgresDurableRole(pgDataDir())
 	}
-	if fileExists(postgresDataDir + "/global/pg_control") {
+	if fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
 		if _, err := expectedSystemID(cfg); err != nil {
 			identity.IdentityError = err.Error()
 		}

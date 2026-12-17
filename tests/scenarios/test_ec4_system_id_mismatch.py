@@ -5,6 +5,7 @@ identity using compare-and-swap. Isolated empty replacements cannot run initdb.
 """
 
 import subprocess
+from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.lifecycle import start_new_cluster
 import time
 
@@ -139,7 +140,7 @@ def test_fresh_isolated_node_cannot_bootstrap_competing_epoch(
     time.sleep(75)
     node4 = cluster._container("test-node4")
     result = node4.exec_run(
-        ["sh", "-c", "test ! -e /var/lib/postgresql/data/global/pg_control"]
+        ["sh", "-c", NO_CLUSTER]
     )
     assert result.exit_code == 0, (
         "isolated fresh node created PostgreSQL data; automatic bootstrap "

@@ -16,6 +16,8 @@ from typing import Iterable, Optional
 
 import docker
 
+from tests.helpers.layout import DATA_DIR
+
 TOOLS_IMAGE = "flux-pg-cluster-netns-tools"
 TOOLS_DOCKERFILE = Path(__file__).resolve().parents[1] / "runner" / "Dockerfile.netns"
 INTERFACE = "eth0"
@@ -87,7 +89,7 @@ class Faults:
     def kill_postmaster(self, container: str) -> None:
         """SIGKILL PostgreSQL's postmaster; Patroni keeps running."""
         self.docker.containers.get(container).exec_run(
-            ["sh", "-c", "kill -9 $(head -1 /var/lib/postgresql/data/postmaster.pid)"], user="postgres",
+            ["sh", "-c", f"kill -9 $(head -1 $({DATA_DIR})/postmaster.pid)"], user="postgres",
         )
 
     def kill(self, container: str) -> None:

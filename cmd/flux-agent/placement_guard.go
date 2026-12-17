@@ -30,10 +30,10 @@ const (
 	placementViewFile      = "/run/flux-pg-placement.json"
 )
 
-var (
-	placementArmedFile   = filepath.Join(postgresDataDir, ".flux-agent", "placement-guard")
-	placementRetiredFile = filepath.Join(postgresDataDir, ".flux-agent", "placement-retired")
-)
+func placementArmedFile() string { return filepath.Join(pgDataDir(), ".flux-agent", "placement-guard") }
+func placementRetiredFile() string {
+	return filepath.Join(pgDataDir(), ".flux-agent", "placement-retired")
+}
 
 type placementView struct {
 	IPs      []string      `json:"ips"`
@@ -92,9 +92,9 @@ func placementMarkerExists(path string) bool {
 // detached postmasters. Supervisor alone cannot fence detached children.
 func runSupervise() {
 	_ = os.Remove(placementViewFile)
-	armed := placementMarkerExists(placementArmedFile)
+	armed := placementMarkerExists(placementArmedFile())
 	enabled, _ := strconv.ParseBool(os.Getenv("FLUX_PLACEMENT_RECOVERY"))
-	if !enabled && !armed && !placementMarkerExists(placementRetiredFile) {
+	if !enabled && !armed && !placementMarkerExists(placementRetiredFile()) {
 		path, err := exec.LookPath("supervisord")
 		if err == nil {
 			err = syscall.Exec(path, []string{path, "-n"}, os.Environ())
@@ -166,8 +166,8 @@ func runSupervise() {
 					os.Exit(1)
 				}
 				eligibleUntil = current.at + placementLease
-				if current.complete && !armed && fileExists(filepath.Join(postgresDataDir, "global", "pg_control")) {
-					if err := atomicWrite(placementArmedFile, []byte(cfg.MyIP+"\n")); err != nil {
+				if current.complete && !armed && fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
+					if err := atomicWrite(placementArmedFile(), []byte(cfg.MyIP+"\n")); err != nil {
 						pkglog.Warnf("could not enroll placement guard: %v", err)
 					} else {
 						armed = true
@@ -190,8 +190,8 @@ func runSupervise() {
 			// Persist exclusion before the deadline. The watchdog does not
 			// wait for storage if writing this marker stalls.
 			if armed && !included && view.Observed-view.Since >= 2*placementPoll &&
-				!placementMarkerExists(placementRetiredFile) {
-				if err := atomicWrite(placementRetiredFile, []byte(cfg.MyIP+"\n")); err != nil {
+				!placementMarkerExists(placementRetiredFile()) {
+				if err := atomicWrite(placementRetiredFile(), []byte(cfg.MyIP+"\n")); err != nil {
 					pkglog.Errorf("cannot persist placement retirement: %v", err)
 				} else {
 					pkglog.Warnf("PLACEMENT FENCED: %s absent from the complete Flux placement view", cfg.MyIP)
@@ -213,7 +213,7 @@ func runSupervise() {
 		}
 
 		now, err := placementUptime()
-		if supervisor == nil && !placementMarkerExists(placementRetiredFile) &&
+		if supervisor == nil && !placementMarkerExists(placementRetiredFile()) &&
 			(!armed || (err == nil && now < eligibleUntil)) {
 			if armed {
 				runningDeadline.Store(int64(eligibleUntil))

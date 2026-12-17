@@ -120,7 +120,7 @@ func probePrimary(ctx context.Context, cfg *config.Config, primaryIP *atomic.Val
 	if err := config.LoadClusterEnv(&probeCfg); err != nil {
 		pkglog.Warnf("proxy: could not reload %s: %v", config.ClusterEnvFile, err)
 	}
-	ips, err := discoveryIPsAt(&probeCfg, postgresDataDir, candidateIPs(&probeCfg))
+	ips, err := discoveryIPsAt(&probeCfg, pgDataDir(), candidateIPs(&probeCfg))
 	if err != nil {
 		primaryIP.Store("")
 		return

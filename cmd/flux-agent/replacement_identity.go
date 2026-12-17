@@ -225,7 +225,7 @@ func agreeReplacementEvidence(proofs []replacementProof) (replacementProof, erro
 }
 
 func learnReplacementIdentity(ctx context.Context, cfg *config.Config, seed *etcdmgr.Client) (string, error) {
-	if cfg.PostgresReplicationPassword == "" || !directoryIsEmpty(postgresDataDir) {
+	if cfg.PostgresReplicationPassword == "" || !directoryIsEmpty(postgresMount) {
 		return "", errors.New("identity learning requires cluster credentials and empty PGDATA")
 	}
 	u, err := url.Parse(seed.Endpoint)
@@ -270,7 +270,7 @@ func learnReplacementIdentity(ctx context.Context, cfg *config.Config, seed *etc
 	if err != nil || current != p {
 		return "", errors.New("replacement authority changed during verification")
 	}
-	if err := saveReplacementIdentity(cfg, postgresDataDir, replacementIdentityFile, p.SystemID, ips); err != nil {
+	if err := saveReplacementIdentity(cfg, postgresMount, replacementIdentityFile, p.SystemID, ips); err != nil {
 		return "", err
 	}
 	// Patroni starts as postgres and cannot traverse etcd's private directory.

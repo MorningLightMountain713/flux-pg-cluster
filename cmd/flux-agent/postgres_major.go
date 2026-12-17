@@ -103,9 +103,15 @@ func dataPostgresMajor(dataDir string) (string, error) {
 // POSTGRES_MAJOR and the image's DEFAULT_POSTGRES_MAJOR and
 // OLDEST_NEW_CLUSTER_MAJOR.
 func currentPostgresPlan() (postgresMajorPlan, error) {
-	dataMajor, err := dataPostgresMajor(postgresDataDir)
+	dataMajor := ""
+	dir, found, err := locateDataDir(postgresMount)
 	if err != nil {
-		return postgresMajorPlan{}, fmt.Errorf("read PG_VERSION: %w", err)
+		return postgresMajorPlan{}, err
+	}
+	if found {
+		if dataMajor, err = dataPostgresMajor(dir); err != nil {
+			return postgresMajorPlan{}, fmt.Errorf("read PG_VERSION: %w", err)
+		}
 	}
 	return planPostgresMajor(
 		dataMajor,

@@ -32,6 +32,9 @@ func runInit(args []string) {
 	_ = fs.Parse(args)
 
 	pkglog.Section("FLUX PG CLUSTER — DYNAMIC PATRONI CLUSTER (Go agent)")
+	if _, _, err := locateDataDir(postgresMount); err != nil {
+		pkglog.Fatalf("PostgreSQL data directory: %v", err)
+	}
 	versionFile := "/app/VERSION"
 	if data, err := os.ReadFile(versionFile); err == nil {
 		pkglog.Infof("version: %s", strings.TrimSpace(string(data)))
@@ -87,11 +90,11 @@ func runInit(args []string) {
 	if err := restoreReplacementIdentity(cfg, replacementIdentityFile); err != nil {
 		pkglog.Fatalf("replacement identity: %v", err)
 	}
-	ips, err = discoveryIPsAt(cfg, postgresDataDir, ips)
+	ips, err = discoveryIPsAt(cfg, pgDataDir(), ips)
 	if err != nil {
 		pkglog.Fatalf("load durable cluster membership: %v", err)
 	}
-	if fileExists(postgresDataDir + "/global/pg_control") {
+	if fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
 		id, err := expectedSystemID(cfg)
 		if err != nil {
 			pkglog.Fatalf("cluster identity: %v", err)
@@ -104,7 +107,7 @@ func runInit(args []string) {
 	pkglog.Section("CLUSTER CONFIGURATION GENERATION")
 	cfg.MyName = nodeNameFromIP(myIP)
 	buildEtcdConfig(cfg)
-	if err := rememberClusterAt(cfg, postgresDataDir, candidateIPs(cfg)); err != nil {
+	if err := rememberClusterAt(cfg, pgDataDir(), candidateIPs(cfg)); err != nil {
 		pkglog.Fatalf("persist cluster identity: %v", err)
 	}
 	pkglog.Infof("MY_NAME: %s", cfg.MyName)
@@ -129,24 +132,28 @@ func runInit(args []string) {
 		pkglog.Fatalf("choose PostgreSQL major: %v", err)
 	}
 	pgBinDir := filepath.Join(postgresRoot, plan.Run, "bin")
-	pkglog.Infof("PostgreSQL %s, bin_dir %s", plan.Run, pgBinDir)
+	dataDir, err := newClusterDataDir()
+	if err != nil {
+		pkglog.Fatalf("PostgreSQL data directory: %v", err)
+	}
+	pkglog.Infof("PostgreSQL %s, bin_dir %s, data_dir %s", plan.Run, pgBinDir, dataDir)
 	if plan.UpgradeTo != "" {
 		pkglog.Infof("POSTGRES_MAJOR asks for PostgreSQL %s; the cluster upgrades once every member carries it", plan.UpgradeTo)
 	}
 	if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
 		pkglog.Fatalf("mkdir patroni dir: %v", err)
 	}
-	if err := renderPatroniConfig(*templatePath, *outPath, cfg, pgBinDir); err != nil {
+	if err := renderPatroniConfig(*templatePath, *outPath, cfg, pgBinDir, dataDir); err != nil {
 		pkglog.Fatalf("render patroni config: %v", err)
 	}
 	pkglog.Infof("patroni.yml written to %s", *outPath)
 
 	// Postgres data directory permissions
-	if err := os.MkdirAll("/var/lib/postgresql/data", 0o700); err != nil {
+	if err := os.MkdirAll(postgresMount, 0o700); err != nil {
 		pkglog.Errorf("mkdir postgres data: %v", err)
 	}
-	_ = exec.Command("chown", "-R", "postgres:postgres", "/var/lib/postgresql/data").Run()
-	_ = exec.Command("chmod", "700", "/var/lib/postgresql/data").Run()
+	_ = exec.Command("chown", "-R", "postgres:postgres", postgresMount).Run()
+	_ = exec.Command("chmod", "700", postgresMount).Run()
 
 	// etcd data directory
 	if err := os.MkdirAll("/var/lib/etcd", 0o700); err != nil {
@@ -393,7 +400,7 @@ func runCertsScript(script string, cfg *config.Config) error {
 // renderPatroniConfig reads the legacy "__VAR__" placeholder template and
 // substitutes it with cfg values. We keep the legacy template format so the
 // same file can be used by the shell scripts during the transition.
-func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir string) error {
+func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir string) error {
 	data, err := os.ReadFile(in)
 	if err != nil {
 		return err
@@ -429,6 +436,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir string) er
 		"__PATRONI_USE_SLOTS__":             strconv.FormatBool(cfg.PatroniUseSlots),
 		"__PATRONI_LOG_LEVEL__":             cfg.PatroniLogLevel,
 		"__POSTGRES_BIN_DIR__":              pgBinDir,
+		"__POSTGRES_DATA_DIR__":             dataDir,
 	}
 	s := string(data)
 	for k, v := range replacements {

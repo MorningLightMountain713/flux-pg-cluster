@@ -81,7 +81,7 @@ postgresql:
   pre_promote: /app/flux-agent verify-promotion
   listen: 0.0.0.0:__POSTGRES_PORT__
   connect_address: __MY_IP__:__HOST_POSTGRES_PORT__
-  data_dir: /var/lib/postgresql/data
+  data_dir: __POSTGRES_DATA_DIR__
   bin_dir: __POSTGRES_BIN_DIR__
   pgpass: /tmp/pgpass
   authentication:

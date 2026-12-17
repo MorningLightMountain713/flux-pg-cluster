@@ -24,7 +24,6 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
-const postgresDataDir = "/var/lib/postgresql/data"
 const patroniDCSIdentityFile = "/tmp/patroni-dcs-identity"
 
 func newDCSBootstrapToken(base string) (string, error) {
@@ -199,9 +198,9 @@ func expectedSystemIDAt(cfg *config.Config, dataDir string) (string, error) {
 }
 
 func expectedSystemID(cfg *config.Config) (string, error) {
-	id, err := expectedSystemIDAt(cfg, postgresDataDir)
+	id, err := expectedSystemIDAt(cfg, pgDataDir())
 	if errors.Is(err, errUnknownIdentity) {
-		return learnedSystemID(cfg, postgresDataDir, replacementIdentityFile)
+		return learnedSystemID(cfg, pgDataDir(), replacementIdentityFile)
 	}
 	return id, err
 }
@@ -399,25 +398,29 @@ func runCreateCluster(args []string) {
 	token := fs.String("operator-token-file", "", "one-time file containing at least 32 random characters; consumed before initdb")
 	_ = fs.Parse(args)
 	cfg := config.FromEnv()
-	if err := createCluster(cfg, postgresDataDir, *confirm, *token); err != nil {
+	dataDir, err := newClusterDataDir()
+	if err != nil {
 		pkglog.Fatalf("cluster creation refused: %v", err)
 	}
-	id, err := readPGSystemID(postgresDataDir)
+	if err := createCluster(cfg, postgresMount, dataDir, *confirm, *token); err != nil {
+		pkglog.Fatalf("cluster creation refused: %v", err)
+	}
+	id, err := readPGSystemID(dataDir)
 	if err != nil {
 		pkglog.Fatalf("read created identity: %v", err)
 	}
 	fmt.Printf("EXPECTED_POSTGRES_SYSTEM_ID=%s\n", id)
 }
 
-func createCluster(cfg *config.Config, dataDir, confirm, tokenFile string) error {
+func createCluster(cfg *config.Config, mount, dataDir, confirm, tokenFile string) error {
 	if confirm == "" || confirm != cfg.AppName {
 		return errors.New("--confirm-new-cluster must exactly match APP_NAME")
 	}
 	if cfg.ExpectedSystemID != "" {
 		return errors.New("deployment already has an expected identity; restore it instead")
 	}
-	if !directoryIsEmpty(dataDir) {
-		return errors.New("PGDATA is not strictly empty; refusing reinitialization")
+	if !directoryIsEmpty(mount) {
+		return errors.New("the PostgreSQL volume is not strictly empty; refusing reinitialization")
 	}
 	token, err := os.ReadFile(tokenFile)
 	if err != nil {
@@ -441,14 +444,16 @@ func createCluster(cfg *config.Config, dataDir, confirm, tokenFile string) error
 	if err = os.Remove(tokenFile); err != nil {
 		return err
 	}
-	return initializePostgresCluster(cfg, dataDir)
+	return initializePostgresCluster(cfg, mount, dataDir)
 }
 
 // Both the explicit operator command and the unanimously authorized automatic
-// path share the same non-destructive initializer. A local lock also prevents
-// an operator command racing the supervised bootstrap process.
-func initializePostgresCluster(cfg *config.Config, dataDir string) error {
-	lock, err := os.OpenFile(dataDir+".create.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+// path share the same non-destructive initializer. A local lock, beside the
+// volume rather than in it, also prevents an operator command racing the
+// supervised bootstrap process. mount is the PostgreSQL volume, which must be
+// strictly empty; dataDir is the new cluster's directory inside it.
+func initializePostgresCluster(cfg *config.Config, mount, dataDir string) error {
+	lock, err := os.OpenFile(mount+".create.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
@@ -457,8 +462,11 @@ func initializePostgresCluster(cfg *config.Config, dataDir string) error {
 		return fmt.Errorf("another database creation is in progress: %w", err)
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	if cfg.ExpectedSystemID != "" || !directoryIsEmpty(dataDir) {
-		return errors.New("database identity or nonempty PGDATA blocks initialization")
+	if cfg.ExpectedSystemID != "" || !directoryIsEmpty(mount) {
+		return errors.New("database identity or a nonempty PostgreSQL volume blocks initialization")
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
 	}
 	bin, err := discoverPostgresBinDir()
 	if err != nil {
@@ -548,7 +556,7 @@ func runVerifyPromotion() {
 	if err := config.LoadClusterEnv(cfg); err != nil {
 		pkglog.Fatalf("promotion config: %v", err)
 	}
-	if !fileExists(filepath.Join(postgresDataDir, "global", "pg_control")) {
+	if !fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
 		pkglog.Fatalf("promotion requires existing PostgreSQL data")
 	}
 	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))

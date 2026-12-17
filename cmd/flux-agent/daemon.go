@@ -101,7 +101,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		pkglog.Errorf("membership update blocked: %v", err)
 		return
 	}
-	if err := rememberClusterAt(cfg, postgresDataDir, candidateIPs(cfg)); err != nil {
+	if err := rememberClusterAt(cfg, pgDataDir(), candidateIPs(cfg)); err != nil {
 		pkglog.Errorf("cluster identity blocked: %v", err)
 		return
 	}
@@ -155,7 +155,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 	// PGDATA: during an ordinary quorum loss every replica has PGDATA. Automatic
 	// recovery requires authenticated agreement on either a sole data copy or,
 	// after total DCS loss, one durable primary among matching replicas.
-	if cfg.DeadClusterRecovery && !hasQuorum && noQuorumCount >= cfg.DesiredStateStabilityCycles && stable && dirExists("/var/lib/postgresql/data/global") {
+	if cfg.DeadClusterRecovery && !hasQuorum && noQuorumCount >= cfg.DesiredStateStabilityCycles && stable && dirExists(filepath.Join(pgDataDir(), "global")) {
 		authority, safe, reason := confirmRecoveryAuthorityWithPeers(cfg)
 		if !safe {
 			pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: %s", reason)
@@ -188,7 +188,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		pkglog.Errorf("remember committed membership: %v", err)
 		return
 	}
-	if err := rememberClusterAt(cfg, postgresDataDir, candidateIPs(cfg)); err != nil {
+	if err := rememberClusterAt(cfg, pgDataDir(), candidateIPs(cfg)); err != nil {
 		pkglog.Errorf("remember committed membership: %v", err)
 		return
 	}
@@ -540,7 +540,7 @@ func localPSQL(port int, sql string) ([]byte, error) {
 // backup; environment secrets are deployment state. Re-applying them after a
 // restore lets replicas clone without operator SQL.
 func reconcilePostgresCredentials(cfg *config.Config) {
-	if fileExists(postgresCredentialsMarker) || !dirExists("/var/lib/postgresql/data/global") {
+	if fileExists(postgresCredentialsMarker) || !dirExists(filepath.Join(pgDataDir(), "global")) {
 		return
 	}
 	out, err := localPSQL(cfg.PostgresPort, "SELECT CASE WHEN pg_is_in_recovery() THEN 'replica' ELSE 'primary' END;\n")
@@ -552,7 +552,7 @@ func reconcilePostgresCredentials(cfg *config.Config) {
 		pkglog.Errorf("failed to reconcile PostgreSQL cluster roles after restore: %v (output=%s)", err, strings.TrimSpace(string(out)))
 		return
 	}
-	creationMarker := filepath.Join(postgresDataDir, ".flux-agent", "first-creation")
+	creationMarker := filepath.Join(pgDataDir(), ".flux-agent", "first-creation")
 	if fileExists(creationMarker) {
 		out, err := localPSQL(cfg.PostgresPort, initialApplicationSQL(cfg))
 		if err != nil {
@@ -719,7 +719,7 @@ func readLocalPGControlData() (postgresControlData, error) {
 	if err != nil {
 		return postgresControlData{}, err
 	}
-	out, err := exec.Command(filepath.Join(bin, "pg_controldata"), "/var/lib/postgresql/data").Output()
+	out, err := exec.Command(filepath.Join(bin, "pg_controldata"), pgDataDir()).Output()
 	if err != nil {
 		return postgresControlData{}, fmt.Errorf("pg_controldata: %w", err)
 	}
@@ -864,7 +864,7 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 	if err := restoreReplacementIdentity(cfg, replacementIdentityFile); err != nil {
 		return err
 	}
-	ips, err := discoveryIPsAt(cfg, postgresDataDir, desiredIPs)
+	ips, err := discoveryIPsAt(cfg, pgDataDir(), desiredIPs)
 	if err != nil {
 		return err
 	}

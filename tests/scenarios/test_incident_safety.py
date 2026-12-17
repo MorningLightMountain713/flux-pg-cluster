@@ -2,6 +2,7 @@
 
 import time
 
+from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES
 
 
@@ -26,7 +27,7 @@ def test_two_empty_replacements_cannot_initialize_another_cluster(cluster, mock_
         time.sleep(90)  # Beyond discovery, confirmation, and membership windows.
         for name in ("test-node4", "test-node5"):
             result = cluster._container(name).exec_run(
-                ["sh", "-c", "test ! -e /var/lib/postgresql/data/global/pg_control"]
+                ["sh", "-c", NO_CLUSTER]
             )
             assert result.exit_code == 0, result.output
         assert cluster.etcd_cmd("postgres-node1", "member", "list") == original_members
@@ -77,7 +78,7 @@ def test_all_originals_unavailable_does_not_create_empty_database(cluster, mock_
         time.sleep(75)
         for name in ("test-node4", "test-node5"):
             result = cluster._container(name).exec_run(
-                ["sh", "-c", "test ! -e /var/lib/postgresql/data/global/pg_control"]
+                ["sh", "-c", NO_CLUSTER]
             )
             assert result.exit_code == 0, result.output
     finally:

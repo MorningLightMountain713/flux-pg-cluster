@@ -7,6 +7,7 @@ import time
 import pytest
 import psycopg2
 
+from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.lifecycle import start_new_cluster
 
@@ -100,7 +101,7 @@ def test_unpinned_empty_nodes_do_not_initialize_after_total_outage(cluster, mock
             cluster.spawn_fresh_node(name, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref="flux-pg-cluster-postgres-node1:latest")
         time.sleep(75)
         for name in ("test-node4", "test-node5"):
-            result = cluster._container(name).exec_run(["sh", "-ec", "test ! -e /var/lib/postgresql/data/global/pg_control; test ! -e /var/lib/etcd/.flux-pg-identity.json"])
+            result = cluster._container(name).exec_run(["sh", "-ec", NO_CLUSTER + "; test ! -e /var/lib/etcd/.flux-pg-identity.json"])
             assert result.exit_code == 0, result.output
     finally:
         cluster.cleanup_dynamic()
