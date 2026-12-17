@@ -291,7 +291,7 @@ class ClusterManager:
             + ssl_flags
             + list(args)
         )
-        env = {"ETCDCTL_API": "3"}
+        env = {}
         last_err: Optional[RuntimeError] = None
         for attempt in range(retries):
             # demux=True keeps stdout and stderr separate. etcdctl's client emits

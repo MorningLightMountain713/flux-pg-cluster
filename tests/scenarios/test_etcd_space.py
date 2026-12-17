@@ -25,7 +25,6 @@ from tests.helpers.cluster import BASE_NODES
 from tests.helpers.measure import MeasuredRun
 
 ETCDCTL_ENV = {
-    "ETCDCTL_API": "3",
     "ETCDCTL_ENDPOINTS": "https://127.0.0.1:2379",
     "ETCDCTL_CERT": "/etc/ssl/cluster/etcd/client.crt",
     "ETCDCTL_KEY": "/etc/ssl/cluster/etcd/client.key",

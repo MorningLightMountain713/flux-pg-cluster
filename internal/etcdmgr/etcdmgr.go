@@ -1,5 +1,5 @@
 // Package etcdmgr wraps the etcdctl v3 binary to manage cluster membership.
-// We shell out to etcdctl (ETCDCTL_API=3) rather than using the Go client
+// We shell out to etcdctl (v3 API) rather than using the Go client
 // library to keep the binary self-contained without a gRPC dependency.
 package etcdmgr
 
@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -44,7 +43,6 @@ func (c *Client) run(ctx context.Context, timeout time.Duration, args ...string)
 	cctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "etcdctl", full...)
-	cmd.Env = append(os.Environ(), "ETCDCTL_API=3")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -144,7 +142,6 @@ func (c *Client) CompareAndSwap(ctx context.Context, key, old, value string) err
 	full := append([]string{}, c.SSLOpts...)
 	full = append(full, "--endpoints="+c.Endpoint, "--dial-timeout=5s", "txn", "--interactive=false")
 	cmd := exec.CommandContext(ctx, "etcdctl", full...)
-	cmd.Env = append(os.Environ(), "ETCDCTL_API=3")
 	cmd.Stdin = strings.NewReader(fmt.Sprintf("value(\"%s\") = \"%s\"\n\nput %s %s\n\n\n", key, old, key, value))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
