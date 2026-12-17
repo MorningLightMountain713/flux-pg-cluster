@@ -57,6 +57,10 @@ func main() {
 		runProxy(os.Args[2:])
 	case "backup":
 		runBackup(os.Args[2:])
+	case "wal-archive":
+		runWALArchive(os.Args[2:])
+	case "wal-restore":
+		runWALRestore(os.Args[2:])
 	case "healthcheck":
 		runHealthcheck()
 	case "version", "--version", "-v":

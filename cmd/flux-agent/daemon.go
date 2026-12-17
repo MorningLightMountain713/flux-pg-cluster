@@ -501,6 +501,12 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 	if _, ok := params["max_slot_wal_keep_size"]; !ok {
 		params["max_slot_wal_keep_size"] = "2GB"
 	}
+	if _, ok := params["archive_mode"]; !ok {
+		params["archive_mode"] = "always"
+	}
+	if _, ok := params["archive_command"]; !ok {
+		params["archive_command"] = "/app/flux-agent wal-archive %p %f"
+	}
 	existingHBA := make([]string, 0)
 	switch values := postgresql["pg_hba"].(type) {
 	case []interface{}:

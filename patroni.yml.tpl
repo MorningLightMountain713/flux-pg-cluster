@@ -67,6 +67,11 @@ bootstrap:
         # last 1 GB always, and up to 2 GB more for a member's slot.
         wal_keep_size: 1GB
         max_slot_wal_keep_size: 2GB
+        # Every member archives the WAL it writes or receives to its own
+        # volume; a member that needs WAL the leader recycled restores it from
+        # its own or a peer's archive.
+        archive_mode: always
+        archive_command: '/app/flux-agent wal-archive %p %f'
         wal_log_hints: on
 
   initdb:
@@ -90,6 +95,8 @@ postgresql:
   # A member whose pg_rewind failed, or whose timeline diverged where a rewind
   # cannot help, is cloned again from the leader. Under quorum commit the
   # diverged WAL holds no acknowledged write.
+  recovery_conf:
+    restore_command: '/app/flux-agent wal-restore %f %p'
   remove_data_directory_on_rewind_failure: true
   remove_data_directory_on_diverged_timelines: true
   authentication:

@@ -1,0 +1,223 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+)
+
+// walArchiveDir holds this member's copy of the cluster's WAL, beside the
+// versioned data directories on the member's volume.
+var walArchiveDir = filepath.Join(postgresMount, "wal-archive")
+
+// walFileName matches the files PostgreSQL archives and restores: segments,
+// partial segments, timeline histories and backup labels.
+var walFileName = regexp.MustCompile(`^[0-9A-F]{8}(\.history|[0-9A-F]{16}(\.partial|\.[0-9A-F]{8}\.backup)?)$`)
+
+// runWALArchive is archive_command: wal-archive <path> <file>. Every member
+// archives (archive_mode always) so each keeps its own copy. The archive
+// serves replicas that need WAL the leader recycled; it is not a backup, so a
+// file that cannot be written is logged and reported archived rather than
+// holding up WAL recycling on this member.
+func runWALArchive(args []string) {
+	if len(args) != 2 || !walFileName.MatchString(args[1]) {
+		pkglog.Errorf("wal-archive: want <path> <WAL file name>, got %q", args)
+		os.Exit(2)
+	}
+	if pgDataDir() == postgresMount {
+		return // data at the volume's root: the archive would sit inside it
+	}
+	maxBytes := envInt64Or("WAL_ARCHIVE_MAX_BYTES", 2<<30)
+	if err := archiveWAL(walArchiveDir, args[0], args[1], maxBytes); err != nil {
+		if errors.Is(err, errWALDiffers) {
+			pkglog.Errorf("wal-archive %s: %v", args[1], err)
+			os.Exit(1)
+		}
+		pkglog.Warnf("wal-archive %s not archived: %v", args[1], err)
+	}
+}
+
+var errWALDiffers = errors.New("a different file is already archived under this name")
+
+// archiveWAL copies src into dir as name, durably, then prunes dir to
+// maxBytes. A file already archived with the same contents is success; one
+// with different contents is errWALDiffers.
+func archiveWAL(dir, src, name string, maxBytes int64) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	dst := filepath.Join(dir, name)
+	if existing, err := os.ReadFile(dst); err == nil {
+		incoming, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(existing, incoming) {
+			return errWALDiffers
+		}
+		return nil
+	}
+	if err := pruneWALArchive(dir, maxBytes, name); err != nil {
+		return err
+	}
+	return copyDurably(src, dst)
+}
+
+// copyDurably writes src to dst through a temporary file, fsyncs it and the
+// directory, so dst is either absent or complete.
+func copyDurably(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	d, err := os.Open(filepath.Dir(dst))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// pruneWALArchive removes the oldest segments until the archive and one more
+// segment fit in maxBytes. Timeline histories are small and always kept;
+// keep is never removed.
+func pruneWALArchive(dir string, maxBytes int64, keep string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	type file struct {
+		name string
+		size int64
+	}
+	var segments []file
+	var total int64
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		total += info.Size()
+		if strings.HasSuffix(e.Name(), ".tmp") || (walFileName.MatchString(e.Name()) && !strings.HasSuffix(e.Name(), ".history") && e.Name() != keep) {
+			segments = append(segments, file{e.Name(), info.Size()})
+		}
+	}
+	// Segment names sort by timeline then position; the oldest WAL goes first.
+	sort.Slice(segments, func(i, j int) bool { return segments[i].name[8:] < segments[j].name[8:] })
+	const segment = 16 << 20
+	for _, f := range segments {
+		if total+segment <= maxBytes {
+			break
+		}
+		if err := os.Remove(filepath.Join(dir, f.name)); err != nil {
+			return err
+		}
+		total -= f.size
+	}
+	return nil
+}
+
+// runWALRestore is restore_command: wal-restore <file> <path>. It takes the
+// file from this member's archive, else from a peer's archive over the
+// members' PostgreSQL connection; a file no member holds exits 1, and
+// PostgreSQL falls back to pg_wal and streaming.
+func runWALRestore(args []string) {
+	if len(args) != 2 || !walFileName.MatchString(args[0]) {
+		pkglog.Errorf("wal-restore: want <WAL file name> <path>, got %q", args)
+		os.Exit(2)
+	}
+	name, dst := args[0], args[1]
+	if _, err := os.Stat(filepath.Join(walArchiveDir, name)); err == nil {
+		if err := copyDurably(filepath.Join(walArchiveDir, name), dst); err != nil {
+			pkglog.Warnf("wal-restore %s from this member's archive: %v", name, err)
+			os.Exit(1)
+		}
+		return
+	}
+	cfg := config.FromEnv()
+	if err := config.LoadClusterEnv(cfg); err != nil {
+		os.Exit(1)
+	}
+	for _, hostPort := range splitCSV(cfg.EtcdHosts) { // every member's address
+		peer, _, err := net.SplitHostPort(hostPort)
+		if err != nil || peer == cfg.MyIP {
+			continue
+		}
+		data, err := fetchPeerWAL(cfg, peer, name)
+		if err != nil || data == nil {
+			continue
+		}
+		if err := writeRestored(dst, data); err != nil {
+			pkglog.Warnf("wal-restore %s from %s: %v", name, peer, err)
+			os.Exit(1)
+		}
+		pkglog.Infof("wal-restore %s from %s's archive", name, peer)
+		return
+	}
+	os.Exit(1)
+}
+
+// fetchPeerWAL reads name from peer's archive with pg_read_binary_file over
+// TLS; nil when the peer does not hold it.
+func fetchPeerWAL(cfg *config.Config, peer, name string) ([]byte, error) {
+	conn := fmt.Sprintf("host=%s port=%d dbname=postgres user=postgres connect_timeout=5", peer, cfg.HostPostgresPort)
+	if cfg.SSLEnabled {
+		conn += " sslmode=verify-ca sslrootcert=/etc/ssl/cluster/ca/ca.crt"
+	}
+	query := fmt.Sprintf("SELECT encode(pg_read_binary_file('%s', true), 'base64')", filepath.Join(walArchiveDir, name))
+	cmd := exec.Command("psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", conn, "-c", query)
+	cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.PostgresSuperuserPassword)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	text := strings.Join(strings.Fields(string(out)), "")
+	if text == "" {
+		return nil, nil
+	}
+	return base64.StdEncoding.DecodeString(text)
+}
+
+func writeRestored(dst string, data []byte) error {
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
