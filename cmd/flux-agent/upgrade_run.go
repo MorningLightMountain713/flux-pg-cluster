@@ -461,7 +461,7 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	newSID := control["Database system identifier"]
 	// Patroni logs in to the new cluster before it applies its own rules, as
 	// at a normal creation.
-	if err := os.WriteFile(filepath.Join(newDir, "pg_hba.conf"), []byte(strings.Join(requiredPatroniHBA, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(newDir, "pg_hba.conf"), []byte(strings.Join(requiredPatroniHBA(cfg.SSLEnabled), "\n")+"\n"), 0o600); err != nil {
 		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
 	}
 	if err := copyOwnership(oldDir, filepath.Join(newDir, "pg_hba.conf")); err != nil {

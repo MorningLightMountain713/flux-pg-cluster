@@ -408,12 +408,35 @@ func triggerForceNewCluster(cfg *config.Config, sslOpts []string, systemID, flag
 	pkglog.Infof("quorum recovery complete — new nodes can now join")
 }
 
-var requiredPatroniHBA = []string{
-	"local all postgres peer",
-	"hostssl replication replicator 0.0.0.0/0 cert clientcert=verify-full",
-	"hostssl all all 0.0.0.0/0 md5",
-	"host replication replicator 0.0.0.0/0 md5",
-	"host all all 0.0.0.0/0 md5",
+// requiredPatroniHBA is the access every member needs. With TLS on,
+// replication is accepted only over TLS; client logins also over TLS, and
+// without it as before. The md5 method authenticates a SCRAM-stored password
+// by SCRAM, so roles keep whichever hash they hold.
+func requiredPatroniHBA(sslEnabled bool) []string {
+	if !sslEnabled {
+		return []string{
+			"local all postgres peer",
+			"host replication replicator 0.0.0.0/0 md5",
+			"host all all 0.0.0.0/0 md5",
+		}
+	}
+	return []string{
+		"local all postgres peer",
+		"hostssl replication replicator 0.0.0.0/0 md5",
+		"hostssl all all 0.0.0.0/0 md5",
+		"host all all 0.0.0.0/0 md5",
+	}
+}
+
+// supersededPatroniHBA lists rules earlier images wrote that requiredPatroniHBA
+// replaces. A replication connection without a client certificate is refused
+// by the cert rule, and libpq then retries it without TLS on the host rule.
+func supersededPatroniHBA(sslEnabled bool) []string {
+	superseded := []string{"hostssl replication replicator 0.0.0.0/0 cert clientcert=verify-full"}
+	if sslEnabled {
+		superseded = append(superseded, "host replication replicator 0.0.0.0/0 md5")
+	}
+	return superseded
 }
 
 // mergePatroniRecoveryConfig repairs settings that are otherwise applied only
@@ -470,12 +493,19 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 	case []string:
 		existingHBA = append(existingHBA, values...)
 	}
-	for _, required := range requiredPatroniHBA {
-		if !containsString(existingHBA, required) {
-			existingHBA = append(existingHBA, required)
+	superseded := supersededPatroniHBA(cfg.SSLEnabled)
+	hba := make([]string, 0, len(existingHBA))
+	for _, rule := range existingHBA {
+		if !containsString(superseded, rule) {
+			hba = append(hba, rule)
 		}
 	}
-	postgresql["pg_hba"] = existingHBA
+	for _, required := range requiredPatroniHBA(cfg.SSLEnabled) {
+		if !containsString(hba, required) {
+			hba = append(hba, required)
+		}
+	}
+	postgresql["pg_hba"] = hba
 
 	encoded, err := json.Marshal(root)
 	if err != nil {

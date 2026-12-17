@@ -69,11 +69,7 @@ bootstrap:
   - auth-local: peer
 
   pg_hba:
-  - local all postgres peer
-  - hostssl replication replicator 0.0.0.0/0 cert clientcert=verify-full
-  - hostssl all all 0.0.0.0/0 md5
-  - host replication replicator 0.0.0.0/0 md5
-  - host all all 0.0.0.0/0 md5
+__PG_HBA__
 
   post_bootstrap: /app/post_bootstrap.sh
 
@@ -88,9 +84,11 @@ postgresql:
     replication:
       username: replicator
       password: '__POSTGRES_REPLICATION_PASSWORD__'
+__CLIENT_SSL__
     superuser:
       username: postgres
       password: '__POSTGRES_SUPERUSER_PASSWORD__'
+__CLIENT_SSL__
   parameters:
     unix_socket_directories: '/var/run/postgresql'
     ssl: '__SSL_ENABLED__'

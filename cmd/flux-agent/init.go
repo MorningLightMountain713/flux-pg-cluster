@@ -382,7 +382,19 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 	if cfg.SSLEnabled {
 		postgresSSL = "on"
 	}
+	hbaLines := make([]string, 0)
+	for _, rule := range requiredPatroniHBA(cfg.SSLEnabled) {
+		hbaLines = append(hbaLines, "  - "+rule)
+	}
+	// With TLS on, a member's replication and superuser connections require
+	// TLS and a server certificate signed by the cluster's CA.
+	clientSSL := "      sslmode: prefer"
+	if cfg.SSLEnabled {
+		clientSSL = "      sslmode: verify-ca\n      sslrootcert: /etc/ssl/cluster/ca/ca.crt"
+	}
 	replacements := map[string]string{
+		"__PG_HBA__":                        strings.Join(hbaLines, "\n"),
+		"__CLIENT_SSL__":                    clientSSL,
 		"__PATRONI_SCOPE__":                 escapeYAMLSingle(cfg.PatroniScope),
 		"__MY_NAME__":                       cfg.MyName,
 		"__MY_IP__":                         cfg.MyIP,

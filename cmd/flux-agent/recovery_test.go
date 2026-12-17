@@ -410,7 +410,7 @@ func TestMergePatroniRecoveryConfigPreservesCustomSettings(t *testing.T) {
 	if pg["parameters"].(map[string]interface{})["max_connections"].(float64) != 321 {
 		t.Fatal("existing PostgreSQL parameters were overwritten")
 	}
-	if pg["use_pg_rewind"] != true || len(pg["pg_hba"].([]interface{})) != len(requiredPatroniHBA)+1 {
+	if pg["use_pg_rewind"] != true || len(pg["pg_hba"].([]interface{})) != len(requiredPatroniHBA(cfg.SSLEnabled))+1 {
 		t.Fatal("recovery invariants were not applied")
 	}
 	if !containsString(interfaceStrings(pg["pg_hba"].([]interface{})), "local all postgres peer") {
@@ -497,5 +497,50 @@ func TestSynchronousModeFollowsTheSpec(t *testing.T) {
 		if got := config.SynchronousMode(in); got != want {
 			t.Errorf("SynchronousMode(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// A DCS config written by an earlier image carries the client-certificate
+// replication rule ahead of a plain-text one; the merge replaces both, so
+// replication is accepted only over TLS.
+func TestReplicationIsAcceptedOnlyOverTLS(t *testing.T) {
+	cfg := recoveryTestConfig()
+	raw := `{"postgresql":{"pg_hba":["local all postgres peer",` +
+		`"hostssl replication replicator 0.0.0.0/0 cert clientcert=verify-full",` +
+		`"hostssl all all 0.0.0.0/0 md5","host replication replicator 0.0.0.0/0 md5",` +
+		`"host all all 0.0.0.0/0 md5","host app app 10.0.0.0/8 md5"]}}`
+	merged, changed, err := mergePatroniRecoveryConfig(raw, cfg)
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal([]byte(merged), &got); err != nil {
+		t.Fatal(err)
+	}
+	hba := interfaceStrings(got["postgresql"].(map[string]interface{})["pg_hba"].([]interface{}))
+	for _, rule := range hba {
+		fields := strings.Fields(rule)
+		if fields[0] != "local" && fields[1] == "replication" && fields[0] != "hostssl" {
+			t.Fatalf("replication accepted without TLS: %q in %v", rule, hba)
+		}
+		if strings.Contains(rule, " cert ") {
+			t.Fatalf("a certificate rule refuses the replication login before TLS password authentication: %v", hba)
+		}
+	}
+	if !containsString(hba, "hostssl replication replicator 0.0.0.0/0 md5") || !containsString(hba, "host app app 10.0.0.0/8 md5") {
+		t.Fatalf("got %v", hba)
+	}
+
+	cfg.SSLEnabled = false
+	plain, _, err := mergePatroniRecoveryConfig(raw, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(plain), &got); err != nil {
+		t.Fatal(err)
+	}
+	hba = interfaceStrings(got["postgresql"].(map[string]interface{})["pg_hba"].([]interface{}))
+	if !containsString(hba, "host replication replicator 0.0.0.0/0 md5") {
+		t.Fatalf("without TLS replication needs its host rule: %v", hba)
 	}
 }

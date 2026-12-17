@@ -527,7 +527,7 @@ func initializePostgresCluster(cfg *config.Config, mount, dataDir string) error 
 	// Existing-PGDATA startup can receive DCS configuration while PostgreSQL is
 	// still starting, before Patroni applies dynamic HBA changes. Seed the same
 	// access rules as the normal bootstrap so cloning never depends on that race.
-	if err := os.WriteFile(filepath.Join(dataDir, "pg_hba.conf"), []byte(strings.Join(requiredPatroniHBA, "\n")+"\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dataDir, "pg_hba.conf"), []byte(strings.Join(requiredPatroniHBA(cfg.SSLEnabled), "\n")+"\n"), 0600); err != nil {
 		return err
 	}
 	if err := rememberClusterAt(cfg, dataDir, unionIPs(splitCSV(cfg.ClusterSeedIPs), candidateIPs(cfg),
