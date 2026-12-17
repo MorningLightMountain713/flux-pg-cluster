@@ -1,0 +1,174 @@
+"""An in-place major upgrade whose leader is killed part way.
+
+Before the leader has shut PostgreSQL down cleanly, its restarted data cannot
+seal the old cluster: the upgrade aborts and every member runs the old major
+again. Once it has recorded its shutdown checkpoint (StopLSN), a restart
+resumes the upgrade to the end. Once it has begun linking, the upgrade fails:
+nothing starts, failover stays paused, and the kept replica holds every write
+the leader acknowledged, which a throwaway server on a copy of its data shows.
+
+Many tables make pg_upgrade's schema restore, inside the linking step, long
+enough to kill the leader in it.
+"""
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from tests.helpers.cluster import BASE_NODES
+from tests.helpers.layout import DATA_DIR
+from tests.helpers.measure import MeasuredRun, node_for_member
+from tests.helpers.workload import TABLE, _analyse
+from tests.scenarios.test_major_upgrade import (
+    TARGET, _scope, _sh, deliver_target, run_major_upgrade, watch_upgrade,
+)
+
+SCHEMA_TABLES = 3000
+VERIFY_DIR = "/tmp/flux-verify-kept"
+VERIFY_PORT = 5499
+
+
+@pytest.fixture(scope="module")
+def source_major(request):
+    major = request.config.getoption("--postgres-major")
+    if int(major) >= int(TARGET):
+        pytest.skip(f"run with --postgres-major below {TARGET}")
+    return major
+
+
+class KillLeaderOnce:
+    """Kill the upgrade's leader container the first time ``when(record)``
+    holds, and start it again ``down`` seconds later."""
+
+    def __init__(self, faults, run, when, down: float = 5):
+        self.faults, self.run, self.when, self.down = faults, run, when, down
+        self.killed: dict | None = None
+
+    def __call__(self, record: dict) -> None:
+        if self.killed is not None or not self.when(record):
+            return
+        container = BASE_NODES[node_for_member(record["leader"])].container_name
+        self.run.timeline.mark("fault", action="docker kill", member=record["leader"], step=record["step"])
+        self.faults.kill(container)
+        self.killed = dict(record)
+        self.run.extra["killed_at"] = self.killed
+        time.sleep(self.down)
+        self.faults.start(container)
+
+
+def _dcs_paused(cluster) -> bool:
+    node = next(n for n in BASE_NODES if cluster._container(n).status == "running")
+    raw = cluster.etcd_cmd(node, "get", "--print-value-only", f"/patroni/{_scope(cluster)}/config", retries=1)
+    return bool(raw.strip()) and json.loads(raw).get("pause") is True
+
+
+def _rows_in_copy(cluster, node: str, major: str) -> dict[str, set[int]]:
+    """Start a throwaway server on a copy of ``node``'s stopped data and read
+    the workload's rows from it."""
+    bin_dir = f"/usr/lib/postgresql/{major}/bin"
+    options = (f"-p {VERIFY_PORT} -c listen_addresses='' -c unix_socket_directories=/tmp -c archive_mode=off "
+               f"-c hba_file={VERIFY_DIR}/pg_hba.conf -c ident_file={VERIFY_DIR}/pg_ident.conf")
+    script = (
+        f"set -e; rm -rf {VERIFY_DIR}; cp -a $({DATA_DIR}) {VERIFY_DIR}; "
+        f"rm -f {VERIFY_DIR}/standby.signal {VERIFY_DIR}/recovery.signal {VERIFY_DIR}/postmaster.pid; "
+        f"{bin_dir}/pg_ctl -D {VERIFY_DIR} -o \"{options}\" -w -t 120 -l {VERIFY_DIR}.log start >/dev/null; "
+        f"{bin_dir}/psql -X -h /tmp -p {VERIFY_PORT} -d postgres -At -F, -c 'SELECT writer, seq FROM {TABLE}'; "
+        f"{bin_dir}/pg_ctl -D {VERIFY_DIR} -m fast -w stop >/dev/null; rm -rf {VERIFY_DIR} {VERIFY_DIR}.log"
+    )
+    result = cluster._container(node).exec_run(["sh", "-c", script], user="postgres")
+    output = result.output.decode(errors="replace")
+    assert result.exit_code == 0, output[-2000:]
+    present: dict[str, set[int]] = {}
+    for line in output.splitlines():
+        writer, _, seq = line.partition(",")
+        if seq.isdigit():
+            present.setdefault(writer, set()).add(int(seq))
+    return present
+
+
+@pytest.mark.timeout(3600)
+def test_leader_killed_before_it_seals_aborts_to_the_old_major(
+        cluster, faults, project_dir, compose_cmd, pg_password, source_major):
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    old_id = cluster.get_pg_system_id("postgres-node1")
+    with MeasuredRun(cluster, pg_password, f"major-upgrade-killed-stopping-{source_major}-to-{TARGET}") as run:
+        run.settle(10)
+        deliver_target(cluster, project_dir, compose_cmd, run)
+        kill = KillLeaderOnce(faults, run, lambda r: r["step"] == "stopping" and not r.get("stop_lsn"))
+        record = watch_upgrade(cluster, run, on_record=kill, poll=0.5)
+        assert kill.killed, f"the leader was never seen before it sealed: {record}"
+        assert record and record["step"] == "aborted", f"upgrade ended at {record}"
+        assert "not shut down cleanly" in record.get("error", ""), record
+        cluster.wait_for_healthy(expected_members=3, timeout=900)
+        run.wait_for_writes_after(time.time(), timeout=300)
+        run.settle(10)
+
+    assert not _dcs_paused(cluster), "an aborted upgrade resumes failover"
+    for name in BASE_NODES:
+        assert cluster.get_pg_system_id(name) == old_id, name
+        assert _sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
+    for result in run.results.values():
+        assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+
+
+@pytest.mark.timeout(3600)
+def test_leader_killed_after_it_sealed_resumes_the_upgrade(
+        cluster, faults, project_dir, compose_cmd, pg_password, source_major):
+    kills: list[KillLeaderOnce] = []
+
+    def on_record_for(run):
+        kills.append(KillLeaderOnce(faults, run, lambda r: r["step"] == "stopping" and bool(r.get("stop_lsn"))))
+        return kills[-1]
+
+    run_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major, image=None,
+                      on_record_for=on_record_for)
+    assert kills and kills[0].killed, "the leader was never seen sealed"
+    assert not _dcs_paused(cluster), "a finished upgrade resumes failover"
+
+
+@pytest.mark.timeout(3600)
+def test_leader_killed_while_linking_fails_safe(
+        cluster, faults, project_dir, compose_cmd, pg_password, source_major):
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    old_id = cluster.get_pg_system_id("postgres-node1")
+    cluster.exec_sql(
+        f"DO $$ BEGIN FOR i IN 1..{SCHEMA_TABLES} LOOP "
+        "EXECUTE format('CREATE TABLE IF NOT EXISTS schema_load_%s (id int primary key, v text)', i); "
+        "END LOOP; END $$")
+
+    # The cluster stays down, so the workload's rows are read from the kept
+    # replica's data rather than through the cluster.
+    run = MeasuredRun(cluster, pg_password, f"major-upgrade-killed-linking-{source_major}-to-{TARGET}")
+    run.__enter__()
+    try:
+        run.settle(10)
+        deliver_target(cluster, project_dir, compose_cmd, run)
+        kill = KillLeaderOnce(faults, run, lambda r: r["step"] == "upgrading")
+        record = watch_upgrade(cluster, run, on_record=kill, poll=0.5)
+        run.extra["record"] = record
+    finally:
+        run.timeline.mark("workload stopping")
+        run.workload.stop()
+        run.timeline.stop()
+    assert kill.killed, f"the leader was never seen linking: {record}"
+    assert record and record["step"] == "failed", f"upgrade ended at {record}"
+
+    time.sleep(60)
+    for name in BASE_NODES:
+        assert cluster.patroni_status(name) is None, f"{name}'s Patroni started after a failed upgrade"
+    assert _dcs_paused(cluster), "a failed upgrade keeps failover paused"
+
+    keep = node_for_member(record["keep"])
+    assert _sh(cluster, keep, f"cat $({DATA_DIR})/PG_VERSION") == source_major, keep
+    control = _sh(cluster, keep, f"/usr/lib/postgresql/{source_major}/bin/pg_controldata $({DATA_DIR})")
+    fields = {k.strip(): v.strip() for k, _, v in (line.partition(":") for line in control.splitlines())}
+    assert fields.get("Database system identifier") == old_id, control
+    present = _rows_in_copy(cluster, keep, source_major)
+    run.results = {name: _analyse(writer.ops, present.get(name, set())) for name, writer in run.workload.writers.items()}
+    run.path = run.timeline.report(run.name, results=run.results, **run.extra)
+    print(f"\n[{run.name}] report {run.path}")
+    for result in run.results.values():
+        print(f"[{run.name}] {result.writer}: lost={len(result.lost)} acked={result.acknowledged}/{result.attempted}")
+        assert not result.lost, f"the kept replica lacks {result.writer}'s acknowledged writes {result.lost[:20]}"

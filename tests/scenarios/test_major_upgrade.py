@@ -35,7 +35,10 @@ def source_major(request):
 
 
 def _record(cluster) -> dict | None:
-    raw = cluster.etcd_cmd("postgres-node1", "get", "--print-value-only", "/flux-pg/" + _scope(cluster) + "/upgrade")
+    """The upgrade record, read through the first running member's etcd."""
+    node = next(n for n in BASE_NODES if cluster._container(n).status == "running")
+    raw = cluster.etcd_cmd(node, "get", "--print-value-only", "/flux-pg/" + _scope(cluster) + "/upgrade",
+                           retries=1)
     return json.loads(base64.b64decode(raw)) if raw.strip() else None
 
 
@@ -57,14 +60,9 @@ def test_in_place_major_upgrade(cluster, project_dir, compose_cmd, pg_password, 
     run_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major, image=None)
 
 
-def run_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major, *, image):
+def deliver_target(cluster, project_dir, compose_cmd, run, *, image=None) -> None:
     """Recreate every member with POSTGRES_MAJOR=TARGET (and on ``image``, when
-    given), wait for the agents to finish the upgrade, and check the result."""
-    cluster.wait_for_healthy(expected_members=3, timeout=480)
-    old_id = cluster.get_pg_system_id("postgres-node1")
-    cluster.exec_sql("CREATE TABLE IF NOT EXISTS upgrade_sentinel (v text)")
-    cluster.exec_sql("INSERT INTO upgrade_sentinel VALUES ('before')")
-
+    given), one at a time, as a spec update delivers it."""
     override = project_dir / ".pytest_cache" / "upgrade-target.json"
     override.parent.mkdir(exist_ok=True)
     services = {}
@@ -74,29 +72,50 @@ def run_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_maj
             services[name]["image"] = image
     override.write_text(json.dumps({"services": services}))
     command = compose_cmd + ["-f", str(override)]
+    for name in BASE_NODES:
+        run.timeline.mark("spec update", member=name)
+        subprocess.run(command + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", name],
+                       cwd=project_dir, check=True, capture_output=True)
+        cluster.wait_for_healthy(expected_members=3, timeout=600)
+
+
+def watch_upgrade(cluster, run, *, on_record=None, poll: float = 2, timeout: float = 1800) -> dict | None:
+    """Follow the upgrade record until it ends (done, failed or aborted), marking
+    each step on the run's timeline; ``on_record(record)`` runs on every read."""
+    steps = []
+    deadline = time.time() + timeout
+    record = None
+    while time.time() < deadline:
+        try:
+            record = _record(cluster)
+        except Exception:  # noqa: BLE001 - etcd is busy mid-upgrade
+            record = None
+        if record and (not steps or steps[-1] != record["step"]):
+            steps.append(record["step"])
+            run.timeline.mark("upgrade step", step=record["step"], error=record.get("error", ""))
+        if record and on_record:
+            on_record(record)
+        if record and record["step"] in ("done", "failed", "aborted"):
+            break
+        time.sleep(poll)
+    run.extra.update(steps=steps, record=record)
+    return record
+
+
+def run_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major, *, image, on_record_for=None):
+    """Deliver POSTGRES_MAJOR=TARGET to every member, wait for the agents to
+    finish the upgrade, and check the result. ``on_record_for(run)``, when
+    given, returns the callback that sees every upgrade record read."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    old_id = cluster.get_pg_system_id("postgres-node1")
+    cluster.exec_sql("CREATE TABLE IF NOT EXISTS upgrade_sentinel (v text)")
+    cluster.exec_sql("INSERT INTO upgrade_sentinel VALUES ('before')")
 
     with MeasuredRun(cluster, pg_password, f"major-upgrade-{source_major}-to-{TARGET}") as run:
         run.settle(10)
-        for name in BASE_NODES:
-            run.timeline.mark("spec update", member=name)
-            subprocess.run(command + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", name],
-                           cwd=project_dir, check=True, capture_output=True)
-            cluster.wait_for_healthy(expected_members=3, timeout=600)
-        steps = []
-        deadline = time.time() + 1800
-        record = None
-        while time.time() < deadline:
-            try:
-                record = _record(cluster)
-            except Exception:  # noqa: BLE001 - etcd is busy mid-upgrade
-                record = None
-            if record and (not steps or steps[-1] != record["step"]):
-                steps.append(record["step"])
-                run.timeline.mark("upgrade step", step=record["step"], error=record.get("error", ""))
-            if record and record["step"] in ("done", "failed", "aborted"):
-                break
-            time.sleep(2)
-        run.extra.update(steps=steps, record=record)
+        deliver_target(cluster, project_dir, compose_cmd, run, image=image)
+        on_record = on_record_for(run) if on_record_for else None
+        record = watch_upgrade(cluster, run, on_record=on_record, poll=0.5 if on_record else 2)
         assert record and record["step"] == "done", f"upgrade ended at {record}"
         cluster.wait_for_healthy(expected_members=3, timeout=900)
         run.wait_for_writes_after(time.time(), timeout=300)
