@@ -72,7 +72,7 @@ func startEtcd(t *testing.T, etcd string, retention string) string {
 
 func etcdctlRun(etcdctl, endpoint string, args ...string) (string, error) {
 	cmd := exec.Command(etcdctl, append([]string{"--endpoints=" + endpoint, "--dial-timeout=2s"}, args...)...)
-	cmd.Env = append(os.Environ(), "ETCDCTL_API=3")
+	cmd.Env = os.Environ()
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
