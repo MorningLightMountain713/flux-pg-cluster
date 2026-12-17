@@ -1,0 +1,573 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+)
+
+func upgradeKeyBase(cfg *config.Config) string   { return "/flux-pg/" + cfg.PatroniScope }
+func upgradeRecordKey(cfg *config.Config) string { return upgradeKeyBase(cfg) + "/upgrade" }
+func upgradeAckKey(cfg *config.Config, m string) string {
+	return upgradeKeyBase(cfg) + "/upgrade-ack/" + m
+}
+func memberAdvertKey(cfg *config.Config, m string) string {
+	return upgradeKeyBase(cfg) + "/image/" + m
+}
+
+// Values are base64 JSON: the etcd transactions take no quotes.
+func encodeEtcdJSON(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(b), nil
+}
+
+func decodeEtcdJSON(raw string, v any) error {
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+// reconcileMajorUpgrade advertises this member's image, then takes this
+// member's next step of a major upgrade. It reports whether an upgrade is in
+// flight, when the rest of the daemon's cycle must stand aside.
+func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client) bool {
+	plan, err := currentPostgresPlan()
+	if err != nil {
+		pkglog.Errorf("major upgrade: %v", err)
+		return false
+	}
+	advertiseImage(cfg, ec, plan)
+	view, raw, err := gatherUpgradeView(cfg, ec, plan)
+	if err != nil {
+		pkglog.Warnf("major upgrade: %v", err)
+		return view.Record != nil && upgradeActive(view.Record)
+	}
+	act, why := decideUpgrade(view)
+	if why != "" && (view.Record != nil || plan.UpgradeTo != "") {
+		pkglog.Infof("major upgrade: %s", why)
+	}
+	if act != actNone {
+		pkglog.Section("MAJOR UPGRADE: " + string(act))
+		if err := runUpgradeAction(cfg, ec, view, raw, act); err != nil {
+			pkglog.Errorf("major upgrade %s: %v", act, err)
+		}
+	}
+	return upgradeActive(view.Record) || act == actBegin
+}
+
+func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) {
+	v, err := encodeEtcdJSON(memberAdvert{Version: version, Majors: availablePostgresMajors(postgresRoot), DataMajor: plan.Run})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ec.SetWithTTL(ctx, memberAdvertKey(cfg, cfg.MyName), v, 3*cfg.UpdateIntervalSeconds+10); err != nil {
+		pkglog.Warnf("advertise image: %v", err)
+	}
+}
+
+func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) (upgradeView, string, error) {
+	v := upgradeView{Me: cfg.MyName, Plan: plan, Adverts: map[string]memberAdvert{}, Acks: map[string]string{}, Now: time.Now().Unix()}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	raw, err := ec.Get(ctx, upgradeRecordKey(cfg))
+	if err != nil {
+		return v, "", fmt.Errorf("read upgrade record: %w", err)
+	}
+	if strings.TrimSpace(raw) != "" {
+		var r upgradeRecord
+		if err := decodeEtcdJSON(raw, &r); err != nil {
+			return v, raw, fmt.Errorf("upgrade record unreadable: %w", err)
+		}
+		v.Record = &r
+	}
+	members, err := ec.MemberList(ctx)
+	if err != nil {
+		return v, raw, err
+	}
+	for _, m := range members {
+		if m.Name == "" || m.IsLearner || m.Unstarted {
+			continue
+		}
+		v.Members = append(v.Members, m.Name)
+		if a, err := ec.Get(ctx, memberAdvertKey(cfg, m.Name)); err == nil && a != "" {
+			var adv memberAdvert
+			if decodeEtcdJSON(a, &adv) == nil {
+				v.Adverts[m.Name] = adv
+			}
+		}
+		if a, err := ec.Get(ctx, upgradeAckKey(cfg, m.Name)); err == nil {
+			v.Acks[m.Name] = strings.TrimSpace(a)
+		}
+	}
+	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	defer pc.Close()
+	if info, err := pc.GetInfo(ctx, "127.0.0.1"); err == nil {
+		v.Primary = info.State == "running" && (info.Role == "primary" || info.Role == "master")
+	}
+	if c, err := pc.Cluster(ctx, "127.0.0.1"); err == nil {
+		healthy := len(c.Members) == len(v.Members)
+		for _, m := range c.Members {
+			if m.State != "running" && m.State != "streaming" {
+				healthy = false
+			}
+		}
+		v.Healthy = healthy
+	}
+	if fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
+		v.LocalSID, _ = readPGSystemID(pgDataDir())
+	}
+	return v, raw, nil
+}
+
+func runUpgradeAction(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string, act upgradeAction) error {
+	switch act {
+	case actBegin:
+		return beginUpgrade(cfg, ec, v, raw)
+	case actStopSelf:
+		if err := stopPatroni(); err != nil {
+			return err
+		}
+		return setAck(cfg, ec, "stopped")
+	case actUpgrade:
+		return upgradeLeader(cfg, ec, v, raw)
+	case actStartNew:
+		return startNewMajor(cfg, ec, v, raw)
+	case actRecloneSelf:
+		return recloneSelf(cfg, ec, v)
+	case actFinish:
+		return finishUpgrade(cfg, ec, v, raw)
+	case actStartOld:
+		if !patroniRunning() {
+			supervisorctl("start", "patroni")
+		}
+		return setAck(cfg, ec, "aborted")
+	}
+	return nil
+}
+
+// beginUpgrade reads what the new cluster must share with the old, takes a
+// fresh dump, and records the upgrade at stepStopping.
+func beginUpgrade(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
+	from, to := v.Plan.Run, v.Plan.UpgradeTo
+	row, err := localPSQL(cfg.PostgresPort, localeQueryFor(from)+";")
+	if err != nil {
+		return fmt.Errorf("read template1 locale: %v: %s", err, row)
+	}
+	control, err := pgControlData(filepath.Join(postgresRoot, from, "bin"), pgDataDir())
+	if err != nil {
+		return err
+	}
+	locale, err := parseLocaleRow(string(row), control["Data page checksum version"] != "0")
+	if err != nil {
+		return err
+	}
+	dump, err := preUpgradeDump(cfg, from, to)
+	if err != nil {
+		return fmt.Errorf("pre-upgrade dump: %w", err)
+	}
+	pkglog.Infof("pre-upgrade dump: %s", dump)
+	r := upgradeRecord{From: from, To: to, FromSystemID: v.LocalSID, Leader: v.Me,
+		Keep: keptReplica(v.Members, v.Me), Step: stepStopping, Locale: locale, Updated: time.Now().Unix()}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, m := range v.Members {
+		_ = ec.RM(ctx, upgradeAckKey(cfg, m))
+	}
+	enc, err := encodeEtcdJSON(r)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return ec.CreateIfAbsent(ctx, upgradeRecordKey(cfg), enc)
+	}
+	return ec.CompareAndSwap(ctx, upgradeRecordKey(cfg), strings.TrimSpace(raw), enc)
+}
+
+// upgradeLeader stops the leader's Patroni, moves a root cluster into the
+// versioned layout, checks the new major against it and links it. Everything
+// before the link aborts cleanly; a failure from the link on is recorded and
+// starts nothing.
+func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
+	r := *v.Record
+	if r.Step == stepUpgrading {
+		return setStep(cfg, ec, raw, r, stepFailed, "the leader restarted while linking; the kept replica holds the old data")
+	}
+	if err := stopPatroni(); err != nil {
+		return err
+	}
+	oldDir, err := moveRootCluster(postgresMount, r.From)
+	if err != nil {
+		return setStep(cfg, ec, raw, r, stepAborted, "move into the versioned layout: "+err.Error())
+	}
+	if oldDir == "" {
+		oldDir = newDataDir(postgresMount, r.From)
+	}
+	resetDataDirCache()
+	newDir := newDataDir(postgresMount, r.To)
+	oldBin := filepath.Join(postgresRoot, r.From, "bin")
+	newBin := filepath.Join(postgresRoot, r.To, "bin")
+	if err := os.RemoveAll(newDir); err != nil { // a previous attempt that never linked
+		return err
+	}
+	socketDir := "/tmp/flux-pg-upgrade"
+	for _, d := range []string{newDir, socketDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+		if err := copyOwnership(oldDir, d); err != nil {
+			return err
+		}
+	}
+	if out, err := runAsPostgres(upgradeInitdbArgs(r.To, newBin, newDir, r.Locale)); err != nil {
+		_ = os.RemoveAll(newDir)
+		return setStep(cfg, ec, raw, r, stepAborted, fmt.Sprintf("initdb: %v: %s", err, tail(out)))
+	}
+	if out, err := runAsPostgres(pgUpgradeArgs(oldBin, newBin, oldDir, newDir, socketDir, true)); err != nil {
+		_ = os.RemoveAll(newDir)
+		return setStep(cfg, ec, raw, r, stepAborted, fmt.Sprintf("pg_upgrade --check: %v: %s", err, tail(out)))
+	}
+	r2 := r
+	r2.Step, r2.Updated = stepUpgrading, time.Now().Unix()
+	raw, err = writeRecord(cfg, ec, raw, r2)
+	if err != nil {
+		return err
+	}
+	if out, err := runAsPostgres(pgUpgradeArgs(oldBin, newBin, oldDir, newDir, socketDir, false)); err != nil {
+		return setStep(cfg, ec, raw, r2, stepFailed, fmt.Sprintf("pg_upgrade --link: %v: %s", err, tail(out)))
+	}
+	control, err := pgControlData(newBin, newDir)
+	if err != nil {
+		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
+	}
+	newSID := control["Database system identifier"]
+	if err := carryAgentState(cfg, oldDir, newDir, r.FromSystemID, newSID); err != nil {
+		return setStep(cfg, ec, raw, r2, stepFailed, "carry the agent's state: "+err.Error())
+	}
+	if err := atomicWrite(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(newDir)+"\n")); err != nil {
+		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
+	}
+	resetDataDirCache()
+	r2.ToSystemID = newSID
+	return setStepRecord(cfg, ec, raw, r2, stepStarting, "")
+}
+
+// startNewMajor starts Patroni on the new major under its new identity, then
+// refreshes planner statistics and lets the replicas reclone.
+func startNewMajor(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
+	r := *v.Record
+	resetDataDirCache()
+	newDir := newDataDir(postgresMount, r.To)
+	newBin := filepath.Join(postgresRoot, r.To, "bin")
+	if !patroniRunning() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := ec.RMRecursive(ctx, "/patroni/"+cfg.PatroniScope+"/")
+		cancel()
+		if err != nil {
+			return fmt.Errorf("clear Patroni's state for the old identity: %w", err)
+		}
+		if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, newBin, newDir); err != nil {
+			return err
+		}
+		supervisorctl("start", "patroni")
+		return nil
+	}
+	if !v.Primary || v.LocalSID != r.ToSystemID {
+		return nil // still starting
+	}
+	if out, err := runAsPostgres([]string{filepath.Join(newBin, "vacuumdb"), "--all", "--analyze-in-stages",
+		"-h", "/var/run/postgresql", "-p", fmt.Sprint(cfg.PostgresPort)}); err != nil {
+		pkglog.Warnf("refresh planner statistics: %v: %s", err, tail(out))
+	}
+	supervisorctl("restart", "proxy", "backup")
+	return setStepRecord(cfg, ec, raw, r, stepRecloning, "")
+}
+
+// recloneSelf drops this replica's old data and lets Patroni clone the new
+// primary. It acknowledges once the replica streams under the new identity.
+func recloneSelf(cfg *config.Config, ec *etcdmgr.Client, v upgradeView) error {
+	r := *v.Record
+	switch v.LocalSID {
+	case r.ToSystemID:
+		if isStreamingReplica(cfg) {
+			return setAck(cfg, ec, "recloned")
+		}
+		if !patroniRunning() {
+			supervisorctl("start", "patroni")
+		}
+		return nil
+	case "":
+		if !patroniRunning() {
+			supervisorctl("start", "patroni") // cloning
+		}
+		return nil
+	case r.FromSystemID:
+	default:
+		return fmt.Errorf("local data is cluster %s, neither %s nor %s; preserving it", v.LocalSID, r.FromSystemID, r.ToSystemID)
+	}
+	if err := stopPatroni(); err != nil {
+		return err
+	}
+	if err := dropOldData(postgresMount); err != nil {
+		return err
+	}
+	resetDataDirCache()
+	if err := saveReplacementIdentity(cfg, postgresMount, replacementIdentityFile, r.ToSystemID, candidateIPs(cfg), []string{r.FromSystemID}); err != nil {
+		return err
+	}
+	newDir := newDataDir(postgresMount, r.To)
+	if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, filepath.Join(postgresRoot, r.To, "bin"), newDir); err != nil {
+		return err
+	}
+	supervisorctl("start", "patroni")
+	return nil
+}
+
+// finishUpgrade removes the leader's old data, which pg_upgrade --link has
+// left as a second name for the new files, and records the upgrade done.
+func finishUpgrade(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
+	r := *v.Record
+	old := newDataDir(postgresMount, r.From)
+	if old != pgDataDir() {
+		if err := os.RemoveAll(old); err != nil {
+			return err
+		}
+	}
+	return setStepRecord(cfg, ec, raw, r, stepDone, "")
+}
+
+// dropOldData empties the volume of a replica whose data is the old cluster.
+func dropOldData(mount string) error {
+	entries, err := os.ReadDir(mount)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(mount, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// carryAgentState copies the agent's state into the new data directory and
+// records the new identity with the old one in its lineage.
+func carryAgentState(cfg *config.Config, oldDir, newDir, oldSID, newSID string) error {
+	if err := copyTree(filepath.Join(oldDir, ".flux-agent"), filepath.Join(newDir, ".flux-agent")); err != nil {
+		return err
+	}
+	h, err := readHistory(newDir)
+	if err != nil {
+		return err
+	}
+	if !containsString(h.Lineage, oldSID) {
+		h.Lineage = append(h.Lineage, oldSID)
+	}
+	h.Version, h.SystemID = historyVersion, newSID
+	b, err := json.MarshalIndent(h, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := atomicWrite(historyPath(newDir), b); err != nil {
+		return err
+	}
+	return chownTree(filepath.Join(newDir, ".flux-agent"), newDir)
+}
+
+func setAck(cfg *config.Config, ec *etcdmgr.Client, step string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return ec.Set(ctx, upgradeAckKey(cfg, cfg.MyName), step)
+}
+
+func writeRecord(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgradeRecord) (string, error) {
+	enc, err := encodeEtcdJSON(r)
+	if err != nil {
+		return raw, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := ec.CompareAndSwap(ctx, upgradeRecordKey(cfg), strings.TrimSpace(raw), enc); err != nil {
+		return raw, err
+	}
+	return enc, nil
+}
+
+func setStep(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgradeRecord, step upgradeStep, why string) error {
+	if err := setStepRecord(cfg, ec, raw, r, step, why); err != nil {
+		return err
+	}
+	if why != "" {
+		return errors.New(why)
+	}
+	return nil
+}
+
+func setStepRecord(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgradeRecord, step upgradeStep, why string) error {
+	r.Step, r.Error, r.Updated = step, why, time.Now().Unix()
+	_, err := writeRecord(cfg, ec, raw, r)
+	return err
+}
+
+func patroniRunning() bool {
+	out, _ := exec.Command("supervisorctl", "status", "patroni").Output()
+	return strings.Contains(string(out), "RUNNING")
+}
+
+// stopPatroni stops Patroni, which shuts PostgreSQL down cleanly.
+func stopPatroni() error {
+	supervisorctl("stop", "patroni")
+	for i := 0; i < 120; i++ {
+		if !patroniRunning() && !postgresListening(config.FromEnv()) {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	return errors.New("PostgreSQL did not stop")
+}
+
+func isStreamingReplica(cfg *config.Config) bool {
+	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	defer pc.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	info, err := pc.GetInfo(ctx, "127.0.0.1")
+	return err == nil && info.Role == "replica" && (info.State == "streaming" || info.State == "running")
+}
+
+func runAsPostgres(args []string) ([]byte, error) {
+	if os.Geteuid() == 0 {
+		args = append([]string{"runuser", "-u", "postgres", "--"}, args...)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = "/tmp"
+	return cmd.CombinedOutput()
+}
+
+func pgControlData(bin, dir string) (map[string]string, error) {
+	out, err := exec.Command(filepath.Join(bin, "pg_controldata"), dir).Output()
+	if err != nil {
+		return nil, fmt.Errorf("pg_controldata %s: %w", dir, err)
+	}
+	fields := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if k, val, ok := strings.Cut(line, ":"); ok {
+			fields[strings.TrimSpace(k)] = strings.TrimSpace(val)
+		}
+	}
+	return fields, nil
+}
+
+func preUpgradeDump(cfg *config.Config, from, to string) (string, error) {
+	dir := envStrOr("BACKUP_DIR", "/var/lib/postgresql/backups")
+	path := filepath.Join(dir, fmt.Sprintf("pre-upgrade-%s-to-%s-%s.sql.gz", from, to, time.Now().UTC().Format("20060102T150405Z")))
+	tmp := path + ".partial"
+	if err := writeDump(cfg, filepath.Join(postgresRoot, from, "bin", "pg_dumpall"), tmp); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	if err := verifyDump(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return path, os.Rename(tmp, path)
+}
+
+func copyTree(from, to string) error {
+	return filepath.Walk(from, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) && p == from {
+				return nil
+			}
+			return err
+		}
+		rel, err := filepath.Rel(from, p)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(to, rel)
+		if info.IsDir() {
+			return os.MkdirAll(dst, info.Mode().Perm())
+		}
+		in, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			out.Close()
+			return err
+		}
+		return out.Close()
+	})
+}
+
+func chownTree(root, likeDir string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	uid, gid, err := ownerOf(likeDir)
+	if err != nil {
+		return err
+	}
+	return filepath.Walk(root, func(p string, _ os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(p, uid, gid)
+	})
+}
+
+func tail(b []byte) string {
+	s := strings.TrimSpace(string(b))
+	if len(s) > 600 {
+		s = s[len(s)-600:]
+	}
+	return s
+}
+
+// upgradeHoldsPatroni says why this member's Patroni must not start yet, or ""
+// when it may. An unreadable record holds it: an upgrade may be in flight.
+func upgradeHoldsPatroni(cfg *config.Config) string {
+	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	raw, err := ec.Get(ctx, upgradeRecordKey(cfg))
+	if err != nil {
+		return "cannot read the upgrade record: " + err.Error()
+	}
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	var r upgradeRecord
+	if err := decodeEtcdJSON(raw, &r); err != nil {
+		return "upgrade record unreadable: " + err.Error()
+	}
+	if !patroniMayStart(&r, cfg.MyName) {
+		return fmt.Sprintf("the major upgrade to %s is at %s", r.To, r.Step)
+	}
+	return ""
+}

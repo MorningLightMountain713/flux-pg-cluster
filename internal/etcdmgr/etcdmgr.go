@@ -252,3 +252,23 @@ func (c *Client) EndpointHealthy(ctx context.Context) bool {
 	_, err := c.run(ctx, 3*time.Second, "endpoint", "health")
 	return err == nil
 }
+
+// CreateIfAbsent puts value at key only if key does not exist, atomically.
+// value must hold no quote or line break.
+func (c *Client) CreateIfAbsent(ctx context.Context, key, value string) error {
+	if strings.ContainsAny(key+value, "\n\r\"") {
+		return fmt.Errorf("invalid transaction value")
+	}
+	full := append([]string{}, c.SSLOpts...)
+	full = append(full, "--endpoints="+c.Endpoint, "--dial-timeout=5s", "txn", "--interactive=false")
+	cmd := exec.CommandContext(ctx, "etcdctl", full...)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("create(\"%s\") = \"0\"\n\nput %s %s\n\n\n", key, key, value))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("etcd create: %w: %s", err, out)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(out)), "SUCCESS") {
+		return fmt.Errorf("%s already exists", key)
+	}
+	return nil
+}

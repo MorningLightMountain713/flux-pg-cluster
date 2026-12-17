@@ -131,6 +131,12 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 	qcancel()
 	pkglog.Infof("etcd write-quorum: %v", hasQuorum)
 
+	// A major upgrade stops Patroni on purpose and replaces data directories;
+	// the rest of the cycle stands aside while one is in flight.
+	if hasQuorum && reconcileMajorUpgrade(cfg, ec) {
+		return
+	}
+
 	noQuorumCount := 0
 	if data, err := os.ReadFile(noQuorumFile); err == nil {
 		noQuorumCount, _ = strconv.Atoi(strings.TrimSpace(string(data)))

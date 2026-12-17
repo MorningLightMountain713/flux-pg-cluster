@@ -44,7 +44,12 @@ type upgradeRecord struct {
 	Step         upgradeStep   `json:"step"`
 	Error        string        `json:"error,omitempty"`
 	Locale       clusterLocale `json:"locale"`
+	Updated      int64         `json:"updated"` // unix seconds of the last step
 }
+
+// abortedRetryAfter is how long an aborted upgrade waits before the leader
+// tries it again, each attempt taking a fresh dump.
+const abortedRetryAfter = 6 * 60 * 60
 
 // memberAdvert is what each member's daemon publishes about its image and data.
 type memberAdvert struct {
@@ -64,6 +69,7 @@ type upgradeView struct {
 	Acks     map[string]string // member -> the step it last completed
 	Record   *upgradeRecord
 	LocalSID string // this member's PostgreSQL system identifier, if it has data
+	Now      int64  // unix seconds
 }
 
 type upgradeAction string
@@ -83,6 +89,9 @@ const (
 // and why when it waits.
 func decideUpgrade(v upgradeView) (upgradeAction, string) {
 	r := v.Record
+	if r != nil && r.Step == stepAborted && allAcked(v.Members, v.Acks, "aborted") && v.Now-r.Updated > abortedRetryAfter {
+		r = nil // retry
+	}
 	if r == nil || r.Step == stepDone {
 		if v.Plan.UpgradeTo == "" {
 			return actNone, ""
@@ -152,6 +161,36 @@ func decideUpgrade(v upgradeView) (upgradeAction, string) {
 		return actNone, "the upgrade failed after the leader began linking: " + r.Error
 	}
 	return actNone, fmt.Sprintf("unknown upgrade step %q", r.Step)
+}
+
+func allAcked(members []string, acks map[string]string, step string) bool {
+	for _, m := range members {
+		if acks[m] != step {
+			return false
+		}
+	}
+	return true
+}
+
+// upgradeActive reports a record that the rest of the daemon must stand aside for.
+func upgradeActive(r *upgradeRecord) bool {
+	return r != nil && r.Step != stepDone && r.Step != stepAborted
+}
+
+// patroniMayStart says whether this member's Patroni may run while r is the
+// upgrade record: no member's while replicas stop and the leader links, only
+// the leader's while it starts the new major, and any member's from then on.
+func patroniMayStart(r *upgradeRecord, me string) bool {
+	if r == nil {
+		return true
+	}
+	switch r.Step {
+	case stepStopping, stepUpgrading:
+		return false
+	case stepStarting:
+		return me == r.Leader
+	}
+	return true
 }
 
 // upgradeBlocked says why the leader may not begin an upgrade yet.

@@ -558,6 +558,11 @@ func runPatroniStart() {
 			time.Sleep(10 * time.Second)
 			continue
 		}
+		if why := upgradeHoldsPatroni(cfg); why != "" {
+			pkglog.Infof("Patroni startup held: %s", why)
+			time.Sleep(10 * time.Second)
+			continue
+		}
 		break
 	}
 	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))

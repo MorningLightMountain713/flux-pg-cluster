@@ -95,6 +95,14 @@ func pgDataDir() string {
 	return dir
 }
 
+// resetDataDirCache forgets the located data directory, after this process
+// has moved or replaced it.
+func resetDataDirCache() {
+	dataDirMu.Lock()
+	defer dataDirMu.Unlock()
+	dataDirFound = ""
+}
+
 // newClusterDataDir is where this member's cluster lives once it exists: the
 // located data directory, or for an empty volume mount/pg<major> at the
 // planned major. Creation, cloning and Patroni's data_dir use it.

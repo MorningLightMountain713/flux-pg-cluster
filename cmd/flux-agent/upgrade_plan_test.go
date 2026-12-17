@@ -122,3 +122,42 @@ func TestKeptReplicaIsAgreed(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestAnAbortedUpgradeIsRetriedAfterItsBackoff(t *testing.T) {
+	v := readyView("node-a", true)
+	v.Record = &upgradeRecord{Leader: "node-a", Step: stepAborted, Updated: 1000}
+	for _, m := range trio {
+		v.Acks[m] = "aborted"
+	}
+	v.Now = 1000 + abortedRetryAfter - 1
+	if a, _ := decideUpgrade(v); a != actNone {
+		t.Fatalf("too soon, got %q", a)
+	}
+	v.Now = 1000 + abortedRetryAfter + 1
+	if a, _ := decideUpgrade(v); a != actBegin {
+		t.Fatalf("after the backoff the primary begins again, got %q", a)
+	}
+}
+
+func TestPatroniIsHeldWhileTheLeaderUpgrades(t *testing.T) {
+	for step, want := range map[upgradeStep][2]bool{ // leader, replica
+		stepStopping:  {false, false},
+		stepUpgrading: {false, false},
+		stepStarting:  {true, false},
+		stepRecloning: {true, true},
+		stepDone:      {true, true},
+		stepAborted:   {true, true},
+		stepFailed:    {true, true},
+	} {
+		r := &upgradeRecord{Leader: "node-a", Step: step}
+		if got := patroniMayStart(r, "node-a"); got != want[0] {
+			t.Errorf("%s leader: %v", step, got)
+		}
+		if got := patroniMayStart(r, "node-b"); got != want[1] {
+			t.Errorf("%s replica: %v", step, got)
+		}
+	}
+	if !patroniMayStart(nil, "node-a") {
+		t.Error("no upgrade holds nothing")
+	}
+}
