@@ -5,8 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
 func writeFile(t *testing.T, path string, size int, b byte) {
@@ -110,6 +113,17 @@ func TestTheSystemIdentifierIsReadFromTheDataDirectoryOfTheWALPath(t *testing.T)
 		if err != nil || got != "7720335391351498945" {
 			t.Errorf("%s: %q, %v", path, got, err)
 		}
+	}
+}
+
+func TestRestoreAsksOnlyThePeersPatroniListsAndEveryConfiguredPeerWithoutIt(t *testing.T) {
+	configured := []string{"10.0.0.1:2379", "10.0.0.2:2379", "10.0.0.3:2379"}
+	listed := []patroni.ClusterMember{{Host: "10.0.0.1"}, {Host: "10.0.0.3"}} // 10.0.0.2 died
+	if got := peersToAsk(listed, nil, configured, "10.0.0.1"); !reflect.DeepEqual(got, []string{"10.0.0.3"}) {
+		t.Errorf("with Patroni's list: %v", got)
+	}
+	if got := peersToAsk(nil, errors.New("refused"), configured, "10.0.0.1"); !reflect.DeepEqual(got, []string{"10.0.0.2", "10.0.0.3"}) {
+		t.Errorf("without it: %v", got)
 	}
 }
 

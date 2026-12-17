@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -15,9 +16,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
 // walArchiveDir holds this member's copy of the cluster's WAL, beside the
@@ -228,9 +231,12 @@ func pruneWALArchive(root, system string, maxBytes int64, keep string) error {
 }
 
 // runWALRestore is restore_command: wal-restore <file> <path>. It takes the
-// file from this member's archive, else from a peer's archive over the
+// file from this member's archive, else from a live peer's archive over the
 // members' PostgreSQL connection; a file no member holds exits 1, and
-// PostgreSQL falls back to pg_wal and streaming.
+// PostgreSQL falls back to pg_wal and streaming. PostgreSQL also calls it for
+// files that do not exist (the next timeline's history at every promotion),
+// so a peer that cannot answer must cost nothing: only members Patroni lists
+// are asked.
 func runWALRestore(args []string) {
 	if len(args) != 2 || !walFileName.MatchString(args[0]) {
 		pkglog.Errorf("wal-restore: want <WAL file name> <path>, got %q", args)
@@ -254,11 +260,7 @@ func runWALRestore(args []string) {
 	if err := config.LoadClusterEnv(cfg); err != nil {
 		os.Exit(1)
 	}
-	for _, hostPort := range splitCSV(cfg.EtcdHosts) { // every member's address
-		peer, _, err := net.SplitHostPort(hostPort)
-		if err != nil || peer == cfg.MyIP {
-			continue
-		}
+	for _, peer := range restorePeers(cfg) {
 		data, err := fetchPeerWAL(cfg, peer, system, name)
 		if err != nil || data == nil {
 			continue
@@ -271,6 +273,41 @@ func runWALRestore(args []string) {
 		return
 	}
 	os.Exit(1)
+}
+
+// restorePeers is every peer whose member key Patroni's /cluster lists. A
+// member that died or is cut off from etcd has lost its key by the time its
+// leader key expired, so a promotion never waits on it. Without an answer
+// from Patroni it is every member the cluster was configured with.
+func restorePeers(cfg *config.Config) []string {
+	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	defer pc.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	c, err := pc.Cluster(ctx, "127.0.0.1")
+	var listed []patroni.ClusterMember
+	if c != nil {
+		listed = c.Members
+	}
+	return peersToAsk(listed, err, splitCSV(cfg.EtcdHosts), cfg.MyIP)
+}
+
+func peersToAsk(listed []patroni.ClusterMember, listErr error, configured []string, myIP string) []string {
+	var peers []string
+	if listErr == nil {
+		for _, m := range listed {
+			if m.Host != "" && m.Host != myIP {
+				peers = append(peers, m.Host)
+			}
+		}
+		return peers
+	}
+	for _, hostPort := range configured {
+		if peer, _, err := net.SplitHostPort(hostPort); err == nil && peer != myIP {
+			peers = append(peers, peer)
+		}
+	}
+	return peers
 }
 
 // peerWALQuery reads path from a peer's archive, or returns no row when the
