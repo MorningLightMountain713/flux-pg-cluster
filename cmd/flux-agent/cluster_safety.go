@@ -584,6 +584,14 @@ func runPatroniStart() {
 	if err := os.WriteFile(patroniDCSIdentityFile, []byte(id+"\n"), 0600); err != nil {
 		pkglog.Fatalf("record Patroni control-plane identity: %v", err)
 	}
+	// PostgreSQL inherits Patroni's stdin. A backend whose synchronous-commit
+	// wait ends with the postmaster's death reads its next command from stdin
+	// and exits at end of file, as it does under pg_ctl; supervisord's stdin
+	// pipe never ends, so the backend would hold the old shared memory and no
+	// postmaster could start again.
+	if err := stdinFromDevNull(); err != nil {
+		pkglog.Fatalf("stdin from /dev/null: %v", err)
+	}
 	// CPython resolves a bare argv[0] through PATH to locate its venv. Preserve
 	// the absolute interpreter name even when a legacy deployment supplies PATH.
 	if err := syscall.Exec("/opt/patroni/bin/python3", []string{"/opt/patroni/bin/python3", "-m", "patroni", "/etc/patroni/patroni.yml"}, os.Environ()); err != nil {
