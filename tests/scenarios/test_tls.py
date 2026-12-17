@@ -44,7 +44,7 @@ def test_replication_login_without_tls_is_refused(cluster, pg_password):
     password = cluster._container(node).exec_run(
         ["sh", "-c", '. /etc/cluster_env; printf %s "$POSTGRES_REPLICATION_PASSWORD"']).output.decode()
     login = dict(host=BASE_NODES[node].ip, port=PG_PORT, user="replicator", password=password,
-                 dbname="replication", replication="physical", connect_timeout=10)
+                 dbname="replication", replication="true", connect_timeout=10)
     with pytest.raises(psycopg2.OperationalError, match="no pg_hba.conf entry"):
         psycopg2.connect(sslmode="disable", **login)
     psycopg2.connect(sslmode="require", **login).close()
