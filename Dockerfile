@@ -12,25 +12,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-venv ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements-runtime.txt /tmp/requirements-runtime.txt
-COPY scripts/patch-patroni-api.py /tmp/patch-patroni-api.py
 RUN python3 -m venv /opt/patroni \
     && /opt/patroni/bin/python -m pip install --no-cache-dir --upgrade pip==26.2.0 \
     && /opt/patroni/bin/python -m pip install --no-cache-dir --require-hashes -r /tmp/requirements-runtime.txt \
     && /opt/patroni/bin/python -m pip check \
-    && /opt/patroni/bin/python /tmp/patch-patroni-api.py \
     && /opt/patroni/bin/python -m pip uninstall -y pip setuptools wheel
 
 FROM ubuntu:24.04
 
-ARG POSTGRES_MAJOR=14
+# Every supported PostgreSQL major is installed side by side: existing data runs
+# on its own major and pg_upgrade needs the old and new binaries together. A new
+# cluster is created at the spec's POSTGRES_MAJOR, or at DEFAULT_POSTGRES_MAJOR.
+ARG POSTGRES_MAJORS="15 16 17 18 19"
+ARG DEFAULT_POSTGRES_MAJOR=18
 ARG VERSION=dev
+ARG TARGETARCH
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV POSTGRES_MAJOR=${POSTGRES_MAJOR}
+ENV DEFAULT_POSTGRES_MAJOR=${DEFAULT_POSTGRES_MAJOR}
 ENV PATH="/opt/patroni/bin:${PATH}"
 
 LABEL org.opencontainers.image.version="${VERSION}" \
-      runonflux.postgres.major="${POSTGRES_MAJOR}"
+      runonflux.postgres.majors="${POSTGRES_MAJORS}" \
+      runonflux.postgres.default-major="${DEFAULT_POSTGRES_MAJOR}"
 
 # Install system dependencies and the selected PostgreSQL major from PGDG.
 RUN apt-get update && apt-get upgrade -y \
@@ -58,9 +62,7 @@ RUN apt-get update && apt-get upgrade -y \
         > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        postgresql-${POSTGRES_MAJOR} \
-        postgresql-client-${POSTGRES_MAJOR} \
-        postgresql-${POSTGRES_MAJOR}-pgvector \
+        $(for major in ${POSTGRES_MAJORS}; do printf 'postgresql-%s postgresql-client-%s postgresql-%s-pgvector ' "$major" "$major" "$major"; done) \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=pythonbuild /opt/patroni /opt/patroni
@@ -81,9 +83,19 @@ COPY diagnose.sh /app/diagnose.sh
 COPY generate-certs.sh /app/generate-certs.sh
 COPY VERSION /app/VERSION
 
-# etcd 3.5.35 with dependency security backports; see bin/ETCD_BUILD.md.
-COPY bin/etcd bin/etcdctl bin/SHA256SUMS /usr/local/bin/
-RUN cd /usr/local/bin && sha256sum -c SHA256SUMS && rm SHA256SUMS
+# etcd from the upstream release, checked against the release's SHA256SUMS.
+ARG ETCD_VERSION=3.6.18
+ARG ETCD_SHA256_AMD64=3482439e0971c6f538b477356fc86825c3a792d2a8d5e67b15550b552e35f3cb
+ARG ETCD_SHA256_ARM64=99804bec39d07ab315e28e37c0428d6da995908d81b8a21a5cfd91b2f3a5c577
+RUN arch="${TARGETARCH:-amd64}" \
+    && case "$arch" in amd64) sum="$ETCD_SHA256_AMD64" ;; arm64) sum="$ETCD_SHA256_ARM64" ;; *) echo "no etcd for $arch" >&2; exit 1 ;; esac \
+    && curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 120 \
+        "https://github.com/etcd-io/etcd/releases/download/v${ETCD_VERSION}/etcd-v${ETCD_VERSION}-linux-${arch}.tar.gz" -o /tmp/etcd.tar.gz \
+    && echo "${sum}  /tmp/etcd.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/etcd.tar.gz -C /usr/local/bin --strip-components=1 \
+        "etcd-v${ETCD_VERSION}-linux-${arch}/etcd" "etcd-v${ETCD_VERSION}-linux-${arch}/etcdctl" "etcd-v${ETCD_VERSION}-linux-${arch}/etcdutl" \
+    && rm /tmp/etcd.tar.gz \
+    && etcd --version
 
 # Copy Go binary
 COPY --from=gobuild /out/flux-agent /app/flux-agent

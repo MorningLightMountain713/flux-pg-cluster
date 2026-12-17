@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 import urllib3
 
 from tests.helpers.cluster import ClusterManager
+from tests.helpers.faults import Faults, build_tools_image
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.mock_api import MockApiClient
 
@@ -38,8 +40,10 @@ def pytest_runtest_makereport(item, call):
 
 def pytest_addoption(parser):
     parser.addoption("--skip-image-build", action="store_true", help="Reuse images already built from the current runtime source")
-    parser.addoption("--postgres-major", choices=("14", "15", "18"), default="14", help="PostgreSQL image variant to build and exercise")
+    parser.addoption("--postgres-major", choices=("15", "16", "17", "18", "19"), default="18", help="PostgreSQL major the test cluster is created at")
     parser.addoption("--upgrade-from-image", help="Pre-update safety-enabled image for the optional rolling package-upgrade test")
+    parser.addoption("--timers", choices=("test", "production"), default="test", help="Patroni timers: the suite's fast ones, or a production deployment's")
+    parser.addoption("--synchronous", action="store_true", help="Run the cluster with synchronous replication")
     parser.addoption("--legacy-from-image", help="Pre-safety auto-bootstrap image for the optional legacy-volume rollout tests")
 
 
@@ -56,9 +60,11 @@ def project_dir() -> Path:
 @pytest.fixture(scope="session")
 def compose_cmd(request) -> list[str]:
     command = ["docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.test.yml"]
-    major = request.config.getoption("--postgres-major")
-    if major != "14":
-        command += ["-f", f"docker-compose.pg{major}-smoke.yml"]
+    os.environ["TEST_POSTGRES_MAJOR"] = request.config.getoption("--postgres-major")
+    if request.config.getoption("--timers") == "production":
+        command += ["-f", "tests/compose/timers-production.yml"]
+    if request.config.getoption("--synchronous"):
+        command += ["-f", "tests/compose/synchronous.yml"]
     return command
 
 
@@ -99,6 +105,12 @@ def cluster(running_cluster, docker_client):
 @pytest.fixture(scope="module")
 def mock_api(running_cluster):
     return MockApiClient("http://172.20.0.5:80")
+
+
+@pytest.fixture(scope="session")
+def faults(docker_client):
+    build_tools_image()
+    return Faults(docker_client)
 
 
 @pytest.fixture(scope="function", autouse=True)

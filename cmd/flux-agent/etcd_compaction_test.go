@@ -6,8 +6,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,14 +13,18 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 )
 
-// The vendored etcd and etcdctl are linux/amd64 executables.
-func vendoredEtcd(t *testing.T) (etcd, etcdctl string) {
+// etcdBinaries finds etcd and etcdctl on PATH. Without them the test is
+// skipped, unless REQUIRE_ETCD is set (as in CI), where it fails.
+func etcdBinaries(t *testing.T) (etcd, etcdctl string) {
 	t.Helper()
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		t.Skip("the vendored etcd runs on linux/amd64 only")
+	etcd, err1 := exec.LookPath("etcd")
+	etcdctl, err2 := exec.LookPath("etcdctl")
+	if err1 != nil || err2 != nil {
+		if os.Getenv("REQUIRE_ETCD") != "" {
+			t.Fatalf("etcd and etcdctl must be on PATH: %v %v", err1, err2)
+		}
+		t.Skip("etcd and etcdctl are not on PATH")
 	}
-	etcd, _ = filepath.Abs("../../bin/etcd")
-	etcdctl, _ = filepath.Abs("../../bin/etcdctl")
 	return etcd, etcdctl
 }
 
@@ -36,7 +38,7 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// startEtcd runs the vendored etcd with the arguments the agent builds for a
+// startEtcd runs etcd with the arguments the agent builds for a
 // single-member control plane, and returns its client endpoint.
 func startEtcd(t *testing.T, etcd string, retention string) string {
 	t.Helper()
@@ -78,7 +80,7 @@ func etcdctlRun(etcdctl, endpoint string, args ...string) (string, error) {
 // The history Patroni's rewrites leave behind is removed: a revision older than
 // the retention window can no longer be read.
 func TestEtcdCompactsRewrittenKeyHistory(t *testing.T) {
-	etcd, etcdctl := vendoredEtcd(t)
+	etcd, etcdctl := etcdBinaries(t)
 	endpoint := startEtcd(t, etcd, "2s")
 
 	deadline := time.Now().Add(20 * time.Second)

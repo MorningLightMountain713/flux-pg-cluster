@@ -10,6 +10,7 @@ services:
 
   postgres-node1:
     environment:
+      POSTGRES_MAJOR: "${TEST_POSTGRES_MAJOR:-18}"
       UPDATE_INTERVAL_SECONDS: "5"
       DESIRED_STATE_STABILITY_CYCLES: "2"
       PATRONI_TTL: "15"
@@ -28,6 +29,7 @@ services:
 
   postgres-node2:
     environment:
+      POSTGRES_MAJOR: "${TEST_POSTGRES_MAJOR:-18}"
       UPDATE_INTERVAL_SECONDS: "5"
       DESIRED_STATE_STABILITY_CYCLES: "2"
       PATRONI_TTL: "15"
@@ -44,6 +46,7 @@ services:
 
   postgres-node3:
     environment:
+      POSTGRES_MAJOR: "${TEST_POSTGRES_MAJOR:-18}"
       UPDATE_INTERVAL_SECONDS: "5"
       DESIRED_STATE_STABILITY_CYCLES: "2"
       PATRONI_TTL: "15"

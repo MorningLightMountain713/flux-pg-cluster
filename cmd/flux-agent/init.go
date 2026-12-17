@@ -124,13 +124,14 @@ func runInit(args []string) {
 	}
 
 	pkglog.Section("PATRONI CONFIGURATION GENERATION")
-	pgBinDir, err := discoverPostgresBinDir()
+	plan, err := currentPostgresPlan()
 	if err != nil {
-		pkglog.Fatalf("discover postgres bin dir: %v", err)
+		pkglog.Fatalf("choose PostgreSQL major: %v", err)
 	}
-	pkglog.Infof("PostgreSQL bin_dir: %s", pgBinDir)
-	if err := checkPostgresDataVersion("/var/lib/postgresql/data", os.Getenv("POSTGRES_MAJOR")); err != nil {
-		pkglog.Fatalf("postgres data version mismatch: %v", err)
+	pgBinDir := filepath.Join(postgresRoot, plan.Run, "bin")
+	pkglog.Infof("PostgreSQL %s, bin_dir %s", plan.Run, pgBinDir)
+	if plan.UpgradeTo != "" {
+		pkglog.Infof("POSTGRES_MAJOR asks for PostgreSQL %s; the cluster upgrades once every member carries it", plan.UpgradeTo)
 	}
 	if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
 		pkglog.Fatalf("mkdir patroni dir: %v", err)
@@ -387,50 +388,6 @@ func runCertsScript(script string, cfg *config.Config) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
-}
-
-// discoverPostgresBinDir returns the PostgreSQL binary directory for the
-// version installed in this image. POSTGRES_MAJOR (set at image build time) is
-// preferred; otherwise common install paths are probed.
-func discoverPostgresBinDir() (string, error) {
-	if major := strings.TrimSpace(os.Getenv("POSTGRES_MAJOR")); major != "" {
-		dir := filepath.Join("/usr/lib/postgresql", major, "bin")
-		if _, err := os.Stat(filepath.Join(dir, "postgres")); err == nil {
-			return dir, nil
-		}
-	}
-	for _, major := range []string{"18", "17", "16", "15", "14", "13"} {
-		dir := filepath.Join("/usr/lib/postgresql", major, "bin")
-		if _, err := os.Stat(filepath.Join(dir, "postgres")); err == nil {
-			return dir, nil
-		}
-	}
-	return "", errors.New("postgres binary not found under /usr/lib/postgresql/*/bin")
-}
-
-// checkPostgresDataVersion rejects starting when an existing data directory was
-// initialized by a different PostgreSQL major version than this image provides.
-func checkPostgresDataVersion(dataDir, expectedMajor string) error {
-	expectedMajor = strings.TrimSpace(expectedMajor)
-	if expectedMajor == "" {
-		return nil
-	}
-	pgVersionFile := filepath.Join(dataDir, "PG_VERSION")
-	data, err := os.ReadFile(pgVersionFile)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	existingMajor := strings.TrimSpace(string(data))
-	if existingMajor != expectedMajor {
-		return fmt.Errorf(
-			"data directory has PostgreSQL %s but this image provides PostgreSQL %s; use a matching image tag or fresh volumes",
-			existingMajor, expectedMajor,
-		)
-	}
-	return nil
 }
 
 // renderPatroniConfig reads the legacy "__VAR__" placeholder template and
