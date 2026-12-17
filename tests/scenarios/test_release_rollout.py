@@ -5,8 +5,10 @@ new version, FluxOS redeploys each holder in turn and holds the next one until
 the previous reports healthy. This test starts a cluster on the image a deployment
 runs today (``--rollout-from-image``), with that image's own settings (no
 ``POSTGRES_MAJOR`` in the spec), then recreates each member on the image under
-test with the workload running, waiting for Docker to report it healthy before
-the next.
+test with the workload running. ``wait`` is what FluxOS waits for before the
+next member goes: ``healthy`` (the app's description carries ``waitHealthy``,
+so FluxOS waits for Docker to report the member healthy) or ``started`` (no
+token: the next member goes as soon as the previous container runs).
 
 Every member keeps its data and identity, etcd keeps its members, no
 acknowledged write is lost, and once every member runs the new image the etcd
@@ -70,8 +72,9 @@ def _wait_docker_healthy(container, timeout: float) -> float:
 
 
 @pytest.mark.timeout(3600)
+@pytest.mark.parametrize("wait", ["healthy", "started"])
 @pytest.mark.parametrize("order", ["replicas-first", "primary-first"])
-def test_rollout_onto_release(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password, order):
+def test_rollout_onto_release(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password, order, wait):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     system_id = cluster.get_pg_system_id("postgres-node1")
     members = cluster.etcd_cmd("postgres-node1", "member", "list")
@@ -80,7 +83,7 @@ def test_rollout_onto_release(cluster, project_dir, compose_cmd, running_cluster
     sequence = replicas + [primary] if order == "replicas-first" else [primary] + replicas
 
     config = json.loads(running_cluster.read_text())
-    with MeasuredRun(cluster, pg_password, f"rollout-{order}") as run:
+    with MeasuredRun(cluster, pg_password, f"rollout-{order}-{wait}") as run:
         run.settle(10)
         for name in sequence:
             config["services"][name]["image"] = rollout_images[1]
@@ -88,9 +91,13 @@ def test_rollout_onto_release(cluster, project_dir, compose_cmd, running_cluster
             t_down = run.timeline.mark("redeploy", member=name)
             subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", name],
                            cwd=project_dir, check=True, capture_output=True)
-            t_healthy = _wait_docker_healthy(cluster._container(name), timeout=900)
-            run.timeline.mark("healthy", member=name, seconds=round(t_healthy - t_down, 1))
+            if wait == "healthy":
+                t_healthy = _wait_docker_healthy(cluster._container(name), timeout=900)
+                run.timeline.mark("healthy", member=name, seconds=round(t_healthy - t_down, 1))
+        for name in sequence:
+            _wait_docker_healthy(cluster._container(name), timeout=900)
             assert cluster.get_pg_system_id(name) == system_id
+        run.wait_for_writes_after(time.time(), timeout=600)
         run.settle(20)
         versions = {name: cluster._container(name).exec_run(["etcd", "--version"]).output.decode().split("\n")[0] for name in BASE_NODES}
         run.extra["etcd_versions"] = versions
