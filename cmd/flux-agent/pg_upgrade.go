@@ -63,6 +63,9 @@ func pgUpgradeArgs(oldBin, newBin, oldDir, newDir, socketDir string, check bool)
 		"--old-bindir=" + oldBin, "--new-bindir=" + newBin,
 		"--old-datadir=" + oldDir, "--new-datadir=" + newDir,
 		"--username=postgres", "--link", "--socketdir=" + socketDir,
+		// Patroni writes hba_file and ident_file into postgresql.conf as
+		// absolute paths, which point elsewhere once a root cluster has moved.
+		"--old-options=-c hba_file=" + filepath.Join(oldDir, "pg_hba.conf") + " -c ident_file=" + filepath.Join(oldDir, "pg_ident.conf"),
 	}
 	if check {
 		args = append(args, "--check")

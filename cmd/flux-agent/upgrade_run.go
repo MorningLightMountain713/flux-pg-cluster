@@ -158,6 +158,19 @@ func runUpgradeAction(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw
 		return finishUpgrade(cfg, ec, v, raw)
 	case actStartOld:
 		if !patroniRunning() {
+			// The data may have moved into the versioned layout before the abort.
+			resetDataDirCache()
+			dir, err := newClusterDataDir()
+			if err != nil {
+				return err
+			}
+			plan, err := currentPostgresPlan()
+			if err != nil {
+				return err
+			}
+			if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, filepath.Join(postgresRoot, plan.Run, "bin"), dir); err != nil {
+				return err
+			}
 			supervisorctl("start", "patroni")
 		}
 		return setAck(cfg, ec, "aborted")

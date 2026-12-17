@@ -59,3 +59,11 @@ func TestParseLocaleRow(t *testing.T) {
 		t.Fatal("an empty row must be refused")
 	}
 }
+
+func TestPgUpgradeStartsTheOldServerWithItsOwnAccessFiles(t *testing.T) {
+	args := pgUpgradeArgs("/o", "/n", "/data/pg15", "/data/pg18", "/s", true)
+	want := "--old-options=-c hba_file=/data/pg15/pg_hba.conf -c ident_file=/data/pg15/pg_ident.conf"
+	if !slices.Contains(args, want) {
+		t.Fatalf("missing %q in %v", want, args)
+	}
+}
