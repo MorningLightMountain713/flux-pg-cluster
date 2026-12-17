@@ -1,0 +1,196 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+// A major upgrade runs as a sequence of steps recorded in etcd. The leader
+// writes each step with quorum before taking it, so a member that restarts
+// mid-upgrade reads where the cluster is.
+type upgradeStep string
+
+const (
+	// stepStopping: every replica stops Patroni and acknowledges; then the
+	// leader stops its own and upgrades its data with pg_upgrade --link.
+	stepStopping upgradeStep = "stopping"
+	// stepUpgrading: the leader's pg_upgrade --link has begun. From here the
+	// old data on the leader is no longer safe to start.
+	stepUpgrading upgradeStep = "upgrading"
+	// stepStarting: the leader starts Patroni on the new major, under the new
+	// system identifier, and checks it takes writes.
+	stepStarting upgradeStep = "starting"
+	// stepRecloning: each replica drops its old data and clones the new
+	// primary; the kept replica goes last, so until then one copy of the old
+	// data survives to back the upgrade out.
+	stepRecloning upgradeStep = "recloning"
+	stepDone      upgradeStep = "done"
+	// stepAborted: the upgrade stopped before the leader linked its data;
+	// every member starts Patroni on the old major again.
+	stepAborted upgradeStep = "aborted"
+	// stepFailed: the upgrade stopped after the leader began linking. Nothing
+	// is started automatically; the kept replica holds the old data.
+	stepFailed upgradeStep = "failed"
+)
+
+// upgradeRecord is the upgrade's state in etcd.
+type upgradeRecord struct {
+	From         string        `json:"from"`
+	To           string        `json:"to"`
+	FromSystemID string        `json:"from_system_id"`
+	ToSystemID   string        `json:"to_system_id,omitempty"`
+	Leader       string        `json:"leader"`
+	Keep         string        `json:"keep"`
+	Step         upgradeStep   `json:"step"`
+	Error        string        `json:"error,omitempty"`
+	Locale       clusterLocale `json:"locale"`
+}
+
+// memberAdvert is what each member's daemon publishes about its image and data.
+type memberAdvert struct {
+	Version   string   `json:"version"`
+	Majors    []string `json:"majors"`
+	DataMajor string   `json:"data_major"`
+}
+
+// upgradeView is one member's observation of the cluster for one cycle.
+type upgradeView struct {
+	Me       string // this member's name
+	Plan     postgresMajorPlan
+	Primary  bool     // this member is Patroni's running primary
+	Healthy  bool     // every member runs and every replica streams
+	Members  []string // the etcd voting members, this one included
+	Adverts  map[string]memberAdvert
+	Acks     map[string]string // member -> the step it last completed
+	Record   *upgradeRecord
+	LocalSID string // this member's PostgreSQL system identifier, if it has data
+}
+
+type upgradeAction string
+
+const (
+	actNone        upgradeAction = ""
+	actBegin       upgradeAction = "begin"        // leader: record the upgrade, move to stopping
+	actStopSelf    upgradeAction = "stop-self"    // replica: stop Patroni, ack "stopped"
+	actUpgrade     upgradeAction = "upgrade"      // leader: stop Patroni, link the new major
+	actStartNew    upgradeAction = "start-new"    // leader: start Patroni on the new major
+	actRecloneSelf upgradeAction = "reclone-self" // replica: drop old data, clone the new primary
+	actFinish      upgradeAction = "finish"       // leader: every replica recloned
+	actStartOld    upgradeAction = "start-old"    // aborted: start Patroni on the old major
+)
+
+// decideUpgrade is the one thing this member does next for a major upgrade,
+// and why when it waits.
+func decideUpgrade(v upgradeView) (upgradeAction, string) {
+	r := v.Record
+	if r == nil || r.Step == stepDone {
+		if v.Plan.UpgradeTo == "" {
+			return actNone, ""
+		}
+		if r != nil && r.To == v.Plan.UpgradeTo {
+			return actNone, "" // done, and the data runs the target on the next start
+		}
+		if !v.Primary {
+			return actNone, "the primary begins the upgrade"
+		}
+		if why := upgradeBlocked(v); why != "" {
+			return actNone, why
+		}
+		return actBegin, ""
+	}
+	leader := v.Me == r.Leader
+	switch r.Step {
+	case stepStopping:
+		if !leader {
+			if v.Acks[v.Me] != "stopped" {
+				return actStopSelf, ""
+			}
+			return actNone, "waiting for the leader to upgrade"
+		}
+		for _, m := range v.Members {
+			if m != r.Leader && v.Acks[m] != "stopped" {
+				return actNone, fmt.Sprintf("waiting for %s to stop", m)
+			}
+		}
+		return actUpgrade, ""
+	case stepUpgrading:
+		if leader {
+			return actUpgrade, "" // resumes or records the failure
+		}
+		return actNone, "waiting for the leader to upgrade"
+	case stepStarting:
+		if leader {
+			return actStartNew, ""
+		}
+		return actNone, "waiting for the leader to start the new major"
+	case stepRecloning:
+		if leader {
+			for _, m := range v.Members {
+				if m != r.Leader && v.Acks[m] != "recloned" {
+					return actNone, fmt.Sprintf("waiting for %s to reclone", m)
+				}
+			}
+			return actFinish, ""
+		}
+		if v.Acks[v.Me] == "recloned" {
+			return actNone, ""
+		}
+		if v.Me == r.Keep {
+			for _, m := range v.Members {
+				if m != r.Leader && m != r.Keep && v.Acks[m] != "recloned" {
+					return actNone, fmt.Sprintf("keeping the old data until %s has recloned", m)
+				}
+			}
+		}
+		return actRecloneSelf, ""
+	case stepAborted:
+		if v.Acks[v.Me] != "aborted" {
+			return actStartOld, ""
+		}
+		return actNone, ""
+	case stepFailed:
+		return actNone, "the upgrade failed after the leader began linking: " + r.Error
+	}
+	return actNone, fmt.Sprintf("unknown upgrade step %q", r.Step)
+}
+
+// upgradeBlocked says why the leader may not begin an upgrade yet.
+func upgradeBlocked(v upgradeView) string {
+	if clusterSizeProblem(len(v.Members)) != "" || len(v.Members) < 2 {
+		// A single member has no replica to keep the old data; it upgrades only
+		// by dump and restore.
+		return "an in-place upgrade needs a replica to keep the old data"
+	}
+	if !v.Healthy {
+		return "waiting for every member to run and every replica to stream"
+	}
+	for _, m := range v.Members {
+		a, ok := v.Adverts[m]
+		if !ok {
+			return fmt.Sprintf("%s has not advertised its image", m)
+		}
+		if !containsString(a.Majors, v.Plan.UpgradeTo) {
+			return fmt.Sprintf("%s runs an image without PostgreSQL %s", m, v.Plan.UpgradeTo)
+		}
+		if a.DataMajor != v.Plan.Run {
+			return fmt.Sprintf("%s holds PostgreSQL %s data, not %s", m, a.DataMajor, v.Plan.Run)
+		}
+	}
+	return ""
+}
+
+// keptReplica is the replica that keeps the old data until the rest have
+// recloned: the first other member by name, so every member agrees.
+func keptReplica(members []string, leader string) string {
+	others := make([]string, 0, len(members))
+	for _, m := range members {
+		if m != leader {
+			others = append(others, m)
+		}
+	}
+	sort.Strings(others)
+	if len(others) == 0 {
+		return ""
+	}
+	return others[0]
+}
