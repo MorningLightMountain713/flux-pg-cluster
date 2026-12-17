@@ -1,4 +1,9 @@
-"""Run with /opt/patroni/bin/python inside the built image; no database needed."""
+"""Run with /opt/patroni/bin/python inside the built image; no database needed.
+
+A client holds one of the REST API's workers for at most Patroni's handshake
+timeout, then its request timeout for the request and again for the TLS
+close-notify; a stalled client never holds one for longer.
+"""
 import http.client
 from pathlib import Path
 import socket
@@ -57,6 +62,10 @@ class ApiTimeouts(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
+    def worker_bound(self) -> float:
+        """Longest a stalled client may hold a worker, with scheduling margin."""
+        return 2 + 2 * self.server.request_timeout + 2
+
     def wait_workers(self):
         with self.lock:
             self.assertTrue(self.lock.wait_for(lambda: self.entered >= 5, timeout=3), 'did not occupy all five workers')
@@ -85,10 +94,8 @@ class ApiTimeouts(unittest.TestCase):
             self.clients.append(self.context.wrap_socket(raw, server_hostname='localhost'))
         self.wait_workers()
         start = time.monotonic()
-        # Five seconds for HTTP I/O plus one for TLS close-notify, with
-        # scheduling margin. The old API never releases these workers.
-        self.healthy_request(timeout=8)
-        self.assertLess(time.monotonic() - start, 8)
+        self.healthy_request(timeout=self.worker_bound())
+        self.assertLess(time.monotonic() - start, self.worker_bound())
 
     def test_clients_ignoring_tls_shutdown_cannot_exhaust_api(self):
         for _ in range(5):
@@ -97,7 +104,9 @@ class ApiTimeouts(unittest.TestCase):
             self.clients.append(client)
             client.sendall(b'GET /probe HTTP/1.0\r\n\r\n')
         self.wait_workers()
-        self.healthy_request(timeout=4)
+        start = time.monotonic()
+        self.healthy_request(timeout=self.worker_bound())
+        self.assertLess(time.monotonic() - start, self.worker_bound())
 
     def test_aborted_handshakes_do_not_break_next_request(self):
         for _ in range(20):
