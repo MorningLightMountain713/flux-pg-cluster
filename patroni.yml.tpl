@@ -105,4 +105,5 @@ tags:
   nofailover: false
   noloadbalance: false
   clonefrom: false
-  nosync: false
+  # The agent sets sync_priority from this replica's round trip to the primary.
+  sync_priority: 1

@@ -136,6 +136,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 	if hasQuorum && reconcileMajorUpgrade(cfg, ec) {
 		return
 	}
+	reconcileSyncPriority(cfg, "/etc/patroni/patroni.yml")
 
 	noQuorumCount := 0
 	if data, err := os.ReadFile(noQuorumFile); err == nil {
@@ -902,26 +903,7 @@ func updatePatroniYAMLHosts(path, hosts string) {
 		}
 	}
 	_ = os.WriteFile(path, []byte(strings.Join(out, "\n")), 0o644)
-	// Send SIGHUP to Patroni to reload
-	pid := findPatroniPID()
-	if pid > 0 {
-		_ = exec.Command("kill", "-HUP", strconv.Itoa(pid)).Run()
-		pkglog.Infof("sent SIGHUP to Patroni (pid=%d)", pid)
-	}
-}
-
-func findPatroniPID() int {
-	out, err := exec.Command("pgrep", "-f", "patroni").Output()
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		pid, err := strconv.Atoi(strings.TrimSpace(line))
-		if err == nil {
-			return pid
-		}
-	}
-	return 0
+	reloadPatroni()
 }
 
 func supervisorctl(args ...string) {
