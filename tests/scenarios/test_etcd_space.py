@@ -92,9 +92,12 @@ def test_rewritten_history_stays_under_quota(cluster, pg_password, quota_bytes):
 def test_nospace_and_recovery(cluster, pg_password, quota_bytes):
     cluster.wait_for_healthy(expected_members=3, timeout=300)
     members_before = _member_ids(cluster)
+    # The value goes on stdin: as an argument it would pass the kernel's
+    # 128 KiB limit on one argument.
     script = (
-        "v=$(head -c 393216 /dev/urandom | base64 -w0); i=0; "
-        "while out=$(etcdctl put /harness/filler/$i \"$v\" 2>&1); do i=$((i+1)); done; echo \"$i $out\""
+        "head -c 393216 /dev/urandom | base64 -w0 > /tmp/harness-filler; i=0; "
+        "while out=$(etcdctl put /harness/filler/$i < /tmp/harness-filler 2>&1); do i=$((i+1)); done; "
+        "rm -f /tmp/harness-filler; echo \"$i $out\""
     )
     with MeasuredRun(cluster, pg_password, "etcd-nospace") as run:
         run.settle(10)
@@ -102,6 +105,7 @@ def test_nospace_and_recovery(cluster, pg_password, quota_bytes):
         _, output = _sh(cluster, NODE, script)
         t_nospace = run.timeline.mark("NOSPACE", fill=output.strip()[-300:], alarms=_alarms(cluster, NODE))
         run.extra["fill_seconds"] = round(t_nospace - t_fill, 1)
+        assert "NOSPACE" in _alarms(cluster, NODE), f"etcd never reached its quota: {output.strip()[-300:]}"
         # Hold NOSPACE for longer than the agent's three-cycle quorum probe and Patroni's ttl.
         run.settle(300)
         run.extra["agent_log_during_nospace"] = {
