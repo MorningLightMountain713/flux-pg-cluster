@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -19,10 +20,17 @@ class NodeConfig:
     etcd_client_port: int = 2379
 
 
+# The compose project; docker-compose.yml names its containers, images and
+# network after it.
+PROJECT = os.environ.get("PGC_PROJECT", "flux-pg-cluster")
+
+# The image compose builds for the cluster under test.
+NODE_IMAGE = f"{PROJECT}-postgres-node1:latest"
+
 BASE_NODES = {
-    "postgres-node1": NodeConfig("flux-pg-cluster-postgres-node1-1", "172.20.0.10"),
-    "postgres-node2": NodeConfig("flux-pg-cluster-postgres-node2-1", "172.20.0.11"),
-    "postgres-node3": NodeConfig("flux-pg-cluster-postgres-node3-1", "172.20.0.12"),
+    "postgres-node1": NodeConfig(f"{PROJECT}-postgres-node1-1", "172.20.0.10"),
+    "postgres-node2": NodeConfig(f"{PROJECT}-postgres-node2-1", "172.20.0.11"),
+    "postgres-node3": NodeConfig(f"{PROJECT}-postgres-node3-1", "172.20.0.12"),
 }
 
 EXTRA_NODES = {
@@ -32,7 +40,7 @@ EXTRA_NODES = {
     "test-node7": NodeConfig("test-node7", "172.20.0.16"),
 }
 
-NETWORK_NAME = "flux-pg-cluster_cluster_network"
+NETWORK_NAME = f"{PROJECT}_cluster_network"
 
 
 HEALTHY_STATES = {"running", "streaming", "in archive recovery"}

@@ -8,7 +8,7 @@ import pytest
 import psycopg2
 
 from tests.helpers.layout import NO_CLUSTER
-from tests.helpers.cluster import BASE_NODES
+from tests.helpers.cluster import BASE_NODES, NODE_IMAGE
 from tests.helpers.lifecycle import start_new_cluster
 
 
@@ -57,7 +57,7 @@ def test_unpinned_replacement_clones_existing_data_and_remembers_identity(cluste
     cluster.kill_node(victim)
     # Leave the failed node advertised to exercise a stale discovery entry.
     mock_api.set_nodes([node.ip for node in BASE_NODES.values()] + ["172.20.0.13"])
-    cluster.spawn_fresh_node("test-node4", unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref="flux-pg-cluster-postgres-node1:latest")
+    cluster.spawn_fresh_node("test-node4", unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref=NODE_IMAGE)
     deadline = time.time() + 120
     while time.time() < deadline:
         learned = cluster._container("test-node4").exec_run(["cat", "/var/lib/etcd/.flux-pg-identity.json"])
@@ -98,7 +98,7 @@ def test_unpinned_empty_nodes_do_not_initialize_after_total_outage(cluster, mock
             cluster.kill_node(name)
         mock_api.set_nodes(["172.20.0.13", "172.20.0.14"])
         for name in ("test-node4", "test-node5"):
-            cluster.spawn_fresh_node(name, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref="flux-pg-cluster-postgres-node1:latest")
+            cluster.spawn_fresh_node(name, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref=NODE_IMAGE)
         time.sleep(75)
         for name in ("test-node4", "test-node5"):
             result = cluster._container(name).exec_run(["sh", "-ec", NO_CLUSTER + "; test ! -e /var/lib/etcd/.flux-pg-identity.json"])
@@ -132,7 +132,7 @@ def test_legacy_volume_rollout_needs_no_identity_env(cluster, project_dir, compo
     override = project_dir / ".pytest_cache" / "replacement-legacy.json"
     deployment = json.loads(override.read_text())
     for name in order:
-        deployment["services"][name]["image"] = "flux-pg-cluster-postgres-node1:latest"
+        deployment["services"][name]["image"] = NODE_IMAGE
         assert deployment["services"][name]["environment"]["EXPECTED_POSTGRES_SYSTEM_ID"] == ""
         override.write_text(json.dumps(deployment))
         subprocess.run(compose_cmd + ["up", "-d", "--no-build", "--no-deps", "--force-recreate", name], cwd=project_dir, check=True)

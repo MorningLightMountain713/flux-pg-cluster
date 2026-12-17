@@ -1,4 +1,4 @@
-name: flux-pg-cluster
+name: ${PGC_PROJECT:-flux-pg-cluster}
 
 networks:
   cluster_network:
@@ -11,7 +11,7 @@ services:
   # Mock Flux API Server
   mock-api:
     image: nginx:1.31.9-alpine
-    container_name: mock-flux-api
+    container_name: ${PGC_PROJECT:-flux-pg-cluster}-mock-api
     ports:
       - "8080:80"
     volumes:

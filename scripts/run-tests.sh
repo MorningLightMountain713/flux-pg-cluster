@@ -12,5 +12,5 @@ exec docker run --rm --network host \
   --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)" -e HOME=/tmp \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$repo:$repo" -w "$repo" \
-  -e PYTHONDONTWRITEBYTECODE=1 -e UBUNTU_MIRROR \
+  -e PYTHONDONTWRITEBYTECODE=1 -e UBUNTU_MIRROR -e PGC_PROJECT \
   flux-pg-cluster-test-runner python -m pytest "$@"

@@ -22,12 +22,12 @@ import time
 
 import pytest
 
-from tests.helpers.cluster import BASE_NODES, ClusterManager
+from tests.helpers.cluster import BASE_NODES, NODE_IMAGE, ClusterManager
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import MeasuredRun, node_for_member
 from tests.helpers.mock_api import MockApiClient
 
-NEW_IMAGE = "flux-pg-cluster-postgres-node1:latest"
+
 
 
 @pytest.fixture(scope="module")
@@ -35,7 +35,7 @@ def rollout_images(request, docker_client, built_image):
     source = request.config.getoption("--rollout-from-image")
     if not source:
         pytest.skip("provide --rollout-from-image with the image a deployment runs today")
-    old, new = docker_client.images.get(source), docker_client.images.get(NEW_IMAGE)
+    old, new = docker_client.images.get(source), docker_client.images.get(NODE_IMAGE)
     assert old.id != new.id
     return old.id, new.id
 

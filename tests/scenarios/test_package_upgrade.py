@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from tests.helpers.cluster import BASE_NODES
+from tests.helpers.cluster import BASE_NODES, NODE_IMAGE
 from tests.helpers.lifecycle import start_new_cluster
 
 
@@ -17,7 +17,7 @@ def upgrade_images(request, docker_client, built_image):
     old = docker_client.images.get(source)
     expected = request.config.getoption("--postgres-major")
     assert old.labels.get("runonflux.postgres.major") == expected
-    new = docker_client.images.get("flux-pg-cluster-postgres-node1:latest")
+    new = docker_client.images.get(NODE_IMAGE)
     assert new.labels.get("runonflux.postgres.major") == expected
     assert old.id != new.id, "upgrade must replace the runtime image"
     return old.id, new.id
