@@ -118,6 +118,7 @@ class WriterResult:
     latency_p50_ms: float
     latency_p99_ms: float
     errors: dict[str, int] = field(default_factory=dict)
+    error_samples: list[str] = field(default_factory=list)
 
 
 class Workload:
@@ -151,10 +152,13 @@ def _analyse(ops: list[Op], present: set[int]) -> WriterResult:
     acked = [op for op in ops if op.ok]
     acked_seqs = {op.seq for op in acked}
     errors: dict[str, int] = {}
+    samples: list[str] = []
     for op in ops:
         if not op.ok:
             key = op.error.split(":", 1)[0]
             errors[key] = errors.get(key, 0) + 1
+            if op.error not in samples and len(samples) < 8:
+                samples.append(op.error)
     latencies = sorted((op.done - op.sent) * 1000 for op in acked)
     gap, span = 0.0, (0.0, 0.0)
     for before, after in zip(acked, acked[1:]):
@@ -172,6 +176,7 @@ def _analyse(ops: list[Op], present: set[int]) -> WriterResult:
         latency_p50_ms=round(_percentile(latencies, 50), 1),
         latency_p99_ms=round(_percentile(latencies, 99), 1),
         errors=errors,
+        error_samples=samples,
     )
 
 

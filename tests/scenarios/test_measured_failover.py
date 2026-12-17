@@ -125,7 +125,9 @@ def test_partition_primary(cluster, faults, pg_password, timers, synchronous):
     leader = cluster.get_leader()
     node = node_for_member(leader)
     container = BASE_NODES[node].container_name
-    with MeasuredRun(cluster, pg_password, "partition-primary") as run:
+    # Clients try the partitioned primary first: the worst case, a client that
+    # still reaches the isolated member.
+    with MeasuredRun(cluster, pg_password, "partition-primary", first=BASE_NODES[node].ip) as run:
         run.settle(10)
         t_fault = run.timeline.mark("fault", action="partition from peers", member=leader)
         faults.partition(container, _peers(node))

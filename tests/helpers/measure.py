@@ -10,7 +10,8 @@
 
 Two writers run for the whole run: ``proxy`` connects through every member's
 primary-routing proxy (port 5433) and ``direct`` to every member's PostgreSQL
-(port 5432); each takes the first host that accepts writes.
+(port 5432); each takes the first host, in order, that accepts writes. ``first``
+puts one member at the head of both lists.
 """
 from __future__ import annotations
 
@@ -36,10 +37,13 @@ def node_for_member(member: str) -> str:
 
 
 class MeasuredRun:
-    def __init__(self, cluster: ClusterManager, password: str, name: str, *, interval: float = 0.1) -> None:
+    def __init__(self, cluster: ClusterManager, password: str, name: str, *, interval: float = 0.1,
+                 first: Optional[str] = None) -> None:
         self.cluster = cluster
         self.name = name
         ips = [cfg.ip for cfg in BASE_NODES.values()]
+        if first is not None:
+            ips = [first] + [ip for ip in ips if ip != first]
         self.direct = dsn(ips, PG_PORT, password)
         ensure_table(self.direct)
         self.timeline = Timeline({member_name(ip): ip for ip in ips})
