@@ -233,8 +233,8 @@ Key Points:
 | `ETCD_UNAVAILABLE_RECOVERY_CYCLES` | Consecutive updater cycles with local etcd unavailable before peer-evidence recovery kicks in | `2` |
 | `ETCD_UNAVAILABLE_COUNT_FILE` | Internal counter file used by updater for unavailable-etcd recovery state | `/tmp/etcd-unavailable-count` |
 | `PATRONI_TTL` | Patroni DCS TTL (seconds) — how long a leader key is valid before another node may start an election | `30` |
-| `PATRONI_LOOP_WAIT` | Patroni main loop interval (seconds) | `10` |
-| `PATRONI_RETRY_TIMEOUT` | Patroni DCS operation retry timeout (seconds) | `30` |
+| `PATRONI_LOOP_WAIT` | Patroni main loop interval (seconds); `PATRONI_LOOP_WAIT + 2 × PATRONI_RETRY_TIMEOUT` must not exceed `PATRONI_TTL` | `5` |
+| `PATRONI_RETRY_TIMEOUT` | Patroni DCS operation retry timeout (seconds) | `12` |
 | `PATRONI_MAX_LAG` | Maximum replication lag (bytes) a replica may have and still be eligible for leader election. Default 32 MB is generous enough to tolerate WAN jitter without excluding healthy replicas. | `33554432` |
 | `PATRONI_MASTER_START_TIMEOUT` | Seconds Patroni waits for the primary to start before considering a failover | `300` |
 | `PATRONI_MASTER_STOP_TIMEOUT` | Seconds Patroni waits for the primary to stop cleanly before forcibly terminating it | `300` |

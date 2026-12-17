@@ -544,3 +544,31 @@ func TestReplicationIsAcceptedOnlyOverTLS(t *testing.T) {
 		t.Fatalf("without TLS replication needs its host rule: %v", hba)
 	}
 }
+
+// A DCS config with timers that break Patroni's rule (which Patroni answers
+// by polling every second) takes the spec's; valid timers are kept.
+func TestTimersBreakingPatronisRuleTakeTheSpecs(t *testing.T) {
+	cfg := recoveryTestConfig()
+	cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout = 30, 5, 12
+	merged, _, err := mergePatroniRecoveryConfig(`{"ttl":30,"loop_wait":10,"retry_timeout":30}`, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal([]byte(merged), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["loop_wait"] != float64(5) || got["retry_timeout"] != float64(12) || got["ttl"] != float64(30) {
+		t.Fatalf("got %v", got)
+	}
+	merged, _, err = mergePatroniRecoveryConfig(`{"ttl":40,"loop_wait":10,"retry_timeout":15}`, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(merged), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["ttl"] != float64(40) || got["retry_timeout"] != float64(15) {
+		t.Fatalf("valid timers were replaced: %v", got)
+	}
+}

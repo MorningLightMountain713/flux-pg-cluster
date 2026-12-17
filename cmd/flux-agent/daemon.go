@@ -463,6 +463,12 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 	setDefault("ttl", cfg.PatroniTTL)
 	setDefault("loop_wait", cfg.PatroniLoopWait)
 	setDefault("retry_timeout", cfg.PatroniRetryTimeout)
+	// Patroni requires loop_wait + 2*retry_timeout <= ttl and otherwise cuts
+	// loop_wait to 1 s; timers that break the rule take the spec's.
+	if !patroniTimersValid(root["ttl"], root["loop_wait"], root["retry_timeout"]) &&
+		patroniTimersValid(cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout) {
+		root["ttl"], root["loop_wait"], root["retry_timeout"] = cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout
+	}
 	setDefault("maximum_lag_on_failover", cfg.PatroniMaxLag)
 	// Replication durability is the spec's (PATRONI_SYNCHRONOUS_MODE, default
 	// quorum): a cluster created under another mode is moved to it too.
@@ -963,4 +969,22 @@ func containsString(slice []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// patroniTimersValid reports whether ttl, loop_wait and retry_timeout (JSON
+// numbers or ints) keep Patroni's rule loop_wait + 2*retry_timeout <= ttl.
+func patroniTimersValid(ttl, loopWait, retryTimeout any) bool {
+	num := func(v any) (float64, bool) {
+		switch n := v.(type) {
+		case int:
+			return float64(n), true
+		case float64:
+			return n, true
+		}
+		return 0, false
+	}
+	t, ok1 := num(ttl)
+	l, ok2 := num(loopWait)
+	r, ok3 := num(retryTimeout)
+	return ok1 && ok2 && ok3 && l+2*r <= t
 }
