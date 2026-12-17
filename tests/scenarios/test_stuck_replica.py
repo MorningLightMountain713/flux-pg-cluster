@@ -1,8 +1,9 @@
-"""A replica whose WAL the leader no longer holds is cloned again.
+"""A replica whose WAL no member holds any more is cloned again.
 
 A replica is stopped; on the leader nothing keeps its WAL (no slot for an
-absent member, the minimum wal_keep_size) and enough is written and
-checkpointed that the segments it needs are recycled. Started again, it
+absent member, the minimum wal_keep_size), enough is written and
+checkpointed that the segments it needs are recycled, and every member's
+archive is emptied. Started again, it
 cannot catch up. After the agent's window it must be cloned again from the
 leader through Patroni's reinitialize API and stream under the same system
 identifier.
@@ -56,6 +57,9 @@ def test_replica_without_its_wal_is_cloned_again(cluster, pg_password):
     for _ in range(3):
         cluster.exec_sql("INSERT INTO stuck_probe SELECT g, repeat('x', 200) FROM generate_series(1, 400000) g")
         cluster.exec_sql("CHECKPOINT")
+    # WAL older than every member's archive retention: emptied here.
+    for n in BASE_NODES:
+        _sh(cluster, n, "rm -f /var/lib/postgresql/data/wal-archive/*")
     _sh(cluster, replica, "supervisorctl start patroni")
 
     # The replica must be starved: the leader no longer has the WAL it asks for.
