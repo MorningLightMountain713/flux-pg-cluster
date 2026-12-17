@@ -34,8 +34,8 @@ bootstrap:
     loop_wait: __PATRONI_LOOP_WAIT__
     retry_timeout: __PATRONI_RETRY_TIMEOUT__
     maximum_lag_on_failover: __PATRONI_MAX_LAG__
-    master_start_timeout: __PATRONI_MASTER_START_TIMEOUT__
-    master_stop_timeout: __PATRONI_MASTER_STOP_TIMEOUT__
+    primary_start_timeout: __PATRONI_MASTER_START_TIMEOUT__
+    primary_stop_timeout: __PATRONI_MASTER_STOP_TIMEOUT__
     synchronous_mode: __SYNCHRONOUS_MODE__
     synchronous_mode_strict: __SYNCHRONOUS_MODE_STRICT__
     synchronous_node_count: __SYNCHRONOUS_NODE_COUNT__
