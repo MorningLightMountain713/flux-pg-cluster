@@ -70,17 +70,24 @@ class MeasuredRun:
     def settle(self, seconds: float) -> None:
         time.sleep(seconds)
 
-    def wait_for_writes_after(self, since: float, *, writers: Optional[list[str]] = None, timeout: float = 300) -> float:
-        """Wait until every named writer has an acknowledged write that was sent after ``since``."""
+    def wait_for_writes_after(self, since: float, *, writers: Optional[list[str]] = None,
+                              timeout: float = 300, steady: float = 2.0) -> float:
+        """Wait until every named writer has written for ``steady`` seconds with no
+        failure since its last failure after ``since``. Returns when the last
+        writer got there. A fault that takes effect later than ``steady`` seconds
+        after ``since`` needs its own wait first."""
         names = writers or list(self.workload.writers)
         deadline = time.time() + timeout
         while time.time() < deadline:
-            firsts = []
+            done = []
             for name in names:
-                ops = self.workload.writers[name].ops
-                first = next((op.done for op in reversed(ops) if op.ok and op.sent > since), None)
-                firsts.append(first)
-            if all(firsts):
-                return max(firsts)
+                ops = [op for op in self.workload.writers[name].ops if op.sent > since]
+                failures = [op.sent for op in ops if not op.ok]
+                after = max(failures) if failures else since
+                run = [op for op in ops if op.sent > after]
+                if run and all(op.ok for op in run) and run[-1].done - run[0].sent >= steady:
+                    done.append(run[-1].done)
+            if len(done) == len(names):
+                return max(done)
             time.sleep(0.5)
-        raise TimeoutError(f"writers {names} wrote nothing after the fault within {timeout}s")
+        raise TimeoutError(f"writers {names} did not write steadily after the fault within {timeout}s")
