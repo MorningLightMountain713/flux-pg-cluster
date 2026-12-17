@@ -187,6 +187,12 @@ func writeDump(cfg *config.Config, pgDumpAll, tmpPath string) error {
 		"-U", "postgres",
 		"--clean", "--if-exists",
 	}
+	// Peer authentication needs the postgres OS user: the backup agent runs as
+	// it, the daemon (an upgrade's dump) as root.
+	if os.Geteuid() == 0 {
+		args = append([]string{"-u", "postgres", "--", pgDumpAll}, args...)
+		pgDumpAll = "runuser"
+	}
 	cmd := exec.Command(pgDumpAll, args...)
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.PostgresSuperuserPassword)
 	cmd.Stdout = gz
