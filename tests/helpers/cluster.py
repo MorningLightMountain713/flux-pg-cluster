@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import dataclass
@@ -117,6 +118,24 @@ class ClusterManager:
                 return member_status.get("name")
         return None
 
+    def _failover_ready(self) -> bool:
+        """Under synchronous or quorum replication Patroni promotes only a member
+        the /sync key names, so the cluster can fail over only once it names a
+        synchronous or quorum standby."""
+        node = next((n for n in BASE_NODES if self._container(n).status == "running"), None)
+        if node is None:
+            return False
+        scope = next((item.split("=", 1)[1] for item in self._container(node).attrs["Config"]["Env"]
+                      if item.startswith("PATRONI_SCOPE=")), "postgres-cluster")
+        try:
+            raw = self.etcd_cmd(node, "get", "--print-value-only", f"/patroni/{scope}/config", retries=1)
+            mode = json.loads(raw).get("synchronous_mode", False) if raw.strip() else False
+        except Exception:  # noqa: BLE001 - etcd busy; the next pass reads it again
+            return False
+        if mode in (False, "off", "false"):
+            return True
+        return bool(self.synchronous_standbys())
+
     def synchronous_standbys(self) -> list[str]:
         """Members a commit may wait for: Patroni's role is sync_standby under `on`, quorum_standby under quorum."""
         members = (self.cluster_status() or {}).get("members", [])
@@ -183,7 +202,7 @@ class ClusterManager:
                                     member_name = info.get("name") or info.get("patroni", {}).get("name")
                                     if member_name:
                                         live.add(member_name)
-                            if leader_name in live and len(live) >= expected_members:
+                            if leader_name in live and len(live) >= expected_members and self._failover_ready():
                                 return True
                     except psycopg2.Error:
                         pass  # leader not yet reachable, keep waiting
