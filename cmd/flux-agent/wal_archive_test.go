@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, path string, size int, b byte) {
@@ -19,29 +21,36 @@ func writeFile(t *testing.T, path string, size int, b byte) {
 }
 
 func TestArchivingTheSameFileTwiceSucceedsAndADifferentOneIsRefused(t *testing.T) {
-	src, dir := t.TempDir(), t.TempDir()
+	src, root := t.TempDir(), t.TempDir()
 	seg := "000000010000000000000003"
 	writeFile(t, filepath.Join(src, seg), 1024, 1)
-	if err := archiveWAL(dir, filepath.Join(src, seg), seg, 1<<30); err != nil {
+	if err := archiveWAL(root, "7", filepath.Join(src, seg), seg, 1<<30); err != nil {
 		t.Fatal(err)
 	}
-	if err := archiveWAL(dir, filepath.Join(src, seg), seg, 1<<30); err != nil {
+	if err := archiveWAL(root, "7", filepath.Join(src, seg), seg, 1<<30); err != nil {
 		t.Fatalf("an identical file archived again must succeed: %v", err)
 	}
 	writeFile(t, filepath.Join(src, seg), 1024, 2)
-	if err := archiveWAL(dir, filepath.Join(src, seg), seg, 1<<30); !errors.Is(err, errWALDiffers) {
+	if err := archiveWAL(root, "8", filepath.Join(src, seg), seg, 1<<30); err != nil {
+		t.Fatalf("another system's file under the same name must be archived apart: %v", err)
+	}
+	if err := archiveWAL(root, "7", filepath.Join(src, seg), seg, 1<<30); !errors.Is(err, errWALDiffers) {
 		t.Fatalf("a different file under an archived name must be refused, got %v", err)
 	}
 }
 
 func TestPruningRemovesTheOldestSegmentsAndKeepsHistories(t *testing.T) {
-	dir := t.TempDir()
+	root := t.TempDir()
+	dir := filepath.Join(root, "7")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	const seg = 16 << 20
 	for _, name := range []string{"000000010000000000000001", "000000010000000000000002", "000000020000000000000003"} {
 		writeFile(t, filepath.Join(dir, name), seg, 0)
 	}
 	writeFile(t, filepath.Join(dir, "00000002.history"), 64, 0)
-	if err := pruneWALArchive(dir, 3*seg+1024, "000000020000000000000003"); err != nil { // room for the history
+	if err := pruneWALArchive(root, "7", 3*seg+1024, "000000020000000000000003"); err != nil { // room for the history
 		t.Fatal(err)
 	}
 	for name, want := range map[string]bool{
@@ -53,6 +62,53 @@ func TestPruningRemovesTheOldestSegmentsAndKeepsHistories(t *testing.T) {
 		_, err := os.Stat(filepath.Join(dir, name))
 		if (err == nil) != want {
 			t.Errorf("%s present=%v, want %v", name, err == nil, want)
+		}
+	}
+}
+
+func TestPruningRemovesOtherSystemsLeastRecentFirstBeforeThisSystemsSegments(t *testing.T) {
+	root := t.TempDir()
+	const seg = 16 << 20
+	for _, system := range []string{"5", "6", "7"} {
+		if err := os.Mkdir(filepath.Join(root, system), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(root, "5", "000000010000000000000001"), seg, 0)
+	writeFile(t, filepath.Join(root, "6", "000000010000000000000001"), seg, 0)
+	writeFile(t, filepath.Join(root, "7", "000000010000000000000001"), seg, 0)
+	old := filepath.Join(root, "6", "000000010000000000000001")
+	if err := os.Chtimes(old, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneWALArchive(root, "7", 3*seg, "000000010000000000000002"); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{"5": true, "6": false, "7/000000010000000000000001": true} {
+		_, err := os.Stat(filepath.Join(root, path))
+		if (err == nil) != want {
+			t.Errorf("%s present=%v, want %v", path, err == nil, want)
+		}
+	}
+}
+
+func TestTheSystemIdentifierIsReadFromTheDataDirectoryOfTheWALPath(t *testing.T) {
+	dataDir := t.TempDir()
+	for _, d := range []string{"global", "pg_wal"} {
+		if err := os.Mkdir(filepath.Join(dataDir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	control := make([]byte, 8192)
+	binary.NativeEndian.PutUint64(control, 7720335391351498945)
+	if err := os.WriteFile(filepath.Join(dataDir, "global", "pg_control"), control, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dataDir) // where PostgreSQL runs archive_command and restore_command
+	for _, path := range []string{"pg_wal/RECOVERYXLOG", filepath.Join(dataDir, "pg_wal", "000000010000000000000003")} {
+		got, err := walSystemID(path)
+		if err != nil || got != "7720335391351498945" {
+			t.Errorf("%s: %q, %v", path, got, err)
 		}
 	}
 }

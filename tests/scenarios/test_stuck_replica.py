@@ -59,7 +59,7 @@ def test_replica_without_its_wal_is_cloned_again(cluster, pg_password):
         cluster.exec_sql("CHECKPOINT")
     # WAL older than every member's archive retention: emptied here.
     for n in BASE_NODES:
-        _sh(cluster, n, "rm -f /var/lib/postgresql/data/wal-archive/*")
+        _sh(cluster, n, "rm -rf /var/lib/postgresql/data/wal-archive/*")
     _sh(cluster, replica, "supervisorctl start patroni")
 
     # The replica must be starved: the leader no longer has the WAL it asks for.

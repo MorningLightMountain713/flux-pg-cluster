@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
@@ -19,8 +21,33 @@ import (
 )
 
 // walArchiveDir holds this member's copy of the cluster's WAL, beside the
-// versioned data directories on the member's volume.
+// versioned data directories on the member's volume, one directory per
+// database system (wal-archive/<system identifier>/): WAL and timeline
+// histories of one system are never restored into another, such as the
+// cluster a major upgrade creates.
 var walArchiveDir = filepath.Join(postgresMount, "wal-archive")
+
+// walSystemID is the system identifier of the data directory a WAL path
+// belongs to. PostgreSQL passes archive_command and restore_command a path
+// under the data directory's pg_wal (relative to the data directory, where
+// it runs them; absolute from pg_rewind), and pg_control begins with the
+// 64-bit system identifier in the server's byte order in every major.
+func walSystemID(walPath string) (string, error) {
+	abs, err := filepath.Abs(walPath)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.Open(filepath.Join(filepath.Dir(filepath.Dir(abs)), "global", "pg_control"))
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var id [8]byte
+	if _, err := io.ReadFull(f, id[:]); err != nil {
+		return "", err
+	}
+	return strconv.FormatUint(binary.NativeEndian.Uint64(id[:]), 10), nil
+}
 
 // walFileName matches the files PostgreSQL archives and restores: segments,
 // partial segments, timeline histories and backup labels.
@@ -40,7 +67,12 @@ func runWALArchive(args []string) {
 		return // data at the volume's root: the archive would sit inside it
 	}
 	maxBytes := envInt64Or("WAL_ARCHIVE_MAX_BYTES", 2<<30)
-	if err := archiveWAL(walArchiveDir, args[0], args[1], maxBytes); err != nil {
+	system, err := walSystemID(args[0])
+	if err != nil {
+		pkglog.Warnf("wal-archive %s not archived: system identifier: %v", args[1], err)
+		return
+	}
+	if err := archiveWAL(walArchiveDir, system, args[0], args[1], maxBytes); err != nil {
 		if errors.Is(err, errWALDiffers) {
 			pkglog.Errorf("wal-archive %s: %v", args[1], err)
 			os.Exit(1)
@@ -51,10 +83,11 @@ func runWALArchive(args []string) {
 
 var errWALDiffers = errors.New("a different file is already archived under this name")
 
-// archiveWAL copies src into dir as name, durably, then prunes dir to
-// maxBytes. A file already archived with the same contents is success; one
-// with different contents is errWALDiffers.
-func archiveWAL(dir, src, name string, maxBytes int64) error {
+// archiveWAL copies src into root/system as name, durably, after pruning the
+// whole archive to maxBytes. A file already archived with the same contents
+// is success; one with different contents is errWALDiffers.
+func archiveWAL(root, system, src, name string, maxBytes int64) error {
+	dir := filepath.Join(root, system)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -69,7 +102,7 @@ func archiveWAL(dir, src, name string, maxBytes int64) error {
 		}
 		return nil
 	}
-	if err := pruneWALArchive(dir, maxBytes, name); err != nil {
+	if err := pruneWALArchive(root, system, maxBytes, name); err != nil {
 		return err
 	}
 	return copyDurably(src, dst)
@@ -114,10 +147,43 @@ func copyDurably(src, dst string) error {
 	return d.Sync()
 }
 
-// pruneWALArchive removes the oldest segments until the archive and one more
-// segment fit in maxBytes. Timeline histories are small and always kept;
-// keep is never removed.
-func pruneWALArchive(dir string, maxBytes int64, keep string) error {
+// pruneWALArchive frees room under root until the whole archive and one more
+// segment fit in maxBytes: first other systems' archives, least recently
+// written first, then system's oldest segments. Timeline histories of system
+// are small and always kept; keep is never removed.
+func pruneWALArchive(root, system string, maxBytes int64, keep string) error {
+	const segment = 16 << 20
+	type other struct {
+		path     string
+		size     int64
+		modified int64
+	}
+	var others []other
+	var total int64
+	tops, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, e := range tops {
+		if !e.IsDir() || e.Name() == system {
+			continue
+		}
+		o := other{path: filepath.Join(root, e.Name())}
+		filepath.WalkDir(o.path, func(_ string, d os.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				if info, err := d.Info(); err == nil {
+					o.size += info.Size()
+					if m := info.ModTime().UnixNano(); m > o.modified {
+						o.modified = m
+					}
+				}
+			}
+			return nil
+		})
+		others = append(others, o)
+		total += o.size
+	}
+	dir := filepath.Join(root, system)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -127,7 +193,6 @@ func pruneWALArchive(dir string, maxBytes int64, keep string) error {
 		size int64
 	}
 	var segments []file
-	var total int64
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil || !info.Mode().IsRegular() {
@@ -138,9 +203,18 @@ func pruneWALArchive(dir string, maxBytes int64, keep string) error {
 			segments = append(segments, file{e.Name(), info.Size()})
 		}
 	}
+	sort.Slice(others, func(i, j int) bool { return others[i].modified < others[j].modified })
+	for _, o := range others {
+		if total+segment <= maxBytes {
+			break
+		}
+		if err := os.RemoveAll(o.path); err != nil {
+			return err
+		}
+		total -= o.size
+	}
 	// Segment names sort by timeline then position; the oldest WAL goes first.
 	sort.Slice(segments, func(i, j int) bool { return segments[i].name[8:] < segments[j].name[8:] })
-	const segment = 16 << 20
 	for _, f := range segments {
 		if total+segment <= maxBytes {
 			break
@@ -163,8 +237,14 @@ func runWALRestore(args []string) {
 		os.Exit(2)
 	}
 	name, dst := args[0], args[1]
-	if _, err := os.Stat(filepath.Join(walArchiveDir, name)); err == nil {
-		if err := copyDurably(filepath.Join(walArchiveDir, name), dst); err != nil {
+	system, err := walSystemID(dst)
+	if err != nil {
+		pkglog.Warnf("wal-restore %s: system identifier: %v", name, err)
+		os.Exit(1)
+	}
+	own := filepath.Join(walArchiveDir, system, name)
+	if _, err := os.Stat(own); err == nil {
+		if err := copyDurably(own, dst); err != nil {
 			pkglog.Warnf("wal-restore %s from this member's archive: %v", name, err)
 			os.Exit(1)
 		}
@@ -179,7 +259,7 @@ func runWALRestore(args []string) {
 		if err != nil || peer == cfg.MyIP {
 			continue
 		}
-		data, err := fetchPeerWAL(cfg, peer, name)
+		data, err := fetchPeerWAL(cfg, peer, system, name)
 		if err != nil || data == nil {
 			continue
 		}
@@ -203,14 +283,14 @@ func peerWALQuery(path string) string {
 		"FROM (SELECT '%s'::text AS path) f, pg_stat_file(f.path, true) s WHERE s.size IS NOT NULL", path)
 }
 
-// fetchPeerWAL reads name from peer's archive over TLS; nil when the peer
-// does not hold it.
-func fetchPeerWAL(cfg *config.Config, peer, name string) ([]byte, error) {
+// fetchPeerWAL reads name from peer's archive of system over TLS; nil when
+// the peer does not hold it.
+func fetchPeerWAL(cfg *config.Config, peer, system, name string) ([]byte, error) {
 	conn := fmt.Sprintf("host=%s port=%d dbname=postgres user=postgres connect_timeout=5", peer, cfg.HostPostgresPort)
 	if cfg.SSLEnabled {
 		conn += " sslmode=verify-ca sslrootcert=/etc/ssl/cluster/ca/ca.crt"
 	}
-	query := peerWALQuery(filepath.Join(walArchiveDir, name))
+	query := peerWALQuery(filepath.Join(walArchiveDir, system, name))
 	cmd := exec.Command("psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", conn, "-c", query)
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.PostgresSuperuserPassword)
 	out, err := cmd.Output()

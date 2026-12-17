@@ -21,7 +21,7 @@ import pytest
 
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.layout import DATA_DIR
-from tests.helpers.measure import MeasuredRun
+from tests.helpers.measure import MeasuredRun, node_for_member
 
 TARGET = "18"
 
@@ -57,7 +57,21 @@ def _sh(cluster, node: str, script: str) -> str:
 
 @pytest.mark.timeout(3600)
 def test_in_place_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major):
+    old_id = cluster.get_pg_system_id("postgres-node1")
     run_major_upgrade(cluster, project_dir, compose_cmd, pg_password, source_major, image=None)
+    # The new cluster started beside the old one's archive, timeline histories
+    # included, and archives into its own.
+    archive = "/var/lib/postgresql/data/wal-archive"
+    old_histories = [_sh(cluster, n, f"ls {archive}/{old_id}/ 2>/dev/null | grep -c history || true") for n in BASE_NODES]
+    assert any(c not in ("", "0") for c in old_histories), f"no member archived the old system's timeline history: {old_histories}"
+    new_id = cluster.get_pg_system_id("postgres-node1")
+    leader = node_for_member(cluster.get_leader())
+    cluster.exec_sql("INSERT INTO upgrade_sentinel VALUES ('after')")
+    cluster.exec_sql("SELECT pg_switch_wal()")
+    deadline = time.time() + 120
+    while _sh(cluster, leader, f"ls {archive}/{new_id}/ 2>/dev/null | wc -l") in ("", "0"):
+        assert time.time() < deadline, "the upgraded cluster archives nothing"
+        time.sleep(5)
 
 
 def deliver_target(cluster, project_dir, compose_cmd, run, *, image=None) -> None:
