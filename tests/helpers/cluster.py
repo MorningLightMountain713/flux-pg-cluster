@@ -117,6 +117,11 @@ class ClusterManager:
                 return member_status.get("name")
         return None
 
+    def synchronous_standbys(self) -> list[str]:
+        """Members a commit may wait for: Patroni's role is sync_standby under `on`, quorum_standby under quorum."""
+        members = (self.cluster_status() or {}).get("members", [])
+        return [m["name"] for m in members if m.get("role") in ("sync_standby", "quorum_standby")]
+
     def get_running_members(self) -> list[str]:
         status = self.cluster_status()
         members = status.get("members", []) if status else []

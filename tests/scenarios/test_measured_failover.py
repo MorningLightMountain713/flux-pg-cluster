@@ -99,10 +99,10 @@ def test_switchover(cluster, pg_password, synchronous):
     """§7 #9: a planned switchover to a named replica."""
     cluster.wait_for_healthy(expected_members=3, timeout=300)
     leader = cluster.get_leader()
-    # With synchronous replication Patroni switches over only to the synchronous standby.
-    members = (cluster.cluster_status() or {}).get("members", [])
-    sync = [m["name"] for m in members if m.get("role") == "sync_standby"]
-    candidate = sync[0] if synchronous else next(m for m in cluster.get_running_members() if m != leader)
+    # With synchronous replication Patroni switches over only to a synchronous standby.
+    standbys = cluster.synchronous_standbys()
+    assert not synchronous or standbys, "synchronous replication reports no synchronous standby"
+    candidate = standbys[0] if synchronous else next(m for m in cluster.get_running_members() if m != leader)
     with MeasuredRun(cluster, pg_password, "switchover") as run:
         run.settle(10)
         t_fault = run.timeline.mark("switchover", leader=leader, candidate=candidate)
