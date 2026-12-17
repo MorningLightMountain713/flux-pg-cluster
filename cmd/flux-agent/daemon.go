@@ -496,6 +496,13 @@ func reconcilePatroniDCSConfig(cfg *config.Config, ec *etcdmgr.Client) {
 		pkglog.Warnf("read Patroni DCS config for recovery reconciliation: %v", err)
 		return
 	}
+	if strings.TrimSpace(raw) == "" {
+		// Patroni writes /config from its bootstrap and dynamic settings; one
+		// built here would carry no PostgreSQL parameters, and Patroni would
+		// apply its defaults to every member.
+		pkglog.Infof("Patroni DCS config not written yet; reconciling it once Patroni has")
+		return
+	}
 	merged, changed, err := mergePatroniRecoveryConfig(raw, cfg)
 	if err != nil {
 		pkglog.Errorf("Patroni DCS recovery reconciliation blocked: %v", err)
