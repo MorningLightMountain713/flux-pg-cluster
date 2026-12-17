@@ -441,10 +441,11 @@ func createCluster(cfg *config.Config, mount, dataDir, confirm, tokenFile string
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		count, err := fluxapi.New(cfg.FluxAPIURL).InstanceCount(ctx, cfg.AppName)
 		cancel()
+		// The operator's command also runs where no Flux API answers; the
+		// declared size is enforced when it can be read.
 		if err != nil {
-			return fmt.Errorf("read the app's instance count: %w", err)
-		}
-		if problem := clusterSizeProblem(count); problem != "" {
+			pkglog.Warnf("cannot read the app's instance count (%v); creating without the size check", err)
+		} else if problem := clusterSizeProblem(count); problem != "" {
 			return errors.New(problem)
 		}
 	}
