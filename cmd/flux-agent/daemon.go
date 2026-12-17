@@ -486,8 +486,19 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 		root["postgresql"] = postgresql
 	}
 	postgresql["use_pg_rewind"] = true
-	if _, ok := postgresql["use_slots"]; !ok {
-		postgresql["use_slots"] = cfg.PatroniUseSlots
+	// Slots are the spec's (PATRONI_USE_SLOTS, default on), as replication
+	// durability is: a cluster created without them is moved to them.
+	postgresql["use_slots"] = cfg.PatroniUseSlots
+	params, ok := postgresql["parameters"].(map[string]interface{})
+	if !ok {
+		params = map[string]interface{}{}
+		postgresql["parameters"] = params
+	}
+	if _, ok := params["wal_keep_size"]; !ok {
+		params["wal_keep_size"] = "1GB"
+	}
+	if _, ok := params["max_slot_wal_keep_size"]; !ok {
+		params["max_slot_wal_keep_size"] = "2GB"
 	}
 	existingHBA := make([]string, 0)
 	switch values := postgresql["pg_hba"].(type) {

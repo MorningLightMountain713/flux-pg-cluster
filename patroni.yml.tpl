@@ -60,6 +60,10 @@ bootstrap:
         wal_level: replica
         max_wal_senders: 10
         max_replication_slots: 10
+        # WAL a rewound or briefly absent member replays from the leader: the
+        # last 1 GB always, and up to 2 GB more for a member's slot.
+        wal_keep_size: 1GB
+        max_slot_wal_keep_size: 2GB
         wal_log_hints: on
 
   initdb:
@@ -80,6 +84,11 @@ postgresql:
   data_dir: __POSTGRES_DATA_DIR__
   bin_dir: __POSTGRES_BIN_DIR__
   pgpass: /tmp/pgpass
+  # A member whose pg_rewind failed, or whose timeline diverged where a rewind
+  # cannot help, is cloned again from the leader. Under quorum commit the
+  # diverged WAL holds no acknowledged write.
+  remove_data_directory_on_rewind_failure: true
+  remove_data_directory_on_diverged_timelines: true
   authentication:
     replication:
       username: replicator

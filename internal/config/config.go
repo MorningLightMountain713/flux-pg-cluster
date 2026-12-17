@@ -159,7 +159,7 @@ func FromEnv() *Config {
 		PatroniMaxLag:                 envInt("PATRONI_MAX_LAG", 33554432),
 		PatroniMasterStartTimeout:     envInt("PATRONI_MASTER_START_TIMEOUT", 300),
 		PatroniMasterStopTimeout:      envInt("PATRONI_MASTER_STOP_TIMEOUT", 300),
-		PatroniUseSlots:               envBool("PATRONI_USE_SLOTS", false),
+		PatroniUseSlots:               envBool("PATRONI_USE_SLOTS", true),
 		PatroniLogLevel:               env("PATRONI_LOG_LEVEL", "INFO"),
 		PatroniSynchronousMode:        SynchronousMode(os.Getenv("PATRONI_SYNCHRONOUS_MODE")),
 		PatroniSynchronousModeStrict:  envBool("PATRONI_SYNCHRONOUS_MODE_STRICT", false),
