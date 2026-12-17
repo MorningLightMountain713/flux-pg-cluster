@@ -64,7 +64,7 @@ def test_replica_restores_recycled_wal_from_the_archives(cluster, pg_password):
         assert time.time() < deadline, "the replica never streamed again from the archives"
         time.sleep(5)
     restored = re.findall(r"wal-restore ([0-9A-F]{24}) from \S+'s archive",
-                          _sh(cluster, replica, "cat /var/log/supervisor/patroni.err.log"))
+                          _sh(cluster, replica, "cat /var/log/supervisor/patroni.*.log"))
     assert restored, "the replica caught up without restoring from a peer's archive"
     gone = [name for name in restored if _sh(cluster, leader, f"D=$({DATA_DIR}); test -f $D/pg_wal/{name} || echo gone") == "gone"]
     assert gone, f"every restored segment was still on the leader, so streaming could have served it: {restored}"
