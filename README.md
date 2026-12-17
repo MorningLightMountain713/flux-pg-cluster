@@ -527,7 +527,7 @@ Check logs for each component:
 
 ### Dependency maintenance
 
-The agent is built with Go 1.27.4. Patroni 5.0.0 runs under
+The agent is built with Go 1.27.5. Patroni 5.0.0 runs under
 `/opt/patroni/bin/python3`, installed from `requirements-runtime.txt`, which
 `scripts/compile-requirements.sh` compiles from `requirements-runtime.in` with
 every transitive dependency pinned by hash. etcd and etcdctl 3.6.18 come from
