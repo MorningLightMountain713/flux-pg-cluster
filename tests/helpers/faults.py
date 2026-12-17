@@ -72,6 +72,23 @@ class Faults:
         lines += [f"tc filter add dev {INTERFACE} parent 1: protocol ip prio 1 u32 match ip dst {peer}/32 flowid 1:3" for peer in peers]
         self._in_netns(container, "\n".join(lines))
 
+    def shape_links(self, container: str, links: dict[str, Link]) -> None:
+        """Apply a Link of its own to packets from ``container`` to each peer.
+
+        Each peer gets its own prio band and netem queue (prio allows 16 bands;
+        the first two carry unshaped traffic)."""
+        if len(links) > 14:
+            raise ValueError("at most 14 shaped peers")
+        bands = 2 + len(links)
+        lines = [
+            f"tc qdisc del dev {INTERFACE} root 2>/dev/null || true",
+            f"tc qdisc add dev {INTERFACE} root handle 1: prio bands {bands} priomap 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1",
+        ]
+        for i, (peer, link) in enumerate(links.items(), start=3):
+            lines.append(f"tc qdisc add dev {INTERFACE} parent 1:{i} handle {i}0: {link.netem()}")
+            lines.append(f"tc filter add dev {INTERFACE} parent 1: protocol ip prio 1 u32 match ip dst {peer}/32 flowid 1:{i}")
+        self._in_netns(container, "\n".join(lines))
+
     def partition(self, container: str, peers: Iterable[str]) -> None:
         """Drop every packet between ``container`` and each peer, both directions."""
         lines = []
