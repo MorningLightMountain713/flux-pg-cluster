@@ -36,14 +36,19 @@ func TestRenderedPatroniConfigAllowsTheMembers(t *testing.T) {
 
 func TestMemberChangeRewritesTheAllowlist(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "patroni.yml")
-	before := "restapi:\n  allowlist: ['127.0.0.1', '10.0.0.1']\n  allowlist_include_members: true\netcd3:\n  hosts: 127.0.0.1:2379\n"
+	before := "restapi:\n  allowlist: ['127.0.0.1', '10.0.0.1']\n  allowlist_include_members: true\n  verify_client: none\netcd3:\n  hosts: 127.0.0.1:2379\n"
 	if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	updatePatroniYAMLMembers(path, "127.0.0.1:2379", "['127.0.0.1', '10.0.0.9']")
+	updatePatroniYAMLMembers(path, "127.0.0.1:2379", patroniRESTAccess(false, "10.0.0.9:2379"))
 	b, _ := os.ReadFile(path)
-	if !strings.Contains(string(b), "  allowlist: ['127.0.0.1', '10.0.0.9']\n  allowlist_include_members: true\n") {
+	if !strings.Contains(string(b), "  allowlist: ['127.0.0.1', '10.0.0.9']\n  allowlist_include_members: true\n  verify_client: none\n") {
 		t.Fatalf("allowlist not rewritten:\n%s", b)
+	}
+	updatePatroniYAMLMembers(path, "127.0.0.1:2379", patroniRESTAccess(true, "10.0.0.9:2379"))
+	b, _ = os.ReadFile(path)
+	if !strings.Contains(string(b), "  allowlist: []\n  allowlist_include_members: false\n  verify_client: optional\n") {
+		t.Fatalf("client-certificate access not written:\n%s", b)
 	}
 }
 
@@ -54,4 +59,36 @@ func grepLine(text, needle string) string {
 		}
 	}
 	return ""
+}
+
+func TestClientCertificatesRequiredOnlyOnceEveryMemberPresentsOne(t *testing.T) {
+	members := []string{"a", "b", "c"}
+	all := map[string]memberAdvert{"a": {RESTClientCert: true}, "b": {RESTClientCert: true}, "c": {RESTClientCert: true}}
+	if !everyMemberPresentsClientCert(members, all) {
+		t.Fatal("every member presents one, yet none is required")
+	}
+	oldImage := map[string]memberAdvert{"a": {RESTClientCert: true}, "b": {RESTClientCert: true}} // c advertises nothing
+	if everyMemberPresentsClientCert(members, oldImage) {
+		t.Fatal("required while a member on an older image presents none")
+	}
+	if everyMemberPresentsClientCert(nil, all) {
+		t.Fatal("required with no member read")
+	}
+}
+
+func TestRenderedPatroniConfigPresentsTheMemberCertificate(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "patroni.yml")
+	cfg := config.FromEnv()
+	cfg.SSLEnabled = true
+	cfg.EtcdHosts = "10.0.0.1:2379"
+	if err := renderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), out, cfg, "/usr/lib/postgresql/18/bin", "/data"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(out)
+	for _, want := range []string{"\nctl:\n  certfile: /etc/ssl/cluster/patroni/server.crt\n  keyfile: /etc/ssl/cluster/patroni/server.key\n",
+		"\n  verify_client: none\n", "\n  allowlist_include_members: true\n"} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("rendered config lacks %q", want)
+		}
+	}
 }

@@ -9,12 +9,14 @@ log:
 restapi:
   listen: 0.0.0.0:__PATRONI_API_PORT__
   connect_address: __MY_IP__:__HOST_PATRONI_API_PORT__
-  # Unsafe endpoints answer the cluster's members and this member's own agent
-  # (which asks for /reinitialize). The members are listed here as well:
-  # POST /failsafe, which a primary sends while etcd is unreachable, is checked
-  # against this list only, never against the members Patroni read from etcd.
+  # Unsafe endpoints answer a client holding a certificate from the cluster's
+  # CA once every member presents one (verify_client: optional; reads stay
+  # open). Until then they answer the members' addresses and this member's own
+  # agent, listed here as well: POST /failsafe is checked against this list
+  # only, never against the members Patroni read from etcd.
   allowlist: __PATRONI_API_ALLOWLIST__
-  allowlist_include_members: true
+  allowlist_include_members: __PATRONI_API_INCLUDE_MEMBERS__
+  verify_client: __PATRONI_API_VERIFY_CLIENT__
   certfile: /etc/ssl/cluster/patroni/server.crt
   keyfile: /etc/ssl/cluster/patroni/server.key
   cafile: /etc/ssl/cluster/ca/ca.crt
@@ -122,6 +124,7 @@ __CLIENT_SSL__
     ssl_prefer_server_ciphers: on
     ssl_ciphers: 'ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256'
 
+__PATRONI_CTL__
 tags:
   nofailover: false
   noloadbalance: false

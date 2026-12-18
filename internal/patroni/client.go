@@ -14,6 +14,14 @@ import (
 	"time"
 )
 
+// The member certificate, issued by the cluster's CA, presented to Patroni's
+// REST API: the write endpoints accept only a client holding one once the
+// cluster enforces it.
+var (
+	ClientCertFile = "/etc/ssl/cluster/patroni/server.crt"
+	ClientKeyFile  = "/etc/ssl/cluster/patroni/server.key"
+)
+
 type Client struct {
 	HTTP   *http.Client
 	Scheme string
@@ -25,7 +33,7 @@ func New(useSSL bool, port int) *Client {
 		// Patroni REST API uses self-signed certs from our internal CA; skipping
 		// verify is acceptable for in-cluster polling because the proxy lives
 		// on the same trusted host. Same approach as shell `curl -k`.
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, GetClientCertificate: memberCertificate},
 		DialContext: (&net.Dialer{
 			Timeout:   3 * time.Second,
 			KeepAlive: 30 * time.Second,
@@ -49,6 +57,16 @@ func New(useSSL bool, port int) *Client {
 		Scheme: scheme,
 		Port:   port,
 	}
+}
+
+// memberCertificate loads the member certificate when the server asks for
+// one; an empty certificate (none presented) when it cannot be read.
+func memberCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	cert, err := tls.LoadX509KeyPair(ClientCertFile, ClientKeyFile)
+	if err != nil {
+		return &tls.Certificate{}, nil
+	}
+	return &cert, nil
 }
 
 // Close releases pooled connections and cancels abandoned transport dials.

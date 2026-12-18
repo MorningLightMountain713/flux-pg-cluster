@@ -393,6 +393,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 	if cfg.SSLEnabled {
 		clientSSL = "      sslmode: verify-ca\n      sslrootcert: /etc/ssl/cluster/ca/ca.crt"
 	}
+	access := patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts)
 	replacements := map[string]string{
 		"__PG_HBA__":                        strings.Join(hbaLines, "\n"),
 		"__CLIENT_SSL__":                    clientSSL,
@@ -405,7 +406,10 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 		"__HOST_PATRONI_API_PORT__":         strconv.Itoa(cfg.HostPatroniAPIPort),
 		"__POSTGRES_PORT__":                 strconv.Itoa(cfg.PostgresPort),
 		"__PATRONI_API_PORT__":              strconv.Itoa(cfg.PatroniAPIPort),
-		"__PATRONI_API_ALLOWLIST__":         patroniAPIAllowlist(cfg.EtcdHosts),
+		"__PATRONI_API_ALLOWLIST__":         access.Allowlist,
+		"__PATRONI_API_INCLUDE_MEMBERS__":   access.IncludeMembers,
+		"__PATRONI_API_VERIFY_CLIENT__":     access.VerifyClient,
+		"__PATRONI_CTL__":                   patroniCtlSection(cfg),
 		"__POSTGRES_DB__":                   cfg.PostgresDB,
 		"__POSTGRES_SUPERUSER_PASSWORD__":   escapeYAMLSingle(cfg.PostgresSuperuserPassword),
 		"__POSTGRES_REPLICATION_PASSWORD__": escapeYAMLSingle(cfg.PostgresReplicationPassword),

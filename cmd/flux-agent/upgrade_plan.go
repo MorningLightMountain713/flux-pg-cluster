@@ -73,6 +73,9 @@ type memberAdvert struct {
 	// Target is the major this member's spec asks to upgrade to; empty when
 	// it asks for none.
 	Target string `json:"target,omitempty"`
+	// RESTClientCert: this member presents its certificate to Patroni's REST
+	// API, so the others may require one for the write endpoints.
+	RESTClientCert bool `json:"rest_client_cert,omitempty"`
 }
 
 // upgradeView is one member's observation of the cluster for one cycle.

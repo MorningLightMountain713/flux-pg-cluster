@@ -151,6 +151,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		reconcilePatroniDCSConfig(cfg, ec)
 		reconcileStuckReplica(cfg)
 		reconcileTimelineSegment(cfg)
+		reconcileRESTAccess(cfg, ec)
 		reconcilePostgresCredentials(cfg)
 		if err := reconcilePatroniDCSEpoch(cfg, ec, patroniDCSIdentityFile, func() error {
 			pkglog.Warnf("verified control-plane identity changed — restarting Patroni to reset its cached Raft term")
@@ -947,7 +948,8 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 	if err := cfg.WriteClusterEnv(); err != nil {
 		return err
 	}
-	updatePatroniYAMLMembers("/etc/patroni/patroni.yml", newPatroniHosts, patroniAPIAllowlist(newHosts))
+	updatePatroniYAMLMembers("/etc/patroni/patroni.yml", newPatroniHosts,
+		patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), newHosts))
 	return nil
 }
 
@@ -967,9 +969,9 @@ func patroniAPIAllowlist(etcdHosts string) string {
 	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
-// updatePatroniYAMLMembers rewrites Patroni's etcd hosts and REST API
-// allowlist and has Patroni reload them.
-func updatePatroniYAMLMembers(path, hosts, allowlist string) {
+// updatePatroniYAMLMembers rewrites Patroni's etcd hosts and REST API access
+// and has Patroni reload them.
+func updatePatroniYAMLMembers(path, hosts string, access restAccess) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return
@@ -980,7 +982,11 @@ func updatePatroniYAMLMembers(path, hosts, allowlist string) {
 		case strings.HasPrefix(strings.TrimSpace(line), "hosts:"):
 			out = append(out, "  hosts: "+hosts)
 		case strings.HasPrefix(strings.TrimSpace(line), "allowlist:"):
-			out = append(out, "  allowlist: "+allowlist)
+			out = append(out, "  allowlist: "+access.Allowlist)
+		case strings.HasPrefix(strings.TrimSpace(line), "allowlist_include_members:"):
+			out = append(out, "  allowlist_include_members: "+access.IncludeMembers)
+		case strings.HasPrefix(strings.TrimSpace(line), "verify_client:"):
+			out = append(out, "  verify_client: "+access.VerifyClient)
 		default:
 			out = append(out, line)
 		}
