@@ -378,6 +378,18 @@ func runCertsScript(script string, cfg *config.Config) error {
 // renderPatroniConfig reads the legacy "__VAR__" placeholder template and
 // substitutes it with cfg values. We keep the legacy template format so the
 // same file can be used by the shell scripts during the transition.
+// localArchiveMode turns archiving off on a member whose data is at the
+// volume's root: there is no room for an archive beside it (wal-archive does
+// not archive there), and with archive_mode on PostgreSQL would still rename
+// each old timeline's last segment to .partial at a promotion, leaving a
+// replica nothing to read it from. Elsewhere the cluster's archive_mode applies.
+func localArchiveMode(dataDir string) string {
+	if filepath.Clean(dataDir) == postgresMount {
+		return "    archive_mode: 'off'\n"
+	}
+	return ""
+}
+
 func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir string) error {
 	data, err := os.ReadFile(in)
 	if err != nil {
@@ -432,6 +444,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 		"__PATRONI_LOG_LEVEL__":             cfg.PatroniLogLevel,
 		"__POSTGRES_BIN_DIR__":              pgBinDir,
 		"__POSTGRES_DATA_DIR__":             dataDir,
+		"__LOCAL_ARCHIVE_MODE__":            localArchiveMode(dataDir),
 	}
 	s := string(data)
 	for k, v := range replacements {

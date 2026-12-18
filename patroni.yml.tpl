@@ -115,7 +115,7 @@ __CLIENT_SSL__
       password: '__POSTGRES_SUPERUSER_PASSWORD__'
 __CLIENT_SSL__
   parameters:
-    unix_socket_directories: '/var/run/postgresql'
+__LOCAL_ARCHIVE_MODE__    unix_socket_directories: '/var/run/postgresql'
     ssl: '__SSL_ENABLED__'
     ssl_cert_file: '/etc/ssl/cluster/postgres/server.crt'
     ssl_key_file: '/etc/ssl/cluster/postgres/server.key'

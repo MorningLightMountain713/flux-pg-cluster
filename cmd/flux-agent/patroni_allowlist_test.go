@@ -92,3 +92,17 @@ func TestRenderedPatroniConfigPresentsTheMemberCertificate(t *testing.T) {
 		}
 	}
 }
+
+func TestRootLayoutMemberDoesNotArchive(t *testing.T) {
+	cfg := config.FromEnv()
+	for dataDir, want := range map[string]bool{"/var/lib/postgresql/data": true, "/var/lib/postgresql/data/pg18": false} {
+		out := filepath.Join(t.TempDir(), "patroni.yml")
+		if err := renderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), out, cfg, "/usr/lib/postgresql/18/bin", dataDir); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(out)
+		if got := strings.Contains(string(b), "  parameters:\n    archive_mode: 'off'\n"); got != want {
+			t.Fatalf("%s: archive_mode off rendered=%v, want %v", dataDir, got, want)
+		}
+	}
+}
