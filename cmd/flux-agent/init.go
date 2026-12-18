@@ -405,6 +405,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 		"__HOST_PATRONI_API_PORT__":         strconv.Itoa(cfg.HostPatroniAPIPort),
 		"__POSTGRES_PORT__":                 strconv.Itoa(cfg.PostgresPort),
 		"__PATRONI_API_PORT__":              strconv.Itoa(cfg.PatroniAPIPort),
+		"__PATRONI_API_ALLOWLIST__":         patroniAPIAllowlist(cfg.EtcdHosts),
 		"__POSTGRES_DB__":                   cfg.PostgresDB,
 		"__POSTGRES_SUPERUSER_PASSWORD__":   escapeYAMLSingle(cfg.PostgresSuperuserPassword),
 		"__POSTGRES_REPLICATION_PASSWORD__": escapeYAMLSingle(cfg.PostgresReplicationPassword),

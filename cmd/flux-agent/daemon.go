@@ -947,20 +947,41 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 	if err := cfg.WriteClusterEnv(); err != nil {
 		return err
 	}
-	updatePatroniYAMLHosts("/etc/patroni/patroni.yml", newPatroniHosts)
+	updatePatroniYAMLMembers("/etc/patroni/patroni.yml", newPatroniHosts, patroniAPIAllowlist(newHosts))
 	return nil
 }
 
-func updatePatroniYAMLHosts(path, hosts string) {
+// patroniAPIAllowlist is the REST API allowlist: this member's agent and every
+// member in etcdHosts (comma-separated host:port), as a YAML flow sequence.
+func patroniAPIAllowlist(etcdHosts string) string {
+	seen := map[string]bool{"127.0.0.1": true}
+	quoted := []string{"'127.0.0.1'"}
+	for _, entry := range splitCSV(etcdHosts) {
+		host, _, err := net.SplitHostPort(entry)
+		if err != nil || net.ParseIP(host) == nil || seen[host] {
+			continue
+		}
+		seen[host] = true
+		quoted = append(quoted, "'"+host+"'")
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
+}
+
+// updatePatroniYAMLMembers rewrites Patroni's etcd hosts and REST API
+// allowlist and has Patroni reload them.
+func updatePatroniYAMLMembers(path, hosts, allowlist string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
 	out := []string{}
 	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "hosts:") {
+		switch {
+		case strings.HasPrefix(strings.TrimSpace(line), "hosts:"):
 			out = append(out, "  hosts: "+hosts)
-		} else {
+		case strings.HasPrefix(strings.TrimSpace(line), "allowlist:"):
+			out = append(out, "  allowlist: "+allowlist)
+		default:
 			out = append(out, line)
 		}
 	}
