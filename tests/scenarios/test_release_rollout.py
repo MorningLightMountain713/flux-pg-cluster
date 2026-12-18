@@ -17,15 +17,18 @@ cluster runs the new etcd version.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import time
 
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL, NODE_IMAGE, ip
+from tests.helpers.evidence import save_member_logs
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import MeasuredRun, node_for_member
 from tests.helpers.mock_api import MockApiClient
+from tests.helpers.timeline import RESULTS_DIR
 
 
 
@@ -96,7 +99,20 @@ def _wait_docker_healthy(container, timeout: float) -> float:
 @pytest.mark.timeout(3600)
 @pytest.mark.parametrize("wait", ["healthy", "started"])
 @pytest.mark.parametrize("order", ["replicas-first", "primary-first"])
-def test_rollout_onto_release(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password, order, wait):
+def test_rollout_onto_release(request, cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password, order, wait):
+    # A recreated container takes its logs with it: each member's are saved
+    # first, kept when the case fails or with --keep-logs.
+    replaced = RESULTS_DIR / f"replaced-{request.node.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    passed = False
+    try:
+        _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password, order, wait, replaced)
+        passed = True
+    finally:
+        if passed and not request.config.getoption("--keep-logs"):
+            shutil.rmtree(replaced, ignore_errors=True)
+
+
+def _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password, order, wait, replaced):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     system_id = cluster.get_pg_system_id("postgres-node1")
     members = cluster.etcd_cmd("postgres-node1", "member", "list")
@@ -110,6 +126,7 @@ def test_rollout_onto_release(cluster, project_dir, compose_cmd, running_cluster
         for name in sequence:
             config["services"][name]["image"] = rollout_images[1]
             running_cluster.write_text(json.dumps(config))
+            save_member_logs(cluster._container(name), replaced / name)
             t_down = run.timeline.mark("redeploy", member=name)
             subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", name],
                            cwd=project_dir, check=True, capture_output=True)

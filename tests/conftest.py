@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import io
 import json
 import os
 import subprocess
-import tarfile
 import time
 from pathlib import Path
 
@@ -29,27 +27,16 @@ def pytest_runtest_makereport(item, call):
     if report.when != "call" or not (report.failed or keep) or manager is None:
         return
     # Preserve the evidence before fixtures remove disposable containers:
-    # every member's supervisor logs and PostgreSQL log directory under
-    # test-results/{failure,logs}-<test>/<member>/, and on a failure their
-    # tails in the report.
-    from tests.helpers.layout import DATA_DIR
+    # every member's whole docker log, supervisor logs and PostgreSQL log
+    # directory under test-results/{failure,logs}-<test>/<member>/, and on a
+    # failure their tails in the report.
+    from tests.helpers.evidence import save_member_logs
     from tests.helpers.timeline import RESULTS_DIR
     kind = "failure" if report.failed else "logs"
     target = RESULTS_DIR / f"{kind}-{item.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
     for name in manager._all_node_names():
         try:
-            container = manager._container(name)
-            (target / name).mkdir(parents=True, exist_ok=True)
-            (target / name / "docker.log").write_bytes(container.logs(tail=5000))
-            # The archive API also reads a stopped or killed member.
-            stream, _ = container.get_archive("/var/log/supervisor")
-            with tarfile.open(fileobj=io.BytesIO(b"".join(stream))) as tar:
-                tar.extractall(target / name, filter="data")
-            if container.status == "running":
-                archive = container.exec_run(["sh", "-c", f"tar -cf - $({DATA_DIR})/log 2>/dev/null"])
-                if archive.output:
-                    with tarfile.open(fileobj=io.BytesIO(archive.output)) as tar:
-                        tar.extractall(target / name, filter="data")
+            save_member_logs(manager._container(name), target / name)
         except Exception as exc:
             report.sections.append((name + " logs unavailable", str(exc)))
     if not report.failed:
