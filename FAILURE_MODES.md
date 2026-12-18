@@ -45,7 +45,9 @@ of the two returns.
 | One replica lost | writes continue on the other; the lost member clones or catches up on return | none | none |
 | Slow or lossy links between members (1–300 ms RTT, up to 5 % loss) | no false failovers; a commit waits one round trip to the nearest replica | 33–46 s on failover | none |
 | etcd out of space (`NOSPACE`) | PostgreSQL keeps taking writes; leader changes are impossible until etcd is recovered | none | recover etcd ([cluster safety](CLUSTER_SAFETY.md)) |
-| A replica too far behind (its WAL recycled on the leader) | the leader keeps the WAL members need (replication slots, up to 2 GB, plus the last 1 GB); a replica that still cannot stream for 15 minutes while the leader runs is cloned again from the leader | none | none |
+| A replica too far behind (its WAL recycled on the leader) | the leader keeps the WAL members need (replication slots, up to 2 GB, plus the last 1 GB); older WAL is restored from the member's own or a peer's archive (each member archives the WAL it writes or receives, up to 2 GB); a replica that still cannot stream for 15 minutes while the leader runs is cloned again from the leader. The wait is not shortened when the leader reports the WAL removed: a segment still being written is archived once it completes and the replica then restores it, where a re-clone copies the whole database | none | none |
+| A replica away through several failovers | each promoted member starts a new WAL segment at once, so no two timeline switches share a segment (a walsender serves an old timeline's end only from the next timeline's segment); the returning replica streams from the leader | none | none |
+| A killed primary returns and archives its old timeline past the switch point | a member never restores a timeline's last segment from an archive when that timeline ended inside it: it reads the newer timeline's segment or streams it, and never replays the dead branch | none | none |
 | A former primary whose `pg_rewind` fails or whose timeline cannot be rewound | it is cloned again from the leader; its diverged WAL holds no acknowledged write | none | none |
 | A majority of members lost at once | the cluster stops; it never initialises a new database on its own | until recovered | [majority loss and disaster recovery](CLUSTER_SAFETY.md) |
 
@@ -80,8 +82,13 @@ description keys before its tag moves to this release.
 
 ## Limits
 
-- WAL older than the retention above exists only on the leader: a member that
-  needs it is cloned again in full rather than fetching it.
+- WAL older than the leader's retention and every member's archive (2 GB
+  each, `WAL_ARCHIVE_MAX_BYTES`): a member that needs it is cloned again in
+  full.
+- A member on an image released before this one promotes without starting a
+  new segment: while such members remain, a replica away through two of
+  their failovers in one segment waits for the next segment to be archived,
+  or for its 15-minute re-clone.
 - Clients may connect without TLS; replication between members requires TLS.
 - The members of one cluster should not share a failure domain: three members
   in one data centre survive a node, not the site.
