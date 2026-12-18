@@ -26,6 +26,7 @@ Subcommands:
   backup       Run periodic pg_dumpall backups on the primary (opt-in)
   create-cluster  Explicit first-time PostgreSQL creation; prints deployment identity
   healthcheck  Exit 0 once this member's etcd is a healthy voter and Patroni is ready
+  on-role-change  Patroni's on_role_change callback: a new primary starts a new WAL segment
   version      Print version and exit
   help         Print this help message
 `, version)
@@ -61,6 +62,8 @@ func main() {
 		runWALArchive(os.Args[2:])
 	case "wal-restore":
 		runWALRestore(os.Args[2:])
+	case "on-role-change":
+		runOnRoleChange(os.Args[2:])
 	case "healthcheck":
 		runHealthcheck()
 	case "version", "--version", "-v":

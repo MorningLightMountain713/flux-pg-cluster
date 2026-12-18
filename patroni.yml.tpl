@@ -87,6 +87,8 @@ __PG_HBA__
 
 postgresql:
   pre_promote: /app/flux-agent verify-promotion
+  callbacks:
+    on_role_change: /app/flux-agent on-role-change
   listen: 0.0.0.0:__POSTGRES_PORT__
   connect_address: __MY_IP__:__HOST_POSTGRES_PORT__
   data_dir: __POSTGRES_DATA_DIR__
