@@ -243,6 +243,10 @@ func runWALRestore(args []string) {
 		os.Exit(2)
 	}
 	name, dst := args[0], args[1]
+	if why := restoreRefused(name, dst); why != "" {
+		pkglog.Infof("wal-restore %s refused: %s", name, why)
+		os.Exit(1)
+	}
 	system, err := walSystemID(dst)
 	if err != nil {
 		pkglog.Warnf("wal-restore %s: system identifier: %v", name, err)
