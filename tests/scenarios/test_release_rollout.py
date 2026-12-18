@@ -100,8 +100,10 @@ def _wait_docker_healthy(container, timeout: float) -> float:
 @pytest.mark.parametrize("wait", ["healthy", "started"])
 @pytest.mark.parametrize("order", ["replicas-first", "primary-first"])
 def test_rollout_onto_release(request, cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password, order, wait):
-    # A recreated container takes its logs with it: each member's are saved
-    # first, kept when the case fails or with --keep-logs.
+    # A recreated container takes its logs with it: each member is stopped as
+    # FluxOS stops it (Docker's 10 s, then SIGKILL), its logs, shutdown
+    # included, saved, then it is recreated; kept when the case fails or with
+    # --keep-logs.
     replaced = RESULTS_DIR / f"replaced-{request.node.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
     passed = False
     try:
@@ -126,8 +128,13 @@ def _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images,
         for name in sequence:
             config["services"][name]["image"] = rollout_images[1]
             running_cluster.write_text(json.dumps(config))
-            save_member_logs(cluster._container(name), replaced / name)
             t_down = run.timeline.mark("redeploy", member=name)
+            old = cluster._container(name)
+            old.stop(timeout=10)
+            old.reload()
+            run.timeline.mark("stopped", member=name, exit_code=old.attrs["State"]["ExitCode"],
+                              seconds=round(time.time() - t_down, 1))
+            save_member_logs(old, replaced / name)
             subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", name],
                            cwd=project_dir, check=True, capture_output=True)
             if wait == "healthy":
