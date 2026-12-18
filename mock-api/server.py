@@ -17,6 +17,7 @@ _state: dict[str, Any] = {
     "delay_ms": 0,
     "error": False,
     "error_status": 500,
+    "public_spec": False,
 }
 _initial_nodes: list[dict[str, Any]] = []
 
@@ -70,7 +71,18 @@ async def app_specifications(app_name: str) -> dict[str, Any]:
     await asyncio.sleep(_state["delay_ms"] / 1000)
     if _state["error"]:
         raise HTTPException(status_code=_state["error_status"], detail="mock API error")
-    return {"status": "success", "data": {"name": app_name, "instances": int(os.environ.get("INITIAL_INSTANCE_COUNT", "3"))}}
+    spec = {"name": app_name, "version": 8, "instances": int(os.environ.get("INITIAL_INSTANCE_COUNT", "3"))}
+    if _state.get("public_spec"):
+        spec["compose"] = [{"name": "postgres"}]
+    else:
+        spec.update(enterprise="mock-encrypted-specification", compose=[])
+    return {"status": "success", "data": spec}
+
+
+@app.post("/admin/spec-public/{public}")
+async def set_spec_public(public: bool) -> dict[str, Any]:
+    _state["public_spec"] = public
+    return {"status": "ok", "public_spec": public}
 
 
 @app.post("/admin/set-nodes")
@@ -115,6 +127,7 @@ async def reset_state() -> dict[str, Any]:
     _state["delay_ms"] = 0
     _state["error"] = False
     _state["error_status"] = 500
+    _state["public_spec"] = False
     return {"status": "ok", "state": copy.deepcopy(_state)}
 
 

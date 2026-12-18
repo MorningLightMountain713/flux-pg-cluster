@@ -83,3 +83,25 @@ func TestInstanceCountRequiresMatchingSuccessfulSpecification(t *testing.T) {
 		})
 	}
 }
+
+func TestSpecEncryptedReadsTheEnterpriseField(t *testing.T) {
+	cases := []struct {
+		body string
+		want bool
+		err  bool
+	}{
+		{`{"status":"success","data":{"name":"app","version":8,"enterprise":"c2VjcmV0","compose":[]}}`, true, false},
+		{`{"status":"success","data":{"name":"app","version":8,"enterprise":"","compose":[{"name":"pg"}]}}`, false, false},
+		{`{"status":"success","data":{"name":"app","version":7,"compose":[{"name":"pg"}]}}`, false, false},
+		{`{"status":"success","data":{"name":"other","version":8,"enterprise":"c2VjcmV0"}}`, false, true},
+		{`{"status":"error","data":{}}`, false, true},
+	}
+	for _, c := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(c.body)) }))
+		got, err := New(srv.URL).SpecEncrypted(context.Background(), "app")
+		srv.Close()
+		if got != c.want || (err != nil) != c.err {
+			t.Errorf("%s: got %v %v", c.body, got, err)
+		}
+	}
+}

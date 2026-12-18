@@ -68,6 +68,10 @@ func runInit(args []string) {
 		}
 	}
 
+	if err := checkSpecPrivacy(cfg, false); err != nil {
+		pkglog.Fatalf("refusing to start: %v", err)
+	}
+
 	// Validate passwords for SQL safety (mirrors entrypoint.sh)
 	if strings.Contains(cfg.PostgresSuperuserPassword, "$") {
 		pkglog.Fatalf("POSTGRES_SUPERUSER_PASSWORD contains '$' which breaks Patroni's SQL")

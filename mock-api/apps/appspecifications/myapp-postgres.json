@@ -1,1 +1,1 @@
-{"status":"success","data":{"name":"myapp-postgres","instances":3}}
+{"status":"success","data":{"name":"myapp-postgres","version":8,"instances":3,"enterprise":"mock-encrypted-specification","compose":[]}}

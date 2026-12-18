@@ -52,6 +52,42 @@ func (c *Client) InstanceCount(ctx context.Context, appName string) (int, error)
 	return result.Data.Instances, nil
 }
 
+// SpecEncrypted reports whether the app's registered specification is
+// encrypted: an enterprise specification (version 8 or later), which the
+// public API serves with its compose withheld and its contents in the
+// encrypted enterprise field.
+func (c *Client) SpecEncrypted(ctx context.Context, appName string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.BaseURL+"/apps/appspecifications/"+url.PathEscape(appName), nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Cache-Control", "no-cache")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("app specifications status %d", resp.StatusCode)
+	}
+	var result struct {
+		Status string `json:"status"`
+		Data   struct {
+			Name       string `json:"name"`
+			Version    int    `json:"version"`
+			Enterprise string `json:"enterprise"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
+		return false, err
+	}
+	if result.Status != "success" || !strings.EqualFold(result.Data.Name, appName) || result.Data.Version < 1 {
+		return false, fmt.Errorf("missing or invalid specification for %s", appName)
+	}
+	return result.Data.Version >= 8 && result.Data.Enterprise != "", nil
+}
+
 type appLocationResp struct {
 	Status string `json:"status"`
 	Data   []struct {

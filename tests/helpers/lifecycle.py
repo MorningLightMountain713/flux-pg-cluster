@@ -18,7 +18,8 @@ def start_new_cluster(project_dir, compose_cmd):
         base.append(compose_cmd[i])
         i += 1
     result = subprocess.run(
-        base + ["run", "--rm", "--no-deps", "postgres-node1", "sh", "-ec",
+        # Without --no-deps: the Flux API (the mock) answers whether the spec is encrypted.
+        base + ["run", "--rm", "postgres-node1", "sh", "-ec",
                 'umask 077; openssl rand -hex 32 > /tmp/create-token; '
                 '/app/flux-agent create-cluster --confirm-new-cluster "$APP_NAME" '
                 '--operator-token-file /tmp/create-token'],

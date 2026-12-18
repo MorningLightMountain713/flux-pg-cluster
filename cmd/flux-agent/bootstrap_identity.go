@@ -602,6 +602,10 @@ func equalStrings(a, b []string) bool {
 
 func confirmFreshClusterWithPeers(cfg *config.Config) bool {
 	otherIPs := otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)
+	if err := checkSpecPrivacy(cfg, true); err != nil {
+		pkglog.Errorf("AUTOMATIC BOOTSTRAP BLOCKED: %v", err)
+		return false
+	}
 	api := fluxapi.New(cfg.FluxAPIURL)
 	cycles := cfg.BootstrapPeerConfirmCycles
 	if cycles < 1 {

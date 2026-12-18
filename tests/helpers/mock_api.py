@@ -41,6 +41,11 @@ class MockApiClient:
         )
         response.raise_for_status()
 
+    def set_spec_public(self, public: bool) -> None:
+        """Serve the app's specification public (in the clear) or encrypted (enterprise)."""
+        response = requests.post(f"{self.base_url}/admin/spec-public/{str(public).lower()}", timeout=10)
+        response.raise_for_status()
+
     def set_error(self, enabled: bool, status: int = 500) -> None:
         response = requests.post(
             f"{self.base_url}/admin/set-error",

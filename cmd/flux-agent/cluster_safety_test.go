@@ -195,6 +195,7 @@ esac
 
 func TestOperatorCreationRequiresConfirmationTokenAndEmptyData(t *testing.T) {
 	cfg := bootstrapTestConfig()
+	specAPI(t, cfg, true)
 	dir := t.TempDir()
 	dataDir := filepath.Join(dir, "pg18")
 	token := filepath.Join(t.TempDir(), "token")
@@ -233,6 +234,7 @@ func TestDisabledRecoveryDoesNotWriteForceNewHint(t *testing.T) {
 
 func TestOperatorTokenCannotBeReusedAfterConsumption(t *testing.T) {
 	cfg := bootstrapTestConfig()
+	specAPI(t, cfg, true)
 	token := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(token, []byte(strings.Repeat("x", 32)), 0600); err != nil {
 		t.Fatal(err)

@@ -434,6 +434,9 @@ func createCluster(cfg *config.Config, mount, dataDir, confirm, tokenFile string
 	if cfg.ExpectedSystemID != "" {
 		return errors.New("deployment already has an expected identity; restore it instead")
 	}
+	if err := checkSpecPrivacy(cfg, true); err != nil {
+		return err
+	}
 	if !directoryIsEmpty(mount) {
 		return errors.New("the PostgreSQL volume is not strictly empty; refusing reinitialization")
 	}
