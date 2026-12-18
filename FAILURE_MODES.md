@@ -90,7 +90,16 @@ description keys before its tag moves to this release.
   new segment: while such members remain, a replica away through two of
   their failovers in one segment waits for the next segment to be archived,
   or for its 15-minute re-clone.
-- Clients may connect without TLS; replication between members requires TLS.
+- The app must be an enterprise (encrypted) app: its specification holds the
+  database passwords and the passphrase every certificate of the cluster is
+  derived from. A member refuses to start from a public specification, and no
+  cluster is created from one.
+- Members talk over the internet, all with TLS from the cluster's own CA:
+  etcd requires a member certificate on every connection; Patroni's REST API
+  requires one for every write (restart, switchover, failover, reinitialize,
+  failsafe) once every member runs this release, and answers the members'
+  addresses until then; replication requires TLS and the replication password.
+- Clients may connect without TLS.
 - The members of one cluster should not share a failure domain: three members
   in one data centre survive a node, not the site.
 - etcd runs a 200 ms heartbeat and a 2 s election timeout, at least ten round

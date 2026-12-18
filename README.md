@@ -166,6 +166,8 @@ Key Points:
    ]
    ```
 
+   Deploy the app as an **enterprise (encrypted) app**. Its environment holds the database passwords and `SSL_PASSPHRASE`, from which every key and certificate of the cluster is derived; a member refuses to start, and no cluster is created, from a specification the Flux API serves in the clear.
+
    Normal startup never creates a PostgreSQL cluster. Follow [explicit creation and migration](CLUSTER_SAFETY.md) for new databases. Existing persistent deployments do not need a new ENV for rollout. Empty replacements verify the running cluster before cloning; an optional `EXPECTED_POSTGRES_SYSTEM_ID` adds an independent constraint. Without a surviving authenticated cluster or known identity, a replacement waits for recovery and never initializes a new database.
     
 
