@@ -47,6 +47,8 @@ def test_readiness_requires_writable_primary_and_direct_live_members(monkeypatch
         if nodes.index(node) < live_count else None
     ))
     monkeypatch.setattr(helpers.psycopg2, "connect", lambda **kwargs: nullcontext(Connection(writable)))
+    # A cluster whose replication mode lets it fail over; that check reads etcd in the containers.
+    monkeypatch.setattr(manager, "_failover_ready", lambda: True)
     now = [0]
     monkeypatch.setattr(helpers.time, "time", lambda: now[0])
     monkeypatch.setattr(helpers.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
