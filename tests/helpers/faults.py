@@ -22,6 +22,16 @@ TOOLS_IMAGE = "flux-pg-cluster-netns-tools"
 TOOLS_DOCKERFILE = Path(__file__).resolve().parents[1] / "runner" / "Dockerfile.netns"
 INTERFACE = "eth0"
 
+KILL_POSTMASTER = f"kill -9 $(head -1 $({DATA_DIR})/postmaster.pid)"
+STUCK_RECOVERY_WINDOW = 60
+# Polls for PostgreSQL's startup process, SIGSTOPs it and prints its pid; exits 1 after
+# STUCK_RECOVERY_WINDOW seconds. Anchored on the process title, so the polling shell, whose own
+# command line holds the pattern, never matches.
+STOP_NEXT_STARTUP_PROCESS = (
+    f"(end=$(($(date +%s) + {STUCK_RECOVERY_WINDOW})); while [ $(date +%s) -lt $end ]; do "
+    "p=$(pgrep -f '^postgres: .*startup') && kill -STOP $p && echo $p && exit 0; done; exit 1)"
+)
+
 
 def build_tools_image() -> None:
     subprocess.run(
@@ -105,9 +115,26 @@ class Faults:
 
     def kill_postmaster(self, container: str) -> None:
         """SIGKILL PostgreSQL's postmaster; Patroni keeps running."""
-        self.docker.containers.get(container).exec_run(
-            ["sh", "-c", f"kill -9 $(head -1 $({DATA_DIR})/postmaster.pid)"], user="postgres",
+        self.docker.containers.get(container).exec_run(["sh", "-c", KILL_POSTMASTER], user="postgres")
+
+    def crash_with_stuck_recovery(self, container: str) -> str:
+        """SIGKILL PostgreSQL's postmaster and SIGSTOP the startup process of the crash recovery
+        Patroni starts next, so that recovery never finishes. Returns the stopped pid, for
+        ``resume``; raises if no startup process appears within STUCK_RECOVERY_WINDOW seconds.
+
+        The catch is armed before the kill: a small database recovers within milliseconds."""
+        result = self.docker.containers.get(container).exec_run(
+            ["sh", "-c", f"{STOP_NEXT_STARTUP_PROCESS} & catch=$!; {KILL_POSTMASTER}; wait $catch"],
+            user="postgres",
         )
+        pid = result.output.decode().strip()
+        if result.exit_code != 0 or not pid.isdigit():
+            raise RuntimeError(f"no startup process appeared in {container} within {STUCK_RECOVERY_WINDOW}s")
+        return pid
+
+    def resume(self, container: str, pid: str) -> None:
+        """SIGCONT a process ``crash_with_stuck_recovery`` stopped."""
+        self.docker.containers.get(container).exec_run(["kill", "-CONT", pid], user="postgres")
 
     def kill(self, container: str) -> None:
         self.docker.containers.get(container).kill()

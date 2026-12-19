@@ -160,21 +160,13 @@ def test_primary_stuck_in_crash_recovery_fails_over_after_primary_start_timeout(
     leader = cluster.get_leader()
     node = node_for_member(leader)
     start_timeout = _start_timeout(cluster, node)
-    container = cluster._container(node)
     stopped = ""
     try:
         with MeasuredRun(cluster, pg_password, f"recovery-stuck-primary-{start_timeout}s") as run:
             run.extra["primary_start_timeout"] = start_timeout
             run.settle(10)
             t_fault = run.timeline.mark("fault", action="kill -9 postmaster, stop the startup process", member=leader)
-            faults.kill_postmaster(BASE_NODES[node].container_name)
-            deadline = time.time() + 60
-            while not stopped:
-                assert time.time() < deadline, "PostgreSQL's startup process never appeared"
-                stopped = container.exec_run(
-                    ["sh", "-c", "p=$(pgrep -f 'postgres: .*startup') && kill -STOP $p && echo $p"]
-                ).output.decode().strip()
-                time.sleep(0.2)
+            stopped = faults.crash_with_stuck_recovery(BASE_NODES[node].container_name)
             run.timeline.mark("startup process stopped", pid=stopped)
             run.wait_for_writes_after(t_fault, timeout=start_timeout + 600)
             run.timeline.mark("writes resumed")
@@ -182,7 +174,7 @@ def test_primary_stuck_in_crash_recovery_fails_over_after_primary_start_timeout(
             run.extra["leader_after"] = cluster.get_leader()
     finally:
         if stopped:
-            container.exec_run(["sh", "-c", f"kill -CONT {stopped}"])
+            faults.resume(BASE_NODES[node].container_name, stopped)
     _restore(cluster, faults, node)
     assert run.extra["leader_after"] not in (None, leader), "no other member took over"
     for result in run.results.values():
