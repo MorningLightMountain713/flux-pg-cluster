@@ -11,9 +11,18 @@ services:
       PGC_NET: "${PGC_NET:-172.20}"
     volumes:
       - ./mock-api/apps/location:/data:ro
+    # A member asks the mock whether the spec is encrypted as it starts.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/health', timeout=2)"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
 
   postgres-node1:
     ports: !reset []
+    depends_on:
+      mock-api:
+        condition: service_healthy
     environment:
       MY_IP: "${PGC_NET:-172.20}.0.10"
       POSTGRES_MAJOR: "${TEST_POSTGRES_MAJOR:-18}"
@@ -35,6 +44,9 @@ services:
 
   postgres-node2:
     ports: !reset []
+    depends_on:
+      mock-api:
+        condition: service_healthy
     environment:
       MY_IP: "${PGC_NET:-172.20}.0.11"
       POSTGRES_MAJOR: "${TEST_POSTGRES_MAJOR:-18}"
@@ -54,6 +66,9 @@ services:
 
   postgres-node3:
     ports: !reset []
+    depends_on:
+      mock-api:
+        condition: service_healthy
     environment:
       MY_IP: "${PGC_NET:-172.20}.0.12"
       POSTGRES_MAJOR: "${TEST_POSTGRES_MAJOR:-18}"
