@@ -20,6 +20,7 @@ from datetime import datetime
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.layout import DATA_DIR
 from tests.helpers.measure import MeasuredRun, node_for_member
 
 CLIENT_SLACK = 15  # reconnect, proxy poll and connect timeouts
@@ -115,6 +116,79 @@ def test_postmaster_crash(cluster, faults, pg_password, timers, synchronous):
         run.settle(10)
         run.extra["leader_after"] = cluster.get_leader()
     _restore(cluster, faults, node)
+    _check_rpo(run, synchronous)
+
+
+def _start_timeout(cluster, node: str) -> int:
+    env = dict(item.split("=", 1) for item in cluster._container(node).attrs["Config"]["Env"])
+    return int(env["PATRONI_MASTER_START_TIMEOUT"])
+
+
+def test_primary_that_cannot_restart_fails_over(cluster, faults, pg_password, timers, synchronous):
+    """§7 #2b: PostgreSQL dies on the primary and cannot start again (its control
+    file unreadable): Patroni gives up the leader lock as the start fails, so
+    another member takes over without waiting for primary_start_timeout."""
+    cluster.wait_for_healthy(expected_members=3, timeout=300)
+    leader = cluster.get_leader()
+    node = node_for_member(leader)
+    control = f"$({DATA_DIR})/global/pg_control"
+    try:
+        with MeasuredRun(cluster, pg_password, "unstartable-primary") as run:
+            run.settle(10)
+            t_fault = run.timeline.mark("fault", action="pg_control unreadable, kill -9 postmaster", member=leader)
+            cluster._container(node).exec_run(["sh", "-c", f"chmod 000 {control}"])
+            faults.kill_postmaster(BASE_NODES[node].container_name)
+            run.wait_for_writes_after(t_fault, timeout=600)
+            run.timeline.mark("writes resumed")
+            run.settle(10)
+            run.extra["leader_after"] = cluster.get_leader()
+    finally:
+        cluster._container(node).exec_run(["sh", "-c", f"chmod 600 {control}"])
+    _restore(cluster, faults, node)
+    assert run.extra["leader_after"] not in (None, leader), "no other member took over"
+    for result in run.results.values():
+        assert result.rto_seconds <= _failover_bound(timers), f"{result.writer} RTO {result.rto_seconds}s"
+    _check_rpo(run, synchronous)
+
+
+def test_primary_stuck_in_crash_recovery_fails_over_after_primary_start_timeout(cluster, faults, pg_password,
+                                                                                 timers, synchronous):
+    """§7 #2c: PostgreSQL dies on the primary and its crash recovery does not
+    finish (the startup process is stopped): Patroni waits primary_start_timeout,
+    then another member takes over."""
+    cluster.wait_for_healthy(expected_members=3, timeout=300)
+    leader = cluster.get_leader()
+    node = node_for_member(leader)
+    start_timeout = _start_timeout(cluster, node)
+    container = cluster._container(node)
+    stopped = ""
+    try:
+        with MeasuredRun(cluster, pg_password, f"recovery-stuck-primary-{start_timeout}s") as run:
+            run.extra["primary_start_timeout"] = start_timeout
+            run.settle(10)
+            t_fault = run.timeline.mark("fault", action="kill -9 postmaster, stop the startup process", member=leader)
+            faults.kill_postmaster(BASE_NODES[node].container_name)
+            deadline = time.time() + 60
+            while not stopped:
+                assert time.time() < deadline, "PostgreSQL's startup process never appeared"
+                stopped = container.exec_run(
+                    ["sh", "-c", "p=$(pgrep -f 'postgres: .*startup') && kill -STOP $p && echo $p"]
+                ).output.decode().strip()
+                time.sleep(0.2)
+            run.timeline.mark("startup process stopped", pid=stopped)
+            run.wait_for_writes_after(t_fault, timeout=start_timeout + 600)
+            run.timeline.mark("writes resumed")
+            run.settle(10)
+            run.extra["leader_after"] = cluster.get_leader()
+    finally:
+        if stopped:
+            container.exec_run(["sh", "-c", f"kill -CONT {stopped}"])
+    _restore(cluster, faults, node)
+    assert run.extra["leader_after"] not in (None, leader), "no other member took over"
+    for result in run.results.values():
+        assert result.rto_seconds >= start_timeout, f"{result.writer} RTO {result.rto_seconds}s: no wait"
+        bound = start_timeout + 2 * timers["loop_wait"] + PROMOTION_BOUND + CLIENT_SLACK
+        assert result.rto_seconds <= bound, f"{result.writer} RTO {result.rto_seconds}s, bound {bound}s"
     _check_rpo(run, synchronous)
 
 
