@@ -82,9 +82,16 @@ func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPl
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := ec.SetWithTTL(ctx, memberAdvertKey(cfg, cfg.MyName), v, 3*cfg.UpdateIntervalSeconds+10); err != nil {
+	if err := ec.SetWithTTL(ctx, memberAdvertKey(cfg, cfg.MyName), v, advertTTL(cfg)); err != nil {
 		pkglog.Warnf("advertise image: %v", err)
 	}
+}
+
+// advertTTL outlives the member's Patroni key by three agent cycles: a member
+// that stops leaves Patroni's member list before its advert expires, so a
+// member listed as running without an advert runs an image that writes none.
+func advertTTL(cfg *config.Config) int {
+	return cfg.PatroniTTL + 3*cfg.UpdateIntervalSeconds + 10
 }
 
 func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) (upgradeView, string, error) {

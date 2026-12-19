@@ -21,7 +21,9 @@ import (
 // certificate for the write endpoints (verify_client: optional; reads stay
 // open) and drops the address allowlist: an address on Flux is shared by every
 // app on the node. Until then, and with TLS off, the write endpoints answer
-// the members' addresses and this member's own agent.
+// the members' addresses and this member's own agent. Only members Patroni
+// lists as running count: a member that is down makes no calls, and a member
+// running without the advert runs an older image.
 
 // restClientCertFile marks that this member requires client certificates.
 const restClientCertFile = "/tmp/flux-rest-client-cert"
@@ -50,18 +52,20 @@ func patroniCtlSection(cfg *config.Config) string {
 	return "ctl:\n  certfile: " + patroni.ClientCertFile + "\n  keyfile: " + patroni.ClientKeyFile + "\n"
 }
 
-// everyMemberPresentsClientCert reports whether every voting member
-// advertises that it presents its certificate.
-func everyMemberPresentsClientCert(members []string, adverts map[string]memberAdvert) bool {
-	if len(members) == 0 {
-		return false
-	}
+// everyMemberPresentsClientCert reports whether every voting member that
+// Patroni lists as running advertises that it presents its certificate. known
+// is false when no voting member is listed: nothing is decided.
+func everyMemberPresentsClientCert(members []string, running map[string]bool, adverts map[string]memberAdvert) (want, known bool) {
 	for _, m := range members {
+		if !running[m] {
+			continue
+		}
+		known = true
 		if !adverts[m].RESTClientCert {
-			return false
+			return false, true
 		}
 	}
-	return true
+	return known, known
 }
 
 // reconcileRESTAccess applies the REST API access the members' adverts call
@@ -92,7 +96,20 @@ func reconcileRESTAccess(cfg *config.Config, ec *etcdmgr.Client) {
 			adverts[m.Name] = adv
 		}
 	}
-	want := everyMemberPresentsClientCert(members, adverts)
+	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	defer pc.Close()
+	c, err := pc.Cluster(ctx, "127.0.0.1")
+	if err != nil {
+		return
+	}
+	running := map[string]bool{}
+	for _, m := range c.Members {
+		running[m.Name] = true
+	}
+	want, known := everyMemberPresentsClientCert(members, running, adverts)
+	if !known {
+		return
+	}
 	if _, err := os.Stat("/etc/patroni/patroni.yml"); err != nil {
 		return
 	}

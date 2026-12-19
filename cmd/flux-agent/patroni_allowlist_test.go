@@ -63,16 +63,28 @@ func grepLine(text, needle string) string {
 
 func TestClientCertificatesRequiredOnlyOnceEveryMemberPresentsOne(t *testing.T) {
 	members := []string{"a", "b", "c"}
+	running := map[string]bool{"a": true, "b": true, "c": true}
 	all := map[string]memberAdvert{"a": {RESTClientCert: true}, "b": {RESTClientCert: true}, "c": {RESTClientCert: true}}
-	if !everyMemberPresentsClientCert(members, all) {
+	if want, known := everyMemberPresentsClientCert(members, running, all); !want || !known {
 		t.Fatal("every member presents one, yet none is required")
 	}
 	oldImage := map[string]memberAdvert{"a": {RESTClientCert: true}, "b": {RESTClientCert: true}} // c advertises nothing
-	if everyMemberPresentsClientCert(members, oldImage) {
-		t.Fatal("required while a member on an older image presents none")
+	if want, known := everyMemberPresentsClientCert(members, running, oldImage); want || !known {
+		t.Fatal("required while a running member on an older image presents none")
 	}
-	if everyMemberPresentsClientCert(nil, all) {
-		t.Fatal("required with no member read")
+	if _, known := everyMemberPresentsClientCert(nil, running, all); known {
+		t.Fatal("decided with no member read")
+	}
+}
+
+func TestAMemberThatIsDownKeepsCertificatesRequired(t *testing.T) {
+	members := []string{"a", "b", "c"}
+	adverts := map[string]memberAdvert{"a": {RESTClientCert: true}, "b": {RESTClientCert: true}} // c's advert expired
+	if want, known := everyMemberPresentsClientCert(members, map[string]bool{"a": true, "b": true}, adverts); !want || !known {
+		t.Fatal("a member that is down dropped the certificate requirement")
+	}
+	if _, known := everyMemberPresentsClientCert(members, map[string]bool{"x": true}, adverts); known {
+		t.Fatal("decided with no voting member running")
 	}
 }
 
@@ -103,6 +115,15 @@ func TestRootLayoutMemberDoesNotArchive(t *testing.T) {
 		b, _ := os.ReadFile(out)
 		if got := strings.Contains(string(b), "  parameters:\n    archive_mode: 'off'\n"); got != want {
 			t.Fatalf("%s: archive_mode off rendered=%v, want %v", dataDir, got, want)
+		}
+	}
+}
+
+func TestAnAdvertOutlivesTheMembersPatroniKey(t *testing.T) {
+	for _, c := range []config.Config{{PatroniTTL: 30, UpdateIntervalSeconds: 5}, {PatroniTTL: 20, UpdateIntervalSeconds: 30}} {
+		cfg := c
+		if got := advertTTL(&cfg); got <= cfg.PatroniTTL+cfg.UpdateIntervalSeconds {
+			t.Fatalf("advert TTL %d s does not outlive a Patroni key of %d s and a %d s cycle", got, cfg.PatroniTTL, cfg.UpdateIntervalSeconds)
 		}
 	}
 }
