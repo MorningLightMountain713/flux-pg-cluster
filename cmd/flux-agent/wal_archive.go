@@ -258,15 +258,23 @@ func runWALRestore(args []string) {
 			pkglog.Warnf("wal-restore %s from this member's archive: %v", name, err)
 			os.Exit(1)
 		}
+		clearRestoreMiss(restoreMissFile)
 		return
 	}
 	cfg := config.FromEnv()
 	if err := config.LoadClusterEnv(cfg); err != nil {
+		pkglog.Warnf("wal-restore %s: cluster configuration: %v", name, err)
 		os.Exit(1)
 	}
+	var answers []string
 	for _, peer := range restorePeers(cfg) {
 		data, err := fetchPeerWAL(cfg, peer, system, name)
-		if err != nil || data == nil {
+		if err != nil {
+			answers = append(answers, peer+": "+err.Error())
+			continue
+		}
+		if data == nil {
+			answers = append(answers, peer+": not held")
 			continue
 		}
 		if err := writeRestored(dst, data); err != nil {
@@ -274,9 +282,38 @@ func runWALRestore(args []string) {
 			os.Exit(1)
 		}
 		pkglog.Infof("wal-restore %s from %s's archive", name, peer)
+		clearRestoreMiss(restoreMissFile)
 		return
 	}
+	if firstRestoreMiss(restoreMissFile, name) {
+		pkglog.Infof("%s", restoreMissMessage(name, answers))
+	}
 	os.Exit(1)
+}
+
+// restoreMissFile names the last file no archive held. PostgreSQL asks for
+// the segment it waits on every few seconds; a miss is logged once per file.
+const restoreMissFile = "/tmp/flux-wal-restore-miss"
+
+// firstRestoreMiss records name as missed and reports whether it was not
+// already the last miss.
+func firstRestoreMiss(path, name string) bool {
+	if b, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(b)) == name {
+		return false
+	}
+	_ = os.WriteFile(path, []byte(name+"\n"), 0o600)
+	return true
+}
+
+func clearRestoreMiss(path string) { _ = os.Remove(path) }
+
+// restoreMissMessage says that no archive holds name, with each peer's answer;
+// PostgreSQL then reads pg_wal or streams.
+func restoreMissMessage(name string, answers []string) string {
+	if len(answers) == 0 {
+		return fmt.Sprintf("wal-restore %s: not in this member's archive, no peer to ask", name)
+	}
+	return fmt.Sprintf("wal-restore %s: not in this member's archive; peers: %s", name, strings.Join(answers, "; "))
 }
 
 // restorePeers is every peer whose member key Patroni's /cluster lists. A
@@ -336,6 +373,10 @@ func fetchPeerWAL(cfg *config.Config, peer, system, name string) ([]byte, error)
 	cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.PostgresSuperuserPassword)
 	out, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+			return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(strings.SplitN(string(exit.Stderr), "\n", 2)[0]))
+		}
 		return nil, err
 	}
 	text := strings.Join(strings.Fields(string(out)), "")

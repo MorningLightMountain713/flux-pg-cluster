@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,5 +141,35 @@ func TestOnlyWALFileNamesAreArchivedOrRestored(t *testing.T) {
 		if got := walFileName.MatchString(name); got != want {
 			t.Errorf("%q: %v, want %v", name, got, want)
 		}
+	}
+}
+
+func TestARestoreMissIsReportedOncePerFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "miss")
+	seg := "000000030000000000000005"
+	if !firstRestoreMiss(path, seg) {
+		t.Fatal("first miss not reported")
+	}
+	if firstRestoreMiss(path, seg) {
+		t.Fatal("the same file reported again while PostgreSQL waits on it")
+	}
+	if !firstRestoreMiss(path, "00000004.history") {
+		t.Fatal("a miss on another file not reported")
+	}
+	clearRestoreMiss(path)
+	if !firstRestoreMiss(path, "00000004.history") {
+		t.Fatal("a miss after a restore not reported")
+	}
+}
+
+func TestARestoreMissNamesEachPeersAnswer(t *testing.T) {
+	got := restoreMissMessage("000000030000000000000005", []string{"10.0.0.2: not held", "10.0.0.3: exit status 2: connection refused"})
+	for _, want := range []string{"000000030000000000000005", "10.0.0.2: not held", "10.0.0.3: exit status 2: connection refused"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("%q lacks %q", got, want)
+		}
+	}
+	if got := restoreMissMessage("000000030000000000000005", nil); !strings.Contains(got, "no peer to ask") {
+		t.Fatalf("%q", got)
 	}
 }
