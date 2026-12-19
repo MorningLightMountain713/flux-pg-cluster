@@ -22,10 +22,12 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
-    manager = item.funcargs.get("cluster")
     keep = item.config.getoption("--keep-logs")
-    if report.when != "call" or not (report.failed or keep) or manager is None:
+    if not ((report.when == "call" and (report.failed or keep)) or (report.when == "setup" and report.failed)):
         return
+    # A failed setup (a cluster that never became healthy) has no cluster
+    # fixture: its members are found by name all the same.
+    manager = item.funcargs.get("cluster") or ClusterManager(docker.from_env())
     # Preserve the evidence before fixtures remove disposable containers:
     # every member's whole docker log, supervisor logs and PostgreSQL log
     # directory under test-results/{failure,logs}-<test>/<member>/, and on a
