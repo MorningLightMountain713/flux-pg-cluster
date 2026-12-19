@@ -500,6 +500,22 @@ func TestSynchronousModeFollowsTheSpec(t *testing.T) {
 	}
 }
 
+func TestPrimaryStartTimeoutFollowsTheSpec(t *testing.T) {
+	cfg := recoveryTestConfig()
+	cfg.PatroniMasterStartTimeout = 60
+	raw, changed, err := mergePatroniRecoveryConfig(`{"primary_start_timeout": 300}`, cfg)
+	if err != nil || !changed {
+		t.Fatalf("%v %v", changed, err)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["primary_start_timeout"] != float64(60) {
+		t.Fatalf("a cluster storing another primary_start_timeout must take the spec's: %s", raw)
+	}
+}
+
 // A DCS config written by an earlier image carries the client-certificate
 // replication rule ahead of a plain-text one; the merge replaces both, so
 // replication is accepted only over TLS.

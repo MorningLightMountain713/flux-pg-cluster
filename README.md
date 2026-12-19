@@ -245,7 +245,7 @@ Key Points:
 | `PATRONI_LOOP_WAIT` | Patroni main loop interval (seconds); `PATRONI_LOOP_WAIT + 2 × PATRONI_RETRY_TIMEOUT` must not exceed `PATRONI_TTL` | `5` |
 | `PATRONI_RETRY_TIMEOUT` | Patroni DCS operation retry timeout (seconds) | `12` |
 | `PATRONI_MAX_LAG` | Maximum replication lag (bytes) a replica may have and still be eligible for leader election. Default 32 MB is generous enough to tolerate WAN jitter without excluding healthy replicas. | `33554432` |
-| `PATRONI_MASTER_START_TIMEOUT` | Seconds Patroni waits for the primary to start before considering a failover | `300` |
+| `PATRONI_MASTER_START_TIMEOUT` | Seconds Patroni lets a crashed primary's recovery run before failing over; applied to the cluster at every reconcile | `60` |
 | `PATRONI_MASTER_STOP_TIMEOUT` | Seconds Patroni waits for the primary to stop cleanly before forcibly terminating it | `300` |
 | `PATRONI_USE_SLOTS` | Whether the leader keeps a replication slot per member, so a member that restarts or rewinds finds the WAL it needs. A slot retains at most `max_slot_wal_keep_size` (2 GB) beyond `wal_keep_size` (1 GB), and Patroni drops the slot of a member gone from the cluster. | `true` |
 | `PATRONI_SYNCHRONOUS_MODE_STRICT` | When `true`, the primary **blocks all writes** if no synchronous replica is available instead of silently falling back to async. Only meaningful when `PATRONI_SYNCHRONOUS_MODE=true`. | `false` |

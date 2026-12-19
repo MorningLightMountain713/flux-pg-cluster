@@ -172,7 +172,7 @@ func FromEnv() *Config {
 		PatroniLoopWait:               envInt("PATRONI_LOOP_WAIT", 5),
 		PatroniRetryTimeout:           envInt("PATRONI_RETRY_TIMEOUT", 12),
 		PatroniMaxLag:                 envInt("PATRONI_MAX_LAG", 33554432),
-		PatroniMasterStartTimeout:     envInt("PATRONI_MASTER_START_TIMEOUT", 300),
+		PatroniMasterStartTimeout:     envInt("PATRONI_MASTER_START_TIMEOUT", 60),
 		PatroniMasterStopTimeout:      envInt("PATRONI_MASTER_STOP_TIMEOUT", 300),
 		PatroniUseSlots:               envBool("PATRONI_USE_SLOTS", true),
 		PatroniLogLevel:               env("PATRONI_LOG_LEVEL", "INFO"),

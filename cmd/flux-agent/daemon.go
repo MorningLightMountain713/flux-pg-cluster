@@ -481,7 +481,8 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 	root["synchronous_mode_strict"] = cfg.PatroniSynchronousModeStrict
 	root["synchronous_node_count"] = cfg.PatroniSynchronousNodeCount
 	setDefault("failsafe_mode", cfg.PatroniFailsafeMode)
-	setDefault("primary_start_timeout", cfg.PatroniMasterStartTimeout)
+	// How long a crash recovery may run before failover is the spec's too.
+	root["primary_start_timeout"] = cfg.PatroniMasterStartTimeout
 	setDefault("primary_stop_timeout", cfg.PatroniMasterStopTimeout)
 
 	postgresql, ok := root["postgresql"].(map[string]interface{})
