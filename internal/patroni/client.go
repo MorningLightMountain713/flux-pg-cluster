@@ -229,3 +229,25 @@ func (c *Client) Reinitialize(ctx context.Context, ip string) error {
 	}
 	return nil
 }
+
+// Switchover asks the Patroni at ip to hand leadership from leader to
+// candidate (POST /switchover); Patroni answers 200 once it has.
+func (c *Client) Switchover(ctx context.Context, ip, leader, candidate string) error {
+	url := fmt.Sprintf("%s://%s:%d/switchover", c.Scheme, ip, c.Port)
+	body := fmt.Sprintf(`{"leader": %q, "candidate": %q}`, leader, candidate)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("switchover: %d %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}

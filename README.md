@@ -55,11 +55,17 @@ If `pg_upgrade --check` refuses the cluster (for example a column of a `reg*`
 type), the upgrade aborts, every member starts the old major again, and the
 attempt is repeated after 6 hours. Writes stop for about 30–80 s.
 
-A new cluster keeps its data in `pg<major>/` inside the PostgreSQL volume, so a
-major upgrade links a sibling directory on the same filesystem. A cluster
-created before 2.0.0 keeps its data at the volume's root until its first major
-upgrade, which moves it into `pg<major>/` by renames, recorded in a journal so
-an interruption resumes.
+A cluster keeps its data in `pg<major>/` inside the PostgreSQL volume, beside
+its WAL archive, so a major upgrade links a sibling directory on the same
+filesystem. A cluster created before 2.0.0 holds its data at the volume's
+root, where a member archives nothing. Once every member runs this release,
+the membership is stable and the cluster is healthy, the members move into
+`pg<major>/` one at a time: replicas first, then the primary after a
+switchover to a moved standby. The move renames files on one filesystem,
+recorded in a journal, so a member stopped part way finishes it at its next
+start. A major upgrade begins only once every member has moved. An image older
+than this release does not read the moved layout: a member rolled back to it
+stays down without touching its data until this release is deployed again.
 
 ### pgvector
 
@@ -436,10 +442,19 @@ postgresql://postgres:[PASSWORD]@localhost:[HOST_POSTGRES_PORT]/[POSTGRES_DB]
 
 ### Patroni REST API
 
-Access the Patroni REST API at `http://localhost:8008` to:
-- View cluster status: `GET /cluster`
-- Check member status: `GET /`
-- Trigger failover: `POST /failover`
+Each member serves Patroni's REST API on port 8008, over TLS when
+`SSL_ENABLED=true`. Reads (`GET /cluster`, `GET /patroni`, `GET /health`) are
+open. Writes (restart, reinitialize, switchover, failover, config, failsafe)
+require a client certificate from the cluster's CA once every running member
+runs this release; while a running member is on an older image, or with TLS
+off, they answer the members' addresses only. Every member presents its own
+certificate on these calls.
+
+While etcd has no quorum the primary keeps running as long as every member
+accepts its `POST /failsafe` each loop (Patroni failsafe mode, on by default).
+The image patches Patroni (`patches/patroni/`) so that a request lost on a
+slow or lossy link is asked again, but only until the replicas could take
+over: the primary always stops first.
 
 ## Files Overview
 
@@ -500,7 +515,8 @@ docker CLI, compose and buildx:
 | `test_measured_failover` | RTO and lost writes when the primary is killed, its postmaster crashes, it is switched over or partitioned |
 | `test_network_matrix` (`--network-matrix`) | leader changes, write latency and failover across RTT 1–300 ms and loss 0–5 % |
 | `test_etcd_space` (`--etcd-env ETCD_QUOTA_BACKEND_BYTES=…`) | compaction under rewritten history; NOSPACE and its recovery |
-| `test_release_rollout` (`--rollout-from-image`) | a release rolled onto a running cluster, member by member |
+| `test_release_rollout` (`--rollout-from-image`) | a release rolled onto a running cluster, member by member; the layout conversion that follows, a member stopped part way through its move, and a rollback to the earlier image afterwards |
+| `test_failsafe`, `_one_sided`, `_after_replacement` | the primary through an etcd outage on slow lossy links, cut off from etcd while its replicas keep it (no replica promotes before it stops), and after a member was replaced |
 | `test_major_upgrade`, `_from_production`, `_refused` | in-place major upgrades, from both layouts, and a refused one |
 | `test_consistency` (`--elle-seconds`) | Elle checks a list-append history recorded under random faults for snapshot isolation |
 | the remaining `test_*` | bootstrap, replacement, identity, placement and recovery safety |

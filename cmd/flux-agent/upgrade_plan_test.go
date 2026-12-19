@@ -223,3 +223,13 @@ func TestLSNsCompareAcrossTheirHighWord(t *testing.T) {
 		t.Error("an empty LSN must not compare")
 	}
 }
+
+func TestUpgradeWaitsForEveryMemberToLeaveTheRoot(t *testing.T) {
+	v := readyView("node-a", true)
+	a := v.Adverts["node-c"]
+	a.RootLayout = true
+	v.Adverts["node-c"] = a
+	if act, why := decideUpgrade(v); act != actNone || why == "" {
+		t.Fatalf("began while node-c's data is at the root, got %q", act)
+	}
+}

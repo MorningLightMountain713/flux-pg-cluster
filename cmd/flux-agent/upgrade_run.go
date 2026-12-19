@@ -76,7 +76,8 @@ func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client) bool {
 
 func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) {
 	v, err := encodeEtcdJSON(memberAdvert{Version: version, Majors: availablePostgresMajors(postgresRoot),
-		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.SSLEnabled})
+		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.SSLEnabled,
+		LayoutConvert: true, RootLayout: rootLayout()})
 	if err != nil {
 		return
 	}
@@ -422,25 +423,22 @@ func setPatroniPause(cfg *config.Config, ec *etcdmgr.Client, pause bool) error {
 	return ec.Set(ctx, patroniConfigKey(cfg), string(encoded))
 }
 
-// upgradeLeader stops the leader's Patroni, moves a root cluster into the
-// versioned layout, checks the new major against it and links it. Everything
-// before the link aborts cleanly; a failure from the link on is recorded and
-// starts nothing.
+// upgradeLeader stops the leader's Patroni, checks the new major against the
+// old data directory and links it. An upgrade begins only once every member
+// runs the versioned layout. Everything before the link aborts cleanly; a
+// failure from the link on is recorded and starts nothing.
 func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
 	r := *v.Record
 	if r.Step == stepUpgrading {
 		return setStep(cfg, ec, raw, r, stepFailed, "the leader restarted while linking; the kept replica holds the old data")
 	}
+	if rootLayout() {
+		return setStep(cfg, ec, raw, r, stepAborted, "this member's data is still at the volume's root")
+	}
 	if err := stopPatroni(); err != nil {
 		return err
 	}
-	oldDir, err := moveRootCluster(postgresMount, r.From)
-	if err != nil {
-		return setStep(cfg, ec, raw, r, stepAborted, "move into the versioned layout: "+err.Error())
-	}
-	if oldDir == "" {
-		oldDir = newDataDir(postgresMount, r.From)
-	}
+	oldDir := newDataDir(postgresMount, r.From)
 	// The old directory stays the active one until the new major is linked,
 	// so a restart part way finds its data while both directories exist.
 	if err := atomicWrite(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(oldDir)+"\n")); err != nil {
@@ -472,7 +470,7 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	}
 	r2 := r
 	r2.Step, r2.Updated = stepUpgrading, time.Now().Unix()
-	raw, err = writeRecord(cfg, ec, raw, r2)
+	raw, err := writeRecord(cfg, ec, raw, r2)
 	if err != nil {
 		return err
 	}

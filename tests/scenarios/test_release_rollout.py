@@ -21,9 +21,10 @@ import shutil
 import subprocess
 import time
 
+import docker
 import pytest
 
-from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL, NODE_IMAGE, ip
+from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL, NODE_IMAGE
 from tests.helpers.evidence import save_member_logs
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import MeasuredRun, node_for_member
@@ -158,3 +159,255 @@ def _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images,
     assert '"version":"3.6.' in run.extra["etcd_cluster_version"].replace(" ", "")
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+
+
+ROOT = "/var/lib/postgresql/data"
+
+
+def _sh(cluster, node: str, script: str) -> str:
+    """The script's output; empty while the member's container is not running."""
+    try:
+        return cluster._container(node).exec_run(["sh", "-c", script]).output.decode(errors="replace").strip()
+    except docker.errors.APIError:
+        return ""
+
+
+def _system_id(cluster, node: str, timeout: int = 180) -> str:
+    """The member's PostgreSQL system identifier, once its Patroni answers."""
+    deadline = time.time() + timeout
+    while not (found := cluster.get_pg_system_id(node)):
+        assert time.time() < deadline, f"{node}'s Patroni did not answer"
+        time.sleep(2)
+    return found
+
+
+@pytest.mark.timeout(3600)
+def test_rollout_converts_the_layout(request, cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password):
+    """Production's clusters hold their data at the volume's root. Once every
+    member runs the release, each moves into pg<major>/ in turn (one killed in
+    the middle of its turn and started again), every member archives, and no
+    acknowledged write is lost."""
+    replaced = RESULTS_DIR / f"replaced-{request.node.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password,
+             "replicas-first", "healthy", replaced)
+    major = _sh(cluster, "postgres-node1", f"cat {ROOT}/PG_VERSION {ROOT}/pg*/PG_VERSION 2>/dev/null | head -1")
+    assert major.isdigit(), major
+
+    killed = None
+    with MeasuredRun(cluster, pg_password, "layout-conversion") as run:
+        run.settle(10)
+        deadline = time.time() + 1500
+        while True:
+            if killed is None:
+                for n in BASE_NODES:
+                    log = _sh(cluster, n, "cat /var/log/supervisor/updater.out.log")
+                    if "LAYOUT CONVERSION" in log and "conversion lease released" not in log:
+                        killed = n
+                        run.timeline.mark("killed while converting", member=n, moved="layout: moved" in log)
+                        cluster._container(n).kill()
+                        time.sleep(3)
+                        cluster._container(n).start()
+                        break
+            at_root = [n for n in BASE_NODES if _sh(cluster, n, f"test -f {ROOT}/PG_VERSION && echo root") == "root"]
+            if not at_root:
+                break
+            assert time.time() < deadline, f"{at_root} still hold their data at the root"
+            time.sleep(1 if killed is None else 5)
+        cluster.wait_for_healthy(expected_members=3, timeout=600)
+        run.wait_for_writes_after(time.time(), timeout=300)
+        run.settle(20)
+    assert killed is not None, "no member was seen converting: the case proves nothing"
+    # A member starts its conversion only while its data is at the root.
+    for n in BASE_NODES:
+        assert "LAYOUT CONVERSION" in _sh(cluster, n, "cat /var/log/supervisor/updater.out.log"), \
+            f"{n} never converted: the case proves nothing for it"
+    _assert_converted(cluster, run, major, _system_id(cluster, "postgres-node1"))
+
+
+def _wait_until_none_at_root(cluster, timeout: int) -> None:
+    deadline = time.time() + timeout
+    while at_root := [n for n in BASE_NODES if _sh(cluster, n, f"test -f {ROOT}/PG_VERSION && echo root") == "root"]:
+        assert time.time() < deadline, f"{at_root} still hold their data at the root"
+        time.sleep(5)
+
+
+def _assert_converted(cluster, run, major: str, system_id: str) -> None:
+    """Every member runs from pg<major>/ as the same cluster, archives, and no
+    acknowledged write was lost."""
+    for result in run.results.values():
+        assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+    cluster.exec_sql("SELECT pg_switch_wal()")
+    for n in BASE_NODES:
+        assert _sh(cluster, n, f"test -f {ROOT}/pg{major}/PG_VERSION && echo yes") == "yes", f"{n} is not in pg{major}/"
+        assert _system_id(cluster, n) == system_id, f"{n} changed identity"
+        assert _sh(cluster, n, "runuser -u postgres -- psql -XAt -h /var/run/postgresql -c 'SHOW archive_mode'") == "always", n
+    deadline = time.time() + 180
+    while not all(_sh(cluster, n, f"ls {ROOT}/wal-archive/*/ 2>/dev/null | grep -c '^[0-9A-F]\\{{24\\}}$'") not in ("", "0")
+                  for n in BASE_NODES):
+        assert time.time() < deadline, "a converted member archives nothing"
+        time.sleep(10)
+
+
+# What a member stopped between two renames of its move leaves on its volume:
+# the journal naming the target, and the entries before the stop (the agent
+# renames them in byte order) already inside it.
+HALF_MOVE = f"""
+cd {ROOT}
+test -f PG_VERSION
+major=$(cat PG_VERSION)
+echo "pg$major" > .flux-layout-move
+mkdir "pg$major"
+chown --reference=. "pg$major"
+chmod 700 "pg$major"
+ls -A | grep -vx -e .flux-layout-move -e "pg$major" | LC_ALL=C sort > /tmp/entries
+total=$(wc -l < /tmp/entries)
+head -n $((total / 2)) /tmp/entries | while IFS= read -r entry; do mv -- "$entry" "pg$major/"; done
+echo "moved $((total / 2)) of $total entries"
+"""
+
+
+@pytest.mark.timeout(3600)
+def test_rollout_finishes_an_interrupted_move(request, cluster, docker_client, project_dir, compose_cmd, running_cluster,
+                                               rollout_images, pg_password):
+    """A member stopped part-way through moving into pg<major>/ finishes the
+    move when it next starts, and rejoins as the same cluster."""
+    replaced = RESULTS_DIR / f"replaced-{request.node.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password,
+             "replicas-first", "healthy", replaced)
+    system_id = _system_id(cluster, "postgres-node1")
+    major = _sh(cluster, "postgres-node1", f"cat {ROOT}/PG_VERSION {ROOT}/pg*/PG_VERSION 2>/dev/null | head -1")
+    assert major.isdigit(), major
+
+    with MeasuredRun(cluster, pg_password, "interrupted-move") as run:
+        run.settle(5)
+        # A replica that has not begun its own conversion: while it is down the
+        # cluster is not healthy, so no other member begins one.
+        target = None
+        deadline = time.time() + 300
+        while target is None:
+            for n in BASE_NODES:
+                info = cluster.patroni_status(n) or {}
+                if (info.get("role") == "replica"
+                        and _sh(cluster, n, f"test -f {ROOT}/PG_VERSION && echo root") == "root"
+                        and "LAYOUT CONVERSION" not in _sh(cluster, n, "cat /var/log/supervisor/updater.out.log")):
+                    target = n
+                    break
+            else:
+                assert time.time() < deadline, "no replica was left at the root: the case proves nothing"
+                time.sleep(1)
+        container = cluster._container(target)
+        container.stop(timeout=10)
+        run.timeline.mark("stopped before converting", member=target)
+        moved = docker_client.containers.run(
+            container.image, entrypoint=["sh", "-ec", HALF_MOVE], user="root",
+            volumes_from=[container.id], remove=True, network_mode="none",
+        ).decode(errors="replace").strip()
+        run.timeline.mark("half moved", member=target, detail=moved)
+        container.start()
+        try:
+            _wait_docker_healthy(container, timeout=600)
+        except TimeoutError:
+            pytest.fail(f"{target} did not start from its half-moved volume: {moved}")
+        _wait_until_none_at_root(cluster, 1500)
+        cluster.wait_for_healthy(expected_members=3, timeout=600)
+        run.wait_for_writes_after(time.time(), timeout=300)
+        run.settle(20)
+    logs = container.logs().decode(errors="replace")
+    assert f"finished moving the cluster into {ROOT}/pg{major}" in logs, f"{target} did not finish its move: {moved}"
+    assert "LAYOUT CONVERSION" not in _sh(cluster, target, "cat /var/log/supervisor/updater.out.log"), \
+        f"{target} converted on its own: the case proves nothing"
+    assert _sh(cluster, target, f"test -e {ROOT}/.flux-layout-move && echo left") == "", f"{target} kept its journal"
+    _assert_converted(cluster, run, major, system_id)
+
+
+def _redeploy(cluster, project_dir, compose_cmd, running_cluster, run, name: str, image: str) -> None:
+    config = json.loads(running_cluster.read_text())
+    config["services"][name]["image"] = image
+    running_cluster.write_text(json.dumps(config))
+    run.timeline.mark("redeploy", member=name, image=image[:19])
+    cluster._container(name).stop(timeout=10)
+    subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", name],
+                   cwd=project_dir, check=True, capture_output=True)
+
+
+def _pg_tree(cluster, docker_client, name: str) -> str:
+    """The member's data directory, listed from its volumes whether or not
+    the member runs: every name two levels down."""
+    container = cluster._container(name)
+    return docker_client.containers.run(
+        "alpine", ["sh", "-c", f"cd {ROOT} && find . -maxdepth 2 | LC_ALL=C sort"],
+        volumes_from=[container.id], remove=True, network_mode="none",
+    ).decode(errors="replace")
+
+
+@pytest.mark.timeout(5400)
+def test_rollback_after_conversion_keeps_the_data(request, cluster, docker_client, project_dir, compose_cmd,
+                                                   running_cluster, rollout_images, pg_password):
+    """An image released before the conversion, deployed onto a converted
+    member, never runs PostgreSQL on anything but the cluster's data and leaves
+    pg<major>/ as it was; the release deployed again takes the member back
+    from its own data. Rolling back every member stops the cluster and loses
+    no acknowledged write."""
+    replaced = RESULTS_DIR / f"replaced-{request.node.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password,
+             "replicas-first", "healthy", replaced)
+    _wait_until_none_at_root(cluster, 1500)
+    cluster.wait_for_healthy(expected_members=3, timeout=600)
+    system_id = _system_id(cluster, "postgres-node1")
+    major = _sh(cluster, "postgres-node1", f"cat {ROOT}/pg*/PG_VERSION 2>/dev/null | head -1")
+    assert major.isdigit(), major
+    old_image, new_image = rollout_images
+
+    def identities() -> dict:
+        return {n: cluster.get_pg_system_id(n) for n in BASE_NODES
+                if cluster._container(n).attrs["State"]["Running"]}
+
+    with MeasuredRun(cluster, pg_password, "rollback-one") as run:
+        run.settle(10)
+        replica = next(n for n in BASE_NODES if node_for_member(cluster.get_leader()) != n)
+        _redeploy(cluster, project_dir, compose_cmd, running_cluster, run, replica, old_image)
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            container = cluster._container(replica)
+            container.reload()
+            run.timeline.mark("rolled-back member", member=replica, state=container.attrs["State"]["Status"],
+                              restarts=container.attrs["RestartCount"])
+            got = identities()
+            assert all(v in (None, system_id) for v in got.values()), f"a member runs another cluster: {got}"
+            time.sleep(15)
+        cluster._container(replica).stop(timeout=10)
+        save_member_logs(cluster._container(replica), replaced / f"{replica}-on-the-earlier-image")
+        before = _pg_tree(cluster, docker_client, replica)
+        run.extra["rolled_back_tree"] = before
+        assert f"./pg{major}/PG_VERSION" in before, before
+        assert "\n./PG_VERSION\n" not in f"\n{before}", f"{replica} created a cluster at the root:\n{before}"
+        _redeploy(cluster, project_dir, compose_cmd, running_cluster, run, replica, new_image)
+        cluster.wait_for_healthy(expected_members=3, timeout=600)
+        run.wait_for_writes_after(time.time(), timeout=300)
+        run.settle(20)
+    for result in run.results.values():
+        assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+    assert _system_id(cluster, replica) == system_id
+
+    with MeasuredRun(cluster, pg_password, "rollback-all") as run:
+        run.settle(10)
+        for n in BASE_NODES:
+            _redeploy(cluster, project_dir, compose_cmd, running_cluster, run, n, old_image)
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            got = identities()
+            assert all(v in (None, system_id) for v in got.values()), f"a member runs another cluster: {got}"
+            time.sleep(15)
+        for n in BASE_NODES:
+            cluster._container(n).stop(timeout=10)
+            tree = _pg_tree(cluster, docker_client, n)
+            run.extra[f"tree_{n}"] = tree
+            assert f"./pg{major}/PG_VERSION" in tree and "\n./PG_VERSION\n" not in f"\n{tree}", f"{n}:\n{tree}"
+        for n in BASE_NODES:
+            _redeploy(cluster, project_dir, compose_cmd, running_cluster, run, n, new_image)
+        cluster.wait_for_healthy(expected_members=3, timeout=900)
+        run.wait_for_writes_after(time.time(), timeout=600)
+        run.settle(20)
+    for result in run.results.values():
+        assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+    assert identities() == {n: system_id for n in BASE_NODES}

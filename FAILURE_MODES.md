@@ -44,7 +44,7 @@ of the two returns.
 | Primary partitioned from its peers, clients still reach it | it cannot confirm writes, so it acknowledges none; the others promote one of them | ~32 s | none |
 | One replica lost | writes continue on the other; the lost member clones or catches up on return | none | none |
 | Slow or lossy links between members (1–300 ms RTT, up to 5 % loss) | no false failovers; a commit waits one round trip to the nearest replica | 33–46 s on failover | none |
-| etcd loses quorum while every member still runs (etcd links cut, every member up) | the primary keeps taking writes as long as every member answers it each loop (Patroni failsafe); a member whose answer is lost is asked again until the members' last acknowledgement could expire; failover is impossible until etcd returns | none (300 ms RTT and 5 % loss included) | restore etcd |
+| etcd loses quorum while every member still runs (etcd links cut, every member up) | the primary keeps taking writes as long as every member answers it each loop (Patroni failsafe); a member whose answer is lost is asked again until the members' last acknowledgement could expire, and the primary stops before any replica could take over; a member whose Patroni is not running demotes the primary at once; failover is impossible until etcd returns | none (300 ms RTT and 5 % loss included) | restore etcd |
 | etcd out of space (`NOSPACE`) | PostgreSQL keeps taking writes; leader changes are impossible until etcd is recovered | none | recover etcd ([cluster safety](CLUSTER_SAFETY.md)) |
 | A replica too far behind (its WAL recycled on the leader) | the leader keeps the WAL members need (replication slots, up to 2 GB, plus the last 1 GB); older WAL is restored from the member's own or a peer's archive (each member archives the WAL it writes or receives, up to 2 GB); a replica that still cannot stream for 15 minutes while the leader runs is cloned again from the leader. The wait is not shortened when the leader reports the WAL removed: a segment still being written is archived once it completes and the replica then restores it, where a re-clone copies the whole database | none | none |
 | A replica away through several failovers | each promoted member starts a new WAL segment at once, so no two timeline switches share a segment (a walsender serves an old timeline's end only from the next timeline's segment); the returning replica streams from the leader | none | none |
@@ -81,11 +81,29 @@ this release moves the cluster to quorum commit as it starts, and
 `waitHealthy:true` closes the remaining window. Every existing app takes both
 description keys before its tag moves to this release.
 
+A cluster created before this release holds its data at the volume's root,
+where a member does not archive WAL. Once every member runs this release, the
+Flux membership is stable and the cluster is healthy, the members move their
+data into `pg<major>/` one at a time, under a lease in etcd: replicas first,
+each restarting PostgreSQL once (no outage); then the primary switches over
+to a moved standby (an outage of a few seconds) and moves as a replica. The move renames files on
+one filesystem and copies nothing; a member stopped part-way finishes it when
+it next starts. Each member archives once it has moved. An image released
+before this one does not read the moved layout: a member rolled back to it
+stays down without touching its data (the others keep the cluster running),
+and deploying this release again brings it back from its own data. Rolling
+every member back stops the cluster until this release is deployed again; no
+acknowledged write is lost.
+A major upgrade begins only once every member has moved.
+
 ## Limits
 
 - WAL older than the leader's retention and every member's archive (2 GB
   each, `WAL_ARCHIVE_MAX_BYTES`): a member that needs it is cloned again in
   full.
+- A member that still holds its data at the volume's root archives nothing:
+  until it has moved, a replica that needs WAL the leader no longer holds is
+  cloned again in full.
 - A member on an image released before this one promotes without starting a
   new segment: while such members remain, a replica away through two of
   their failovers in one segment waits for the next segment to be archived,
@@ -97,8 +115,9 @@ description keys before its tag moves to this release.
 - Members talk over the internet, all with TLS from the cluster's own CA:
   etcd requires a member certificate on every connection; Patroni's REST API
   requires one for every write (restart, switchover, failover, reinitialize,
-  failsafe) once every member runs this release, and answers the members'
-  addresses until then; replication requires TLS and the replication password.
+  failsafe) once every running member runs this release (a member that is down
+  changes nothing), and answers the members' addresses while a running member
+  is on an older image; replication requires TLS and the replication password.
 - Clients may connect without TLS.
 - The members of one cluster should not share a failure domain: three members
   in one data centre survive a node, not the site.

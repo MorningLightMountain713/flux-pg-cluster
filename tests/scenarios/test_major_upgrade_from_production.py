@@ -3,8 +3,8 @@
 The cluster starts on ``--rollout-from-image`` (production's image), whose
 data sits at the volume's mount root. Each member is then recreated on the
 image under test with ``POSTGRES_MAJOR`` set to the target, in one step. The
-agents move the root cluster into the versioned layout and upgrade it; the
-checks are test_major_upgrade's.
+members move their data into the versioned layout one at a time, and only then
+does the cluster upgrade; the checks are test_major_upgrade's.
 """
 from __future__ import annotations
 

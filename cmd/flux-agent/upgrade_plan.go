@@ -76,6 +76,10 @@ type memberAdvert struct {
 	// RESTClientCert: this member presents its certificate to Patroni's REST
 	// API, so the others may require one for the write endpoints.
 	RESTClientCert bool `json:"rest_client_cert,omitempty"`
+	// LayoutConvert: this member converts a root-layout cluster in place
+	// (layout_convert.go); RootLayout: its data is still at the root.
+	LayoutConvert bool `json:"layout_convert,omitempty"`
+	RootLayout    bool `json:"root_layout,omitempty"`
 }
 
 // upgradeView is one member's observation of the cluster for one cycle.
@@ -275,6 +279,12 @@ func upgradeBlocked(v upgradeView) string {
 		// member is redeployed during it.
 		if a.Target != v.Plan.UpgradeTo {
 			return fmt.Sprintf("%s's spec does not yet ask for PostgreSQL %s", m, v.Plan.UpgradeTo)
+		}
+		// A member holds its data at the root until its layout conversion has
+		// moved it; the conversion stops its Patroni, so the upgrade begins
+		// only once every member runs the versioned layout.
+		if a.RootLayout {
+			return fmt.Sprintf("%s has not yet moved its data into the versioned layout", m)
 		}
 	}
 	return ""
