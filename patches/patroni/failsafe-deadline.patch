@@ -1,5 +1,28 @@
+diff --git a/patroni/global_config.py b/patroni/global_config.py
+index 8c5e968a..b62d2fa6 100644
+--- a/patroni/global_config.py
++++ b/patroni/global_config.py
+@@ -170,6 +170,18 @@ class GlobalConfig(types.ModuleType):
+         ret = parse_int(self.get(name), base_unit)
+         return default if ret is None else ret
+ 
++    @property
++    def failsafe_request_timeout(self) -> int:
++        """Seconds a ``POST /failsafe`` attempt may take to connect, and as many to read, from the global
++        configuration; at least 1, 2 by default."""
++        return max(1, self.get_int('failsafe_request_timeout', 2))
++
++    @property
++    def failsafe_margin(self) -> int:
++        """Seconds kept between a failsafe primary's next decision and the earliest leader race, from the global
++        configuration; at least 0, 2 by default."""
++        return max(0, self.get_int('failsafe_margin', 2))
++
+     @property
+     def min_synchronous_nodes(self) -> int:
+         """The minimum number of synchronous nodes based on whether ``synchronous_mode_strict`` is enabled or not."""
 diff --git a/patroni/ha.py b/patroni/ha.py
-index be16f056..35f8278d 100644
+index be16f056..7ca1c6a3 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
 @@ -10,7 +10,9 @@ import uuid
@@ -13,7 +36,7 @@ index be16f056..35f8278d 100644
  
  from . import global_config, psycopg, thread_pool
  from .__main__ import Patroni
-@@ -106,11 +108,31 @@ class _FailsafeResponse(NamedTuple):
+@@ -106,11 +108,39 @@ class _FailsafeResponse(NamedTuple):
      :ivar member_name: member name.
      :ivar accepted: ``True`` if the member agrees that the current primary will continue running, ``False`` otherwise.
      :ivar lsn: absolute position of received/replayed location in bytes.
@@ -26,10 +49,18 @@ index be16f056..35f8278d 100644
 +    answered: bool = True
 +
 +
-+# Seconds kept between the last failsafe retry and the earliest moment a replica may start a leader race.
-+FAILSAFE_DEADLINE_MARGIN = 2
-+# Seconds a failsafe request may take with its default limits: 2 to connect and 2 to read, attempted twice.
-+FAILSAFE_REQUEST_LONGEST = 8
++class _FailsafeRound(NamedTuple):
++    """The ``POST /failsafe`` requests of one round, one task per member on the global thread pool.
++
++    :ivar start: monotonic time the round began: a member that accepts it stays out of the leader race until ``ttl``
++        after it.
++    :ivar futures: each member's final answer, by member name.
++    :ivar stop: set to end the attempts still to come.
++    """
++
++    start: float
++    futures: Dict[str, 'concurrent.futures.Future[_FailsafeResponse]']
++    stop: Event
 +
 +
 +def _connection_refused(e: Optional[BaseException]) -> bool:
@@ -45,16 +76,18 @@ index be16f056..35f8278d 100644
  
  
  class Failsafe(object):
-@@ -254,6 +276,8 @@ class Ha(object):
+@@ -254,6 +284,10 @@ class Ha(object):
          self._leader_expiry = float('-inf')
          self._leader_expiry_lock = RLock()
          self._failsafe = Failsafe(patroni.dcs)
 +        # Start of the last failsafe round that every member accepted; valid while the failsafe mode is active.
 +        self._failsafe_round_start = float('-inf')
++        # The round started before this cycle's DCS read, while the failsafe mode keeps the primary.
++        self._failsafe_round: Optional[_FailsafeRound] = None
          self._was_paused = False
          self._synchronous_strict_mode_activated = False
          self._leader_timeline = None
-@@ -1445,17 +1469,22 @@ class Ha(object):
+@@ -1445,17 +1479,22 @@ class Ha(object):
      def failsafe_is_active(self) -> bool:
          return self._failsafe.is_active()
  
@@ -64,14 +97,14 @@ index be16f056..35f8278d 100644
          """Call ``POST /failsafe`` REST API request on provided member.
  
          :param data: data to be send in the POST request.
-+        :param timeout: seconds the whole request may take, with no retry. By default each attempt may take 2 seconds
-+            and a failed one is retried once.
++        :param timeout: seconds the whole request may take, with no retry. By default each attempt may take
++            ``failsafe_request_timeout`` seconds to connect and as many to read, and a failed one is retried once.
  
          :returns: a :class:`_FailsafeResponse` object.
          """
          endpoint = 'failsafe'
          url = member.get_endpoint_url(endpoint)
-+        limits: Dict[str, Any] = {'timeout': 2, 'retries': 1} if timeout is None \
++        limits: Dict[str, Any] = {'timeout': global_config.failsafe_request_timeout, 'retries': 1} if timeout is None \
 +            else {'timeout': Timeout(total=timeout), 'retries': False}
          try:
 -            response = self.patroni.request(member, 'post', endpoint, data, timeout=2, retries=1)
@@ -79,7 +112,7 @@ index be16f056..35f8278d 100644
              response_data = response.data.decode('utf-8')
              logger.info('Got response from %s %s: %s', member.name, url, response_data)
              accepted = response.status == 200 and response_data == 'Accepted'
-@@ -1463,7 +1492,9 @@ class Ha(object):
+@@ -1463,7 +1502,111 @@ class Ha(object):
              return _FailsafeResponse(member.name, accepted, parse_int(response.headers.get('lsn')))
          except Exception as e:
              logger.warning("Request failed to %s: POST %s (%s)", member.name, url, e)
@@ -87,76 +120,206 @@ index be16f056..35f8278d 100644
 +            # A refused connection is an answer: nothing listens for the member's REST API, so it cannot accept.
 +            return _FailsafeResponse(member.name, False, None, _connection_refused(e))
 +        return _FailsafeResponse(member.name, False, None, False)
++
++    def _failsafe_request(self) -> Optional[Tuple[Dict[str, Any], List[RemoteMember]]]:
++        """The ``POST /failsafe`` document and the members to send it to.
++
++        :returns: ``None`` if the ``/failsafe`` key is invalid or does not name this node, otherwise the document and
++            the other members of the failsafe topology.
++        """
++        failsafe = self.dcs.failsafe
++        if not isinstance(failsafe, dict) or self.state_handler.name not in failsafe:
++            return None
++        data: Dict[str, Any] = {
++            'name': self.state_handler.name,
++            'conn_url': self.state_handler.connection_string,
++            'api_url': self.patroni.api.connection_string,
++        }
++        try:
++            data['slots'] = self.state_handler.slots()
++        except Exception:
++            logger.exception('Exception when called state_handler.slots()')
++        members = [RemoteMember(name, {'api_url': url})
++                   for name, url in failsafe.items() if name != self.state_handler.name]
++        return data, members
++
++    def _failsafe_window(self) -> float:
++        """Seconds from a round's start before which the primary must decide again.
++
++        A member that accepts the round stays out of the leader race for ``ttl`` after it; with a watchdog armed, the
++        watchdog fed at the decision expires after its timeout. Both less ``failsafe_margin``.
++        """
++        window = self.dcs.ttl
++        watchdog_timeout = self.watchdog.armed_timeout
++        if watchdog_timeout is not None:
++            window = min(window, watchdog_timeout)
++        return window - global_config.failsafe_margin
++
++    def _failsafe_next_decision(self, now: float) -> float:
++        """The latest monotonic time the next HA cycle decides, for a decision taken at *now*.
++
++        The next cycle starts ``loop_wait`` after this one was scheduled, or at once if this one overran, and decides
++        after its DCS read, which takes up to ``retry_timeout``.
++        """
++        return max(now, self.patroni.next_run + self.dcs.loop_wait) + self.patroni.config['retry_timeout']
++
++    def _ask_failsafe_member(self, data: Dict[str, Any], member: RemoteMember, deadline: Optional[float],
++                             stop: Event) -> _FailsafeResponse:
++        """Ask *member* to accept *data*; runs on the global thread pool.
++
++        Without *deadline* the member is asked once, with the default limits. With it, a request that fails without an
++        answer is repeated until then, and every attempt ends by then.
++
++        :returns: the member's last answer, or the last failed request.
++        """
++        timeout = None
++        if deadline is not None:
++            remaining = deadline - time.monotonic()
++            if remaining <= 0:
++                return _FailsafeResponse(member.name, False, None, False)
++            if remaining < 4 * global_config.failsafe_request_timeout:
++                timeout = remaining
++        response = self.call_failsafe_member(data, member, timeout)
++        while deadline is not None and not response.answered and not stop.is_set() \
++                and not self.patroni.received_sigterm:
++            time.sleep(max(0.0, min(1.0, deadline - time.monotonic())))
++            remaining = deadline - time.monotonic()
++            if remaining <= 0 or stop.is_set():
++                break
++            logger.info('Asking %s again; %.1f seconds left before its answer could no longer keep the primary',
++                        member.name, remaining)
++            response = self.call_failsafe_member(data, member, remaining)
++        return response
++
++    def _submit_failsafe_round(self, data: Dict[str, Any], members: List[RemoteMember],
++                               repeat: bool) -> _FailsafeRound:
++        """Ask *members* on the global thread pool, without waiting for them.
++
++        :param repeat: ask a member again after a failed request, until an answer could no longer reach the decision
++            in time: the round's window less ``retry_timeout``, the least the next DCS read may take. Otherwise ask
++            once, with the default limits.
++        """
++        start = time.monotonic()
++        deadline = start + self._failsafe_window() - self.patroni.config['retry_timeout'] if repeat else None
++        stop = Event()
++        executor = thread_pool.get_executor()
++        futures = {member.name: executor.submit(self._ask_failsafe_member, data, member, deadline, stop)
++                   for member in members}
++        return _FailsafeRound(start, futures, stop)
++
++    def _end_failsafe_round(self) -> None:
++        """Drop the round started before this cycle's DCS read, ending its attempts still to come."""
++        if self._failsafe_round:
++            self._failsafe_round.stop.set()
++            self._failsafe_round = None
++
++    def start_failsafe_round(self) -> None:
++        """Before the DCS read, while the failsafe mode keeps this node as the primary: start this cycle's round, so
++        that its requests, and the attempts repeating a failed one, run while the HA loop waits for the DCS."""
++        self._end_failsafe_round()
++        if not (self.is_failsafe_mode() and self._failsafe.is_active() and self.is_leader()):
++            return
++        request = self._failsafe_request()
++        if request and request[1]:
++            self._failsafe_round = self._submit_failsafe_round(request[0], request[1], repeat=True)
  
      def check_failsafe_topology(self) -> bool:
          """Check whether we could continue to run as a primary by calling all members from the failsafe topology.
-@@ -1508,15 +1539,62 @@ class Ha(object):
+@@ -1490,31 +1633,53 @@ class Ha(object):
+         :returns: ``True`` if all members from the ``/failsafe`` topology agree that this node could continue to
+                   run as a ``primary``, or ``False`` if some of standby nodes are not accessible or don't agree.
+         """
+-        failsafe = self.dcs.failsafe
+-        if not isinstance(failsafe, dict) or self.state_handler.name not in failsafe:
++        request = self._failsafe_request()
++        if request is None:
++            self._end_failsafe_round()
+             return False
+-        data: Dict[str, Any] = {
+-            'name': self.state_handler.name,
+-            'conn_url': self.state_handler.connection_string,
+-            'api_url': self.patroni.api.connection_string,
+-        }
+-        try:
+-            data['slots'] = self.state_handler.slots()
+-        except Exception:
+-            logger.exception('Exception when called state_handler.slots()')
+-
+-        members = [RemoteMember(name, {'api_url': url})
+-                   for name, url in failsafe.items() if name != self.state_handler.name]
++        data, members = request
          if not members:  # A single node cluster
++            self._end_failsafe_round()
              return True
  
 -        futures = [thread_pool.get_executor().submit(self.call_failsafe_member, data, member) for member in members]
 -        results = [future.result() for future in concurrent.futures.as_completed(futures)]
 -        ret = all(r.accepted for r in results)
-+        round_start = time.monotonic()
-+        window = self.dcs.ttl
-+        watchdog_timeout = self.watchdog.armed_timeout
-+        if watchdog_timeout is not None:
-+            window = min(window, watchdog_timeout)
-+        # A member that accepts this round stays out of the leader race for ``window`` from no earlier than its
-+        # start, and the primary decides again only after the next cycle's DCS read: up to ``loop_wait`` plus
-+        # ``retry_timeout`` from now. This round keeps the primary only if every member accepts by ``keep_until``.
-+        keep_until = round_start + window - FAILSAFE_DEADLINE_MARGIN \
-+            - self.dcs.loop_wait - self.patroni.config['retry_timeout']
-+        # While the members' acceptance of the previous round holds, every request of this round ends by
-+        # ``deadline``, and a member whose request failed is asked again until then. A member that answered
-+        # without accepting is not.
-+        deadline = None
-+        first_timeout = None
-+        if self._failsafe.is_active():
-+            deadline = min(self._failsafe_round_start + window - FAILSAFE_DEADLINE_MARGIN, keep_until)
-+            remaining = deadline - round_start
-+            if remaining <= 0:
++        failsafe_round, self._failsafe_round = self._failsafe_round, None
++        wait_until = None
++        if failsafe_round is None:
++            # The first round of an outage: no round has been accepted yet, so it is asked once, with the default
++            # limits, as soon as the DCS read has failed.
++            failsafe_round = self._submit_failsafe_round(data, members, repeat=False)
++        else:
++            # The members' acceptance of the previous round keeps them out of the race only until then.
++            wait_until = self._failsafe_round_start + self._failsafe_window()
++            if time.monotonic() >= wait_until:
++                failsafe_round.stop.set()
 +                logger.warning('No time left to ask the members before any replica may race for the leader lock')
 +                return False
-+            if remaining < FAILSAFE_REQUEST_LONGEST:
-+                first_timeout = remaining
-+        results = {r.member_name: r for r in self._call_failsafe_members(data, members, first_timeout)}
-+        if deadline is not None:
-+            while not any(r.answered and not r.accepted for r in results.values()) \
-+                    and not self.patroni.received_sigterm:
-+                failed = [m for m in members if not results[m.name].accepted]
-+                if not failed:
++
++        results: Dict[str, _FailsafeResponse] = {}
++        try:
++            timeout = None if wait_until is None else wait_until - time.monotonic()
++            for future in concurrent.futures.as_completed(failsafe_round.futures.values(), timeout):
++                response = future.result()
++                results[response.member_name] = response
++                if response.answered and not response.accepted:
 +                    break
-+                time.sleep(max(0.0, min(1.0, deadline - time.monotonic())))
-+                remaining = deadline - time.monotonic()
-+                if remaining <= 0:
-+                    break
-+                logger.info('Asking %s again; %.1f seconds left before any replica may race for the leader lock',
-+                            ', '.join(m.name for m in failed), remaining)
-+                results.update((r.member_name, r) for r in self._call_failsafe_members(data, failed, remaining))
-+        ret = all(r.accepted for r in results.values())
-+        if ret and time.monotonic() > keep_until:
++        except concurrent.futures.TimeoutError:
++            logger.warning('%s did not answer before any replica may race for the leader lock',
++                           ', '.join(name for name in failsafe_round.futures if name not in results))
++        finally:
++            failsafe_round.stop.set()
++
++        ret = all(member.name in results and results[member.name].accepted for member in members)
++        if ret and self._failsafe_next_decision(time.monotonic()) > failsafe_round.start + self._failsafe_window():
 +            logger.warning('The members accepted too late for the next cycle to decide before any replica may race '
 +                           'for the leader lock')
 +            ret = False
          if ret:
-+            self._failsafe_round_start = round_start
++            self._failsafe_round_start = failsafe_round.start
              # The LSN feedback will be later used to advance position of replication slots
              # for nodes that are doing cascading replication from other nodes.
 -            self._failsafe.update_slots({r.member_name: r.lsn for r in results if r.lsn})
 +            self._failsafe.update_slots({r.member_name: r.lsn for r in results.values() if r.lsn})
          return ret
  
-+    def _call_failsafe_members(self, data: Dict[str, Any], members: List[RemoteMember],
-+                               timeout: Optional[float] = None) -> List[_FailsafeResponse]:
-+        """Call ``POST /failsafe`` on *members* in parallel; with *timeout*, each ends within that many seconds."""
-+        futures = [thread_pool.get_executor().submit(self.call_failsafe_member, data, member, timeout)
-+                   for member in members]
-+        return [future.result() for future in concurrent.futures.as_completed(futures)]
-+
      def is_lagging(self, wal_position: int) -> bool:
-         """Check if node should consider itself unhealthy to be promoted due to replication lag.
- 
+@@ -2557,7 +2722,9 @@ class Ha(object):
+             self._new_leader_wakeup.clear()
+         try:
+             try:
++                self.start_failsafe_round()
+                 self.load_cluster_from_dcs()
++                self._end_failsafe_round()
+                 global_config.update(self.cluster)
+                 self.patroni.check_shutdown()
+                 self.state_handler.reset_cluster_info_state(self.cluster, self.patroni)
+diff --git a/patroni/validator.py b/patroni/validator.py
+index d4633dae..78b4fd41 100644
+--- a/patroni/validator.py
++++ b/patroni/validator.py
+@@ -1301,6 +1301,8 @@ schema = Schema({
+             Optional("ttl"): IntValidator(min=20, raise_assert=True),
+             Optional("loop_wait"): IntValidator(min=1, raise_assert=True),
+             Optional("retry_timeout"): IntValidator(min=3, raise_assert=True),
++            Optional("failsafe_request_timeout"): IntValidator(min=1, raise_assert=True),
++            Optional("failsafe_margin"): IntValidator(min=0, raise_assert=True),
+             Optional("maximum_lag_on_failover"): IntValidator(min=0, raise_assert=True),
+             Optional("maximum_lag_on_syncnode"): IntValidator(min=-1, raise_assert=True),
+             Optional('member_slots_ttl'): IntValidator(min=0, base_unit='s', raise_assert=True),
 diff --git a/patroni/watchdog/base.py b/patroni/watchdog/base.py
 index 4a1a23fb..1c590c6b 100644
 --- a/patroni/watchdog/base.py
