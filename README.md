@@ -322,6 +322,23 @@ Without them, a rolling update restarts the next member as soon as the previous
 container runs, before it has rejoined; with asynchronous replication that
 lost acknowledged writes in testing.
 
+### Moving a cluster from an earlier image onto this release
+
+Images before this release replicate asynchronously by default, and FluxOS chooses the order
+it replaces members in: a primary whose replicas are behind could acknowledge
+writes no replica holds, and lose them when it is replaced. Switch the running
+cluster to quorum commit first, through its own Patroni (Patroni 4.0 or later;
+an earlier image's agent writes `synchronous_mode` only when it is missing, so the
+change stays), from any member:
+
+```
+patronictl -c /etc/patroni/patroni.yml edit-config --force -s synchronous_mode=quorum
+```
+
+Wait until the primary's `SHOW synchronous_standby_names` begins with `ANY`, then
+point the app's tag at the release. From then on a commit waits for a replica,
+so no acknowledged write is lost whichever member is replaced first.
+
 A spec declaring two instances is refused at creation: two etcd members need
 each other for a quorum, so losing either stops writes. Use one instance (no
 failover) or three or more.

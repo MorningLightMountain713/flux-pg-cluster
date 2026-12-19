@@ -148,6 +148,25 @@ class ClusterManager:
         members = (self.cluster_status() or {}).get("members", [])
         return [m["name"] for m in members if m.get("role") in ("sync_standby", "quorum_standby")]
 
+    def switch_to_quorum_commit(self, timeout: int = 120) -> None:
+        """Set the running cluster to quorum commit through its own Patroni, as the migration does before a release,
+        and return once the primary's commits wait for a quorum (``synchronous_standby_names`` begins with ANY)."""
+        leader_ip = (self.get_leader() or "").replace("node-", "").replace("-", ".")
+        node = next(name for name, cfg in BASE_NODES.items() if cfg.ip == leader_ip)
+        out = self._container(node).exec_run(
+            ["patronictl", "-c", "/etc/patroni/patroni.yml", "edit-config", "--force", "-s", "synchronous_mode=quorum"],
+            user="postgres",
+        )
+        if out.exit_code != 0:
+            raise RuntimeError(f"patronictl edit-config failed: {out.output.decode(errors='replace')}")
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            rows = self.exec_sql("SHOW synchronous_standby_names")
+            if rows and rows[0][0].startswith("ANY "):
+                return
+            time.sleep(1)
+        raise TimeoutError(f"the primary does not wait for a quorum within {timeout}s")
+
     def get_running_members(self) -> list[str]:
         status = self.cluster_status()
         members = status.get("members", []) if status else []

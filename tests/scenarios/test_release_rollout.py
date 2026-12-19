@@ -8,7 +8,9 @@ runs today (``--rollout-from-image``), with that image's own settings (no
 test with the workload running. ``wait`` is what FluxOS waits for before the
 next member goes: ``healthy`` (the app's description carries ``waitHealthy:true``,
 so FluxOS waits for Docker to report the member healthy) or ``started`` (no
-token: the next member goes as soon as the previous container runs).
+token: the next member goes as soon as the previous container runs). Each
+rollout starts as a migration does, by switching the running cluster to
+quorum commit through its own Patroni.
 
 Every member keeps its data and identity, etcd keeps its members, no
 acknowledged write is lost, and once every member runs the new image the etcd
@@ -117,6 +119,8 @@ def test_rollout_onto_release(request, cluster, project_dir, compose_cmd, runnin
 
 def _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password, order, wait, replaced):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
+    # The migration's first step: quorum commit before the tag moves.
+    cluster.switch_to_quorum_commit()
     system_id = cluster.get_pg_system_id("postgres-node1")
     members = cluster.etcd_cmd("postgres-node1", "member", "list")
     primary = node_for_member(cluster.get_leader())
@@ -159,6 +163,41 @@ def _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images,
     assert '"version":"3.6.' in run.extra["etcd_cluster_version"].replace(" ", "")
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+
+
+@pytest.mark.timeout(3600)
+def test_quorum_commit_before_the_release_keeps_writes_the_primary_acknowledged_alone(
+        request, cluster, faults, project_dir, compose_cmd, running_cluster, rollout_images, pg_password):
+    """The migration's first step (quorum commit, set through the running cluster's own Patroni) keeps every
+    acknowledged write through a rollout that replaces a primary its replicas have fallen behind: the primary is cut
+    from both replicas with the workload running, then replaced first, as FluxOS may replace it."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    cluster.switch_to_quorum_commit()
+    primary = node_for_member(cluster.get_leader())
+    replicas = [name for name in BASE_NODES if name != primary]
+    config = json.loads(running_cluster.read_text())
+    replaced = RESULTS_DIR / f"replaced-{request.node.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    with MeasuredRun(cluster, pg_password, "quorum-before-release") as run:
+        run.settle(10)
+        run.timeline.mark("primary cut from its replicas", member=primary)
+        faults.partition(BASE_NODES[primary].container_name, [BASE_NODES[name].ip for name in replicas])
+        run.settle(15)
+        # The cut goes with the container: its network namespace is not reused.
+        config["services"][primary]["image"] = rollout_images[1]
+        running_cluster.write_text(json.dumps(config))
+        run.timeline.mark("redeploy", member=primary)
+        old = cluster._container(primary)
+        old.stop(timeout=10)
+        save_member_logs(old, replaced / primary)
+        subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", primary],
+                       cwd=project_dir, check=True, capture_output=True)
+        _wait_docker_healthy(cluster._container(primary), timeout=900)
+        run.wait_for_writes_after(time.time(), timeout=600)
+        run.settle(20)
+    for result in run.results.values():
+        assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+    if not request.config.getoption("--keep-logs"):
+        shutil.rmtree(replaced, ignore_errors=True)
 
 
 ROOT = "/var/lib/postgresql/data"
