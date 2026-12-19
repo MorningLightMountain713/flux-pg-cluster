@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -364,22 +363,11 @@ func peerWALQuery(path string) string {
 // fetchPeerWAL reads name from peer's archive of system over TLS; nil when
 // the peer does not hold it.
 func fetchPeerWAL(cfg *config.Config, peer, system, name string) ([]byte, error) {
-	conn := fmt.Sprintf("host=%s port=%d dbname=postgres user=postgres connect_timeout=5", peer, cfg.HostPostgresPort)
-	if cfg.SSLEnabled {
-		conn += " sslmode=verify-ca sslrootcert=/etc/ssl/cluster/ca/ca.crt"
-	}
-	query := peerWALQuery(filepath.Join(walArchiveDir, system, name))
-	cmd := exec.Command("psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", conn, "-c", query)
-	cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.PostgresSuperuserPassword)
-	out, err := cmd.Output()
+	out, err := peerSQL(cfg, peer, peerWALQuery(filepath.Join(walArchiveDir, system, name)))
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-			return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(strings.SplitN(string(exit.Stderr), "\n", 2)[0]))
-		}
 		return nil, err
 	}
-	text := strings.Join(strings.Fields(string(out)), "")
+	text := strings.Join(strings.Fields(out), "")
 	if text == "" {
 		return nil, nil
 	}

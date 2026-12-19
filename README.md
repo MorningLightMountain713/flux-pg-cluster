@@ -356,7 +356,7 @@ The supervisord configuration manages five main processes:
 
 Set `BACKUP_ENABLED=true` to run the built-in logical-backup agent. Behaviour:
 
-- Runs only on the node Patroni reports as a **healthy, running primary**, so you get a single authoritative copy rather than one per node.
+- Dumps are taken only on the node Patroni reports as a **healthy, running primary**. Every running replica copies the primary's newest dump into its own `BACKUP_DIR` (over the members' PostgreSQL connection, checked the same way), so losing one node loses no dump. A promoted member keeps the schedule of the newest dump it holds.
 - Each run streams `pg_dumpall` (compressed) to a temp file and **integrity-checks** it (valid gzip + the pg_dumpall completion marker) before it replaces anything. If the database/cluster is unhealthy or the dump is truncated, the previous good backups are left untouched — **a broken dump never overwrites a good backup**.
 - After a successful backup it prunes: keeps the newest `BACKUP_RETENTION_COUNT` files (default **1**), then drops oldest files until total size is under `BACKUP_MAX_TOTAL_BYTES` (default `0` = unlimited). The just-made backup is never pruned, so the directory does not grow unbounded.
 

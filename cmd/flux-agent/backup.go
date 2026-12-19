@@ -31,11 +31,12 @@ const (
 )
 
 // runBackup is a long-running loop that takes periodic logical backups
-// (pg_dumpall) of the cluster, but only when this node is a healthy, running
-// primary. Key safety properties:
+// (pg_dumpall) of the cluster when this node is a healthy, running primary,
+// and on every running replica copies the primary's newest dump
+// (copyPrimaryDump). Key safety properties:
 //
-//   - Backups run only on the primary, so we keep a single authoritative copy
-//     rather than one per node.
+//   - Dumps are taken only on the primary; every other member holds copies of
+//     them, so losing one node loses no dump.
 //   - A backup is written to a temp file and integrity-checked (gzip is valid
 //     and the pg_dumpall completion marker is present) before it replaces
 //     anything. If the database/cluster is unhealthy or the dump is truncated,
@@ -87,12 +88,14 @@ func runBackup(args []string) {
 	var notBefore time.Time
 	for {
 		now := time.Now()
-		if now.After(notBefore) && backupDue(listBackups(dir), now, time.Duration(interval)*time.Second) &&
-			localIsHealthyPrimary(cfg) {
-			if !runBackupCycle(cfg, dir, retain, maxBytes) {
+		if localIsHealthyPrimary(cfg) {
+			if now.After(notBefore) && backupDue(listBackups(dir), now, time.Duration(interval)*time.Second) &&
+				!runBackupCycle(cfg, dir, retain, maxBytes) {
 				notBefore = now.Add(backupRetryAfter)
 				pkglog.Infof("next backup attempt after %s", notBefore.Format(time.RFC3339))
 			}
+		} else if leader := localReplicaOf(cfg); leader != "" {
+			copyPrimaryDump(cfg, leader, dir, retain, maxBytes)
 		}
 		time.Sleep(backupCheckEvery)
 	}
