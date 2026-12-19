@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -93,6 +94,14 @@ func copyDumpTo(dst string, size int64, read func(offset, length int64) ([]byte,
 	return f.Sync()
 }
 
+// runningUserHome is the home directory of the user this process runs as.
+func runningUserHome() string {
+	if u, err := user.Current(); err == nil && u.HomeDir != "" {
+		return u.HomeDir
+	}
+	return os.TempDir()
+}
+
 // peerSQL runs query on peer as the superuser over the members' TLS
 // connection and returns its unaligned output.
 func peerSQL(cfg *config.Config, peer, query string) (string, error) {
@@ -101,7 +110,9 @@ func peerSQL(cfg *config.Config, peer, query string) (string, error) {
 		conn += " sslmode=verify-ca sslrootcert=/etc/ssl/cluster/ca/ca.crt"
 	}
 	cmd := exec.Command("psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", conn, "-c", query)
-	cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.PostgresSuperuserPassword)
+	// libpq reads a default client certificate under $HOME; supervisord hands
+	// every program root's HOME, which another user cannot read.
+	cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.PostgresSuperuserPassword, "HOME="+runningUserHome())
 	out, err := cmd.Output()
 	if err != nil {
 		var exit *exec.ExitError
