@@ -1,5 +1,5 @@
 diff --git a/patroni/ha.py b/patroni/ha.py
-index be16f056..e181fa14 100644
+index be16f056..35f8278d 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
 @@ -10,7 +10,9 @@ import uuid
@@ -90,7 +90,7 @@ index be16f056..e181fa14 100644
  
      def check_failsafe_topology(self) -> bool:
          """Check whether we could continue to run as a primary by calling all members from the failsafe topology.
-@@ -1508,15 +1539,54 @@ class Ha(object):
+@@ -1508,15 +1539,62 @@ class Ha(object):
          if not members:  # A single node cluster
              return True
  
@@ -98,18 +98,22 @@ index be16f056..e181fa14 100644
 -        results = [future.result() for future in concurrent.futures.as_completed(futures)]
 -        ret = all(r.accepted for r in results)
 +        round_start = time.monotonic()
-+        # Every member accepted the previous round at or after its start, so none of them starts a leader race
-+        # before ``ttl`` from then; the watchdog was last fed after that round. While that holds, every request of
-+        # this round ends before then, and a member whose request failed is asked again until then. A member that
-+        # answered without accepting is not.
++        window = self.dcs.ttl
++        watchdog_timeout = self.watchdog.armed_timeout
++        if watchdog_timeout is not None:
++            window = min(window, watchdog_timeout)
++        # A member that accepts this round stays out of the leader race for ``window`` from no earlier than its
++        # start, and the primary decides again only after the next cycle's DCS read: up to ``loop_wait`` plus
++        # ``retry_timeout`` from now. This round keeps the primary only if every member accepts by ``keep_until``.
++        keep_until = round_start + window - FAILSAFE_DEADLINE_MARGIN \
++            - self.dcs.loop_wait - self.patroni.config['retry_timeout']
++        # While the members' acceptance of the previous round holds, every request of this round ends by
++        # ``deadline``, and a member whose request failed is asked again until then. A member that answered
++        # without accepting is not.
 +        deadline = None
 +        first_timeout = None
 +        if self._failsafe.is_active():
-+            window = self.dcs.ttl
-+            watchdog_timeout = self.watchdog.armed_timeout
-+            if watchdog_timeout is not None:
-+                window = min(window, watchdog_timeout)
-+            deadline = self._failsafe_round_start + window - FAILSAFE_DEADLINE_MARGIN
++            deadline = min(self._failsafe_round_start + window - FAILSAFE_DEADLINE_MARGIN, keep_until)
 +            remaining = deadline - round_start
 +            if remaining <= 0:
 +                logger.warning('No time left to ask the members before any replica may race for the leader lock')
@@ -131,6 +135,10 @@ index be16f056..e181fa14 100644
 +                            ', '.join(m.name for m in failed), remaining)
 +                results.update((r.member_name, r) for r in self._call_failsafe_members(data, failed, remaining))
 +        ret = all(r.accepted for r in results.values())
++        if ret and time.monotonic() > keep_until:
++            logger.warning('The members accepted too late for the next cycle to decide before any replica may race '
++                           'for the leader lock')
++            ret = False
          if ret:
 +            self._failsafe_round_start = round_start
              # The LSN feedback will be later used to advance position of replication slots
