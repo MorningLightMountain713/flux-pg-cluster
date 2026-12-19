@@ -88,12 +88,15 @@ data into `pg<major>/` one at a time, under a lease in etcd: replicas first,
 each restarting PostgreSQL once (no outage); then the primary switches over
 to a moved standby (an outage of a few seconds) and moves as a replica. The move renames files on
 one filesystem and copies nothing; a member stopped part-way finishes it when
-it next starts. Each member archives once it has moved. An image released
-before this one does not read the moved layout: a member rolled back to it
-stays down without touching its data (the others keep the cluster running),
-and deploying this release again brings it back from its own data. Rolling
-every member back stops the cluster until this release is deployed again; no
-acknowledged write is lost.
+it next starts. Each member archives once it has moved. Once every member
+runs this release the etcd cluster runs at version 3.6, and an image released
+before this one cannot rejoin it: its etcd 3.5 exits at start ("invalid
+downgrade; server version is lower than determined cluster version"), so its
+Patroni waits for etcd and PostgreSQL never starts. A member rolled back to
+it stays down without touching its data (the others keep the cluster
+running), and deploying this release again brings it back from its own data.
+Rolling every member back stops the cluster until this release is deployed
+again; no acknowledged write is lost.
 A major upgrade begins only once every member has moved.
 
 ## Limits
