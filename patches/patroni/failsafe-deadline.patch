@@ -22,7 +22,7 @@ index 8c5e968a..b62d2fa6 100644
      def min_synchronous_nodes(self) -> int:
          """The minimum number of synchronous nodes based on whether ``synchronous_mode_strict`` is enabled or not."""
 diff --git a/patroni/ha.py b/patroni/ha.py
-index be16f056..7ca1c6a3 100644
+index be16f056..2208b453 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
 @@ -10,7 +10,9 @@ import uuid
@@ -82,7 +82,7 @@ index be16f056..7ca1c6a3 100644
          self._failsafe = Failsafe(patroni.dcs)
 +        # Start of the last failsafe round that every member accepted; valid while the failsafe mode is active.
 +        self._failsafe_round_start = float('-inf')
-+        # The round started before this cycle's DCS read, while the failsafe mode keeps the primary.
++        # The round started at this cycle's start, while the failsafe mode keeps the primary.
 +        self._failsafe_round: Optional[_FailsafeRound] = None
          self._was_paused = False
          self._synchronous_strict_mode_activated = False
@@ -208,13 +208,13 @@ index be16f056..7ca1c6a3 100644
 +        return _FailsafeRound(start, futures, stop)
 +
 +    def _end_failsafe_round(self) -> None:
-+        """Drop the round started before this cycle's DCS read, ending its attempts still to come."""
++        """Drop the round started at this cycle's start, ending its attempts still to come."""
 +        if self._failsafe_round:
 +            self._failsafe_round.stop.set()
 +            self._failsafe_round = None
 +
 +    def start_failsafe_round(self) -> None:
-+        """Before the DCS read, while the failsafe mode keeps this node as the primary: start this cycle's round, so
++        """At the cycle's start, while the failsafe mode keeps this node as the primary: start this cycle's round, so
 +        that its requests, and the attempts repeating a failed one, run while the HA loop waits for the DCS."""
 +        self._end_failsafe_round()
 +        if not (self.is_failsafe_mode() and self._failsafe.is_active() and self.is_leader()):
@@ -259,7 +259,7 @@ index be16f056..7ca1c6a3 100644
 +        wait_until = None
 +        if failsafe_round is None:
 +            # The first round of an outage: no round has been accepted yet, so it is asked once, with the default
-+            # limits, as soon as the DCS read has failed.
++            # limits, as soon as a DCS call has failed.
 +            failsafe_round = self._submit_failsafe_round(data, members, repeat=False)
 +        else:
 +            # The members' acceptance of the previous round keeps them out of the race only until then.
@@ -297,16 +297,24 @@ index be16f056..7ca1c6a3 100644
          return ret
  
      def is_lagging(self, wal_position: int) -> bool:
-@@ -2557,7 +2722,9 @@ class Ha(object):
+@@ -2557,6 +2722,7 @@ class Ha(object):
              self._new_leader_wakeup.clear()
          try:
              try:
 +                self.start_failsafe_round()
                  self.load_cluster_from_dcs()
-+                self._end_failsafe_round()
                  global_config.update(self.cluster)
                  self.patroni.check_shutdown()
-                 self.state_handler.reset_cluster_info_state(self.cluster, self.patroni)
+@@ -2745,6 +2911,9 @@ class Ha(object):
+         except (psycopg.Error, PostgresConnectionException):
+             return 'Error communicating with PostgreSQL. Will try again later'
+         finally:
++            # The round lives through every DCS call of the cycle: a cluster read can succeed from a cache while the
++            # leader key update fails. The decision after a DCS error has taken it; any other end drops it.
++            self._end_failsafe_round()
+             # A safe-point exit still runs this block. Skip the routine heartbeat during shutdown; the normal
+             # shutdown path can publish the final member state after it has verified the stop.
+             if not dcs_failed and not self.patroni.received_sigterm:
 diff --git a/patroni/validator.py b/patroni/validator.py
 index d4633dae..78b4fd41 100644
 --- a/patroni/validator.py
