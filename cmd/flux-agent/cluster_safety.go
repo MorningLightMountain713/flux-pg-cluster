@@ -616,4 +616,16 @@ func runVerifyPromotion() {
 	if err := validatePeerCluster(ctx, cfg, ec); err != nil {
 		pkglog.Fatalf("promotion refused: %v", err)
 	}
+	systemID, err := readPGSystemID(pgDataDir())
+	if err != nil {
+		pkglog.Fatalf("promotion refused: %v", err)
+	}
+	claimCtx, claimCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer claimCancel()
+	tli, err := claimTimeline(etcdTimelines{ec: ec, ctx: claimCtx}, cfg.PatroniScope, systemID, cfg.MyName,
+		filepath.Join(pgDataDir(), "pg_wal"), filepath.Join(walArchiveDir, systemID))
+	if err != nil {
+		pkglog.Fatalf("promotion refused: %v", err)
+	}
+	pkglog.Infof("promotion: timeline %d claimed for this member", tli)
 }

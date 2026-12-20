@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -205,6 +206,26 @@ func (c *Client) Get(ctx context.Context, key string) (string, error) {
 	return out, nil
 }
 
+// GetPrefix returns every key under prefix with its value. Values must be one
+// line each, as etcdctl prints a key and its value on lines of their own.
+func (c *Client) GetPrefix(ctx context.Context, prefix string) (map[string]string, error) {
+	out, err := c.run(ctx, 5*time.Second, "get", "--prefix", prefix)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePrefixListing(out), nil
+}
+
+// ParsePrefixListing reads etcdctl get --prefix output: a key line, then its value line.
+func ParsePrefixListing(out string) map[string]string {
+	kv := map[string]string{}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	for i := 0; i+1 < len(lines); i += 2 {
+		kv[lines[i]] = lines[i+1]
+	}
+	return kv
+}
+
 // RM removes a single key.
 func (c *Client) RM(ctx context.Context, key string) error {
 	_, err := c.run(ctx, 5*time.Second, "del", key)
@@ -296,6 +317,9 @@ func (c *Client) EndpointHealthy(ctx context.Context) bool {
 	return err == nil
 }
 
+// ErrExists is CreateIfAbsent's answer when the key exists.
+var ErrExists = errors.New("key exists")
+
 // CreateIfAbsent puts value at key only if key does not exist, atomically.
 // value must hold no quote or line break.
 func (c *Client) CreateIfAbsent(ctx context.Context, key, value string) error {
@@ -311,7 +335,7 @@ func (c *Client) CreateIfAbsent(ctx context.Context, key, value string) error {
 		return fmt.Errorf("etcd create: %w: %s", err, out)
 	}
 	if !strings.HasPrefix(strings.TrimSpace(string(out)), "SUCCESS") {
-		return fmt.Errorf("%s already exists", key)
+		return fmt.Errorf("%s: %w", key, ErrExists)
 	}
 	return nil
 }
