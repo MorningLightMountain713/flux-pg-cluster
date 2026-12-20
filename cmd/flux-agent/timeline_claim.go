@@ -24,6 +24,8 @@ import (
 // timelineStore is the part of etcd a promotion reads and claims in.
 type timelineStore interface {
 	GetPrefix(prefix string) (map[string]string, error)
+	GetPrefixRevisions(prefix string) (map[string]etcdmgr.RevisionedValue, error)
+	KeyHistory(key string, fromRev int64) ([]etcdmgr.KeyEvent, error)
 	Get(key string) (string, error)
 	CreateIfAbsent(key, value string) error
 }
@@ -130,9 +132,13 @@ func syncPath(p string) error {
 // It returns the ID claimed; an error refuses the promotion.
 func claimTimeline(st timelineStore, scope, systemID, member, walDir, archiveDir string) (uint32, error) {
 	prefix := timelineClaimPrefix(scope, systemID)
-	claims, err := st.GetPrefix(prefix)
+	revisioned, err := st.GetPrefixRevisions(prefix)
 	if err != nil {
 		return 0, fmt.Errorf("read timeline claims: %w", err)
+	}
+	claims := make(map[string]string, len(revisioned))
+	for k, v := range revisioned {
+		claims[k] = v.Value
 	}
 	history, err := st.Get("/patroni/" + scope + "/history")
 	if err != nil {
@@ -147,6 +153,20 @@ func claimTimeline(st timelineStore, scope, systemID, member, walDir, archiveDir
 		members = append(members, v)
 	}
 	known := highestTimelineKnown(claims, history, members)
+	// Members of an earlier image claim nothing, but each of their promotions took the leader key first.
+	base, from, holder := known, int64(1), ""
+	for k, v := range revisioned {
+		if t, err := strconv.ParseUint(path.Base(k), 10, 32); err == nil && uint32(t) >= base && v.ModRev >= from {
+			base, from, holder = uint32(t), v.ModRev, v.Value
+		}
+	}
+	events, err := st.KeyHistory("/patroni/"+scope+"/leader", from)
+	if err != nil {
+		return 0, fmt.Errorf("read the leader key's history: %w", err)
+	}
+	if implied := base + leaderChanges(events, holder, member); implied > known {
+		known = implied
+	}
 	for i := 0; i < maxTimelineClaims; i++ {
 		if _, err := writeTimelinePlaceholders(walDir, archiveDir, known); err != nil {
 			return 0, fmt.Errorf("write history files: %w", err)
@@ -164,6 +184,29 @@ func claimTimeline(st timelineStore, scope, systemID, member, walDir, archiveDir
 	return 0, fmt.Errorf("every timeline up to %d was claimed first", known)
 }
 
+// leaderChanges counts the changes of holder in the leader key's history,
+// starting from holder ("" when unknown: the first holder then counts), and
+// leaves out a final acquisition by member, which has taken no timeline yet.
+func leaderChanges(events []etcdmgr.KeyEvent, holder, member string) uint32 {
+	var puts []string
+	for _, e := range events {
+		if !e.Delete {
+			puts = append(puts, e.Value)
+		}
+	}
+	if n := len(puts); n > 0 && puts[n-1] == member {
+		puts = puts[:n-1]
+	}
+	var changes uint32
+	for _, p := range puts {
+		if p != holder {
+			changes++
+			holder = p
+		}
+	}
+	return changes
+}
+
 // etcdTimelines reads and claims through a member's etcd client.
 type etcdTimelines struct {
 	ec  *etcdmgr.Client
@@ -173,6 +216,14 @@ type etcdTimelines struct {
 func (e etcdTimelines) GetPrefix(prefix string) (map[string]string, error) {
 	return e.ec.GetPrefix(e.ctx, prefix)
 }
+func (e etcdTimelines) GetPrefixRevisions(prefix string) (map[string]etcdmgr.RevisionedValue, error) {
+	return e.ec.GetPrefixRevisions(e.ctx, prefix)
+}
+
+func (e etcdTimelines) KeyHistory(key string, fromRev int64) ([]etcdmgr.KeyEvent, error) {
+	return e.ec.KeyHistory(e.ctx, key, fromRev)
+}
+
 func (e etcdTimelines) Get(key string) (string, error) { return e.ec.Get(e.ctx, key) }
 func (e etcdTimelines) CreateIfAbsent(key, value string) error {
 	return e.ec.CreateIfAbsent(e.ctx, key, value)

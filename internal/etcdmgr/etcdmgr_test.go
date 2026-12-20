@@ -1,6 +1,7 @@
 package etcdmgr
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -80,5 +81,30 @@ func TestFindByPeerURL(t *testing.T) {
 	}
 	if m := FindByPeerURL(ms, "https://9.9.9.9:2380"); m != nil {
 		t.Fatalf("expected nil, got %+v", m)
+	}
+}
+
+func TestWatchHistoryIsReadInOrderWithDeletes(t *testing.T) {
+	out := `{"Header":{"revision":7},"Events":[{"kv":{"key":"L3A=","create_revision":2,"mod_revision":2,"version":1,"value":"bm9kZTE="}},{"type":1,"kv":{"key":"L3A=","mod_revision":3}},{"kv":{"key":"L3A=","create_revision":4,"mod_revision":4,"version":1,"value":"bm9kZTI="}}]}
+{"Header":{"revision":8},"Events":[{"kv":{"key":"L3A=","create_revision":8,"mod_revision":8,"version":1,"value":"bm9kZTM="}}]}
+`
+	events, compact := ParseWatchHistory(out)
+	want := []KeyEvent{{Rev: 2, Value: "node1"}, {Rev: 3, Delete: true}, {Rev: 4, Value: "node2"}, {Rev: 8, Value: "node3"}}
+	if compact != 0 || !reflect.DeepEqual(events, want) {
+		t.Fatalf("events %+v (compact %d), want %+v", events, compact, want)
+	}
+}
+
+func TestACompactedWatchNamesItsCompactionRevision(t *testing.T) {
+	out := `{"Header":{"cluster_id":1},"Events":[],"CompactRevision":4,"Canceled":true,"Created":false}` + "\n"
+	if events, compact := ParseWatchHistory(out); compact != 4 || events != nil {
+		t.Fatalf("events %v, compact %d: want the compaction revision 4", events, compact)
+	}
+}
+
+func TestRevisionedListingIsRead(t *testing.T) {
+	kv, err := ParseRevisionedListing(`{"header":{"revision":9},"kvs":[{"key":"L2YvMw==","create_revision":5,"mod_revision":6,"version":2,"value":"bm9kZS1h"}],"count":1}`)
+	if err != nil || kv["/f/3"] != (RevisionedValue{Value: "node-a", ModRev: 6}) {
+		t.Fatalf("read %v (%v)", kv, err)
 	}
 }

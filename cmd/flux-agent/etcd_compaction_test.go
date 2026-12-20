@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 )
 
 // etcdBinaries finds etcd and etcdctl on PATH. Without them the test is
@@ -191,5 +193,51 @@ func TestEtcdTimersFallBackToDefaultsWhereEtcdWouldRefuseThem(t *testing.T) {
 	}
 	if got := etcdTimerArgs(300, 3000); !reflect.DeepEqual(got, []string{"--heartbeat-interval=300", "--election-timeout=3000"}) {
 		t.Errorf("etcdTimerArgs(300, 3000) = %v", got)
+	}
+}
+
+func TestTheLeaderKeysHistoryIsReplayedFromTheCompactionPoint(t *testing.T) {
+	etcd, _ := etcdBinaries(t)
+	endpoint := startEtcd(t, etcd, "1h")
+	ec := etcdmgr.New(endpoint, nil)
+	ctx := context.Background()
+	key := "/patroni/s/leader"
+	for _, holder := range []string{"node1", "node2"} {
+		if err := ec.Set(ctx, key, holder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ec.CreateIfAbsent(ctx, "/flux-pg/s/timeline/7/3", "node2"); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := ec.GetPrefixRevisions(ctx, "/flux-pg/s/timeline/7/")
+	if err != nil || claims["/flux-pg/s/timeline/7/3"].Value != "node2" {
+		t.Fatalf("claims %v (%v)", claims, err)
+	}
+	claimRev := claims["/flux-pg/s/timeline/7/3"].ModRev
+	if err := ec.RM(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := ec.Set(ctx, key, "node3"); err != nil {
+		t.Fatal(err)
+	}
+	// Everything before the claim is compacted away: a replay from revision 1 starts at the compaction point.
+	if out, err := exec.Command("etcdctl", "--endpoints="+endpoint, "compaction", fmt.Sprint(claimRev)).CombinedOutput(); err != nil {
+		t.Fatalf("compaction: %v %s", err, out)
+	}
+	events, err := ec.KeyHistory(ctx, key, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	for _, e := range events {
+		if e.Delete {
+			seen = append(seen, "delete")
+		} else {
+			seen = append(seen, e.Value)
+		}
+	}
+	if !reflect.DeepEqual(seen, []string{"delete", "node3"}) {
+		t.Fatalf("replayed %v, want the delete and node3 after the compaction point", seen)
 	}
 }

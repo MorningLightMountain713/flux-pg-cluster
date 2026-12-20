@@ -226,6 +226,119 @@ func ParsePrefixListing(out string) map[string]string {
 	return kv
 }
 
+// RevisionedValue is a key's value and the revision that last changed it.
+type RevisionedValue struct {
+	Value  string
+	ModRev int64
+}
+
+// GetPrefixRevisions returns every key under prefix with its value and revision.
+func (c *Client) GetPrefixRevisions(ctx context.Context, prefix string) (map[string]RevisionedValue, error) {
+	out, err := c.run(ctx, 5*time.Second, "get", "--prefix", "-w", "json", prefix)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevisionedListing(out)
+}
+
+// ParseRevisionedListing reads etcdctl get -w json output.
+func ParseRevisionedListing(out string) (map[string]RevisionedValue, error) {
+	var r struct {
+		Kvs []struct {
+			Key    []byte `json:"key"`
+			Value  []byte `json:"value"`
+			ModRev int64  `json:"mod_revision"`
+		} `json:"kvs"`
+	}
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		return nil, err
+	}
+	kv := map[string]RevisionedValue{}
+	for _, e := range r.Kvs {
+		kv[string(e.Key)] = RevisionedValue{Value: string(e.Value), ModRev: e.ModRev}
+	}
+	return kv, nil
+}
+
+// KeyEvent is one version of a key: a put with its value, or a delete.
+type KeyEvent struct {
+	Rev    int64
+	Delete bool
+	Value  string
+}
+
+// keyHistoryWait is how long a replay waits for etcd to send a key's past
+// versions; they come in the watch's first responses.
+const keyHistoryWait = 3 * time.Second
+
+// KeyHistory replays every version of key from revision fromRev on, in order.
+// A start below the compaction point starts again at it: older versions are
+// gone.
+func (c *Client) KeyHistory(ctx context.Context, key string, fromRev int64) ([]KeyEvent, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		out, err := c.watchFor(ctx, key, fromRev)
+		if err != nil {
+			return nil, err
+		}
+		events, compact := ParseWatchHistory(out)
+		if compact == 0 {
+			return events, nil
+		}
+		fromRev = compact
+	}
+	return nil, fmt.Errorf("history of %s: compacted while it was read", key)
+}
+
+// watchFor runs etcdctl watch from fromRev for keyHistoryWait and returns
+// what it printed; watch never ends on its own.
+func (c *Client) watchFor(ctx context.Context, key string, fromRev int64) (string, error) {
+	full := append([]string{}, c.SSLOpts...)
+	full = append(full, "--endpoints="+c.Endpoint, "--dial-timeout=5s", "watch", "-w", "json",
+		fmt.Sprintf("--rev=%d", fromRev), key)
+	wctx, cancel := context.WithTimeout(ctx, keyHistoryWait)
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(wctx, "etcdctl", full...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if wctx.Err() == nil && err != nil && !strings.Contains(stderr.String(), "compacted") {
+		return "", fmt.Errorf("etcdctl watch %s: %w (stderr=%s)", key, err, strings.TrimSpace(stderr.String()))
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return stdout.String(), nil
+}
+
+// ParseWatchHistory reads etcdctl watch -w json output: the events, and the
+// compaction revision when the watch was cancelled for starting below it.
+func ParseWatchHistory(out string) ([]KeyEvent, int64) {
+	var events []KeyEvent
+	for _, line := range strings.Split(out, "\n") {
+		var r struct {
+			Events []struct {
+				Type int `json:"type"`
+				Kv   struct {
+					ModRev int64  `json:"mod_revision"`
+					Value  []byte `json:"value"`
+				} `json:"kv"`
+			} `json:"Events"`
+			CompactRevision int64 `json:"CompactRevision"`
+			Canceled        bool  `json:"Canceled"`
+		}
+		if json.Unmarshal([]byte(line), &r) != nil {
+			continue
+		}
+		if r.Canceled && r.CompactRevision > 0 {
+			return nil, r.CompactRevision
+		}
+		for _, e := range r.Events {
+			events = append(events, KeyEvent{Rev: e.Kv.ModRev, Delete: e.Type == 1, Value: string(e.Kv.Value)})
+		}
+	}
+	return events, 0
+}
+
 // RM removes a single key.
 func (c *Client) RM(ctx context.Context, key string) error {
 	_, err := c.run(ctx, 5*time.Second, "del", key)
