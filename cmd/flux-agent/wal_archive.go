@@ -231,7 +231,7 @@ func pruneWALArchive(root, system string, maxBytes int64, keep string) error {
 
 // runWALRestore is restore_command: wal-restore <file> <path>. It takes the
 // file from this member's archive, else from a live peer's archive over the
-// members' PostgreSQL connection; a file no member holds exits 1, and
+// members' PostgreSQL connection, every peer asked at once; a file no member holds exits 1, and
 // PostgreSQL falls back to pg_wal and streaming. PostgreSQL also calls it for
 // files that do not exist (the next timeline's history at every promotion),
 // so a peer that cannot answer must cost nothing: only members Patroni lists
@@ -265,17 +265,10 @@ func runWALRestore(args []string) {
 		pkglog.Warnf("wal-restore %s: cluster configuration: %v", name, err)
 		os.Exit(1)
 	}
-	var answers []string
-	for _, peer := range restorePeers(cfg) {
-		data, err := fetchPeerWAL(cfg, peer, system, name)
-		if err != nil {
-			answers = append(answers, peer+": "+err.Error())
-			continue
-		}
-		if data == nil {
-			answers = append(answers, peer+": not held")
-			continue
-		}
+	data, peer, answers := restoreFromPeers(restorePeers(cfg), func(peer string) ([]byte, error) {
+		return fetchPeerWAL(cfg, peer, system, name)
+	})
+	if data != nil {
 		if err := writeRestored(dst, data); err != nil {
 			pkglog.Warnf("wal-restore %s from %s: %v", name, peer, err)
 			os.Exit(1)
@@ -288,6 +281,38 @@ func runWALRestore(args []string) {
 		pkglog.Infof("%s", restoreMissMessage(name, answers))
 	}
 	os.Exit(1)
+}
+
+// restoreFromPeers asks every peer at once and returns the file from the first
+// that holds it, without waiting for the others; with none, it returns nil
+// once every peer has answered, with each answer in the order the peers came.
+// A lookup over a slow link costs the slowest peer, not the sum of them.
+func restoreFromPeers(peers []string, fetch func(peer string) ([]byte, error)) ([]byte, string, []string) {
+	type result struct {
+		i    int
+		data []byte
+		err  error
+	}
+	results := make(chan result, len(peers))
+	for i, peer := range peers {
+		go func() {
+			data, err := fetch(peer)
+			results <- result{i, data, err}
+		}()
+	}
+	answers := make([]string, len(peers))
+	for range peers {
+		r := <-results
+		switch {
+		case r.err != nil:
+			answers[r.i] = peers[r.i] + ": " + r.err.Error()
+		case r.data == nil:
+			answers[r.i] = peers[r.i] + ": not held"
+		default:
+			return r.data, peers[r.i], nil
+		}
+	}
+	return nil, "", answers
 }
 
 // restoreMissFile names the last file no archive held. PostgreSQL asks for

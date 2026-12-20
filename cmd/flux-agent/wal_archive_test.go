@@ -173,3 +173,70 @@ func TestARestoreMissNamesEachPeersAnswer(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestRestoreAsksEveryPeerAtOnce(t *testing.T) {
+	// The first peer answers only once the second has been asked: asking in turn never ends.
+	secondAsked := make(chan struct{})
+	fetch := func(peer string) ([]byte, error) {
+		if peer == "10.0.0.2" {
+			select {
+			case <-secondAsked:
+				return nil, nil
+			case <-time.After(2 * time.Second):
+				return nil, errors.New("the second peer was never asked while the first was")
+			}
+		}
+		close(secondAsked)
+		return nil, nil
+	}
+	data, from, answers := restoreFromPeers([]string{"10.0.0.2", "10.0.0.3"}, fetch)
+	if data != nil || from != "" {
+		t.Fatalf("restored %q from %q, want a miss", data, from)
+	}
+	want := []string{"10.0.0.2: not held", "10.0.0.3: not held"}
+	if !reflect.DeepEqual(answers, want) {
+		t.Fatalf("answers %q, want %q", answers, want)
+	}
+}
+
+func TestRestoreTakesTheFirstPeerThatHoldsTheFile(t *testing.T) {
+	stuck := make(chan struct{})
+	defer close(stuck)
+	fetch := func(peer string) ([]byte, error) {
+		if peer == "10.0.0.2" {
+			<-stuck // a peer that never answers
+			return nil, errors.New("gave up")
+		}
+		return []byte("segment"), nil
+	}
+	done := make(chan struct{})
+	var data []byte
+	var from string
+	go func() {
+		data, from, _ = restoreFromPeers([]string{"10.0.0.2", "10.0.0.3"}, fetch)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("waited on a peer that never answers although another held the file")
+	}
+	if string(data) != "segment" || from != "10.0.0.3" {
+		t.Fatalf("restored %q from %q, want the segment from 10.0.0.3", data, from)
+	}
+}
+
+func TestRestoreMissReportsEachPeerInTheOrderAsked(t *testing.T) {
+	fetch := func(peer string) ([]byte, error) {
+		if peer == "10.0.0.2" {
+			time.Sleep(50 * time.Millisecond)
+			return nil, errors.New("exit status 2: connection refused")
+		}
+		return nil, nil
+	}
+	_, _, answers := restoreFromPeers([]string{"10.0.0.2", "10.0.0.3"}, fetch)
+	want := []string{"10.0.0.2: exit status 2: connection refused", "10.0.0.3: not held"}
+	if !reflect.DeepEqual(answers, want) {
+		t.Fatalf("answers %q, want %q", answers, want)
+	}
+}
