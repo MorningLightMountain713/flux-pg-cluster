@@ -22,7 +22,7 @@ index 8c5e968a..b62d2fa6 100644
      def min_synchronous_nodes(self) -> int:
          """The minimum number of synchronous nodes based on whether ``synchronous_mode_strict`` is enabled or not."""
 diff --git a/patroni/ha.py b/patroni/ha.py
-index be16f056..f20f88e2 100644
+index be16f056..149d5533 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
 @@ -10,7 +10,9 @@ import uuid
@@ -76,18 +76,41 @@ index be16f056..f20f88e2 100644
  
  
  class Failsafe(object):
-@@ -254,6 +284,10 @@ class Ha(object):
+@@ -254,6 +284,15 @@ class Ha(object):
          self._leader_expiry = float('-inf')
          self._leader_expiry_lock = RLock()
          self._failsafe = Failsafe(patroni.dcs)
-+        # Start of the last failsafe round that every member accepted; valid while the failsafe mode is active.
-+        self._failsafe_round_start = float('-inf')
++        # Start of what covers the primary in failsafe mode: the later of the last successful leader key update and
++        # the last round every member accepted before the cover it extends ended. Members stay out of the leader race
++        # until the window (_failsafe_window) after it. Pool threads extend it; _failsafe_cover_lock guards it.
++        self._failsafe_cover = float('-inf')
++        self._failsafe_cover_lock = RLock()
++        # Whether the last HA cycle ran past loop_wait: its DCS calls may be failing slowly.
++        self._cycle_overran = False
 +        # The round started at this cycle's start, while the failsafe mode keeps the primary.
 +        self._failsafe_round: Optional[_FailsafeRound] = None
          self._was_paused = False
          self._synchronous_strict_mode_activated = False
          self._leader_timeline = None
-@@ -1445,17 +1479,22 @@ class Ha(object):
+@@ -448,6 +487,7 @@ class Ha(object):
+             except Exception:
+                 logger.exception('Exception when called state_handler.last_operation()')
+         self.patroni.check_shutdown()
++        sent = time.monotonic()
+         try:
+             ret = self.dcs.update_leader(self.cluster, last_lsn, slots, self._failsafe_config())
+         except DCSError:
+@@ -456,6 +496,9 @@ class Ha(object):
+             logger.exception('Unexpected exception raised from update_leader, please report it as a BUG')
+             ret = False
+         self.set_is_leader(ret)
++        if ret:
++            # The key is valid for ttl from no earlier than the update was sent.
++            self._extend_failsafe_cover(sent)
+         self.patroni.check_shutdown()
+         if ret:
+             self.watchdog.keepalive()
+@@ -1445,17 +1488,22 @@ class Ha(object):
      def failsafe_is_active(self) -> bool:
          return self._failsafe.is_active()
  
@@ -112,7 +135,7 @@ index be16f056..f20f88e2 100644
              response_data = response.data.decode('utf-8')
              logger.info('Got response from %s %s: %s', member.name, url, response_data)
              accepted = response.status == 200 and response_data == 'Accepted'
-@@ -1463,7 +1502,127 @@ class Ha(object):
+@@ -1463,7 +1511,143 @@ class Ha(object):
              return _FailsafeResponse(member.name, accepted, parse_int(response.headers.get('lsn')))
          except Exception as e:
              logger.warning("Request failed to %s: POST %s (%s)", member.name, url, e)
@@ -205,9 +228,9 @@ index be16f056..f20f88e2 100644
 +        window = self._failsafe_window()
 +        deadline = None
 +        if repeat:
-+            # With a fence an answer is useful until the fence's deadline, the end of the previous accepted round's
-+            # window; otherwise only while the next cycle can still decide in time.
-+            deadline = self._failsafe_round_start + window if self.watchdog.takes_deadlines \
++            # With a fence an answer is useful until the fence's deadline, the end of the cover; otherwise only while
++            # the next cycle can still decide in time.
++            deadline = self._failsafe_cover + window if self.watchdog.takes_deadlines \
 +                else start + window - self.patroni.config['retry_timeout']
 +        stop = Event()
 +        executor = thread_pool.get_executor()
@@ -215,13 +238,27 @@ index be16f056..f20f88e2 100644
 +                   for member in members}
 +
 +        def accepted(_: 'concurrent.futures.Future[_FailsafeResponse]') -> None:
-+            # Every member accepted, so each stays out of the race until the window ends whatever this node decides:
-+            # the fence, if one is armed, now stops PostgreSQL then.
-+            if all(f.done() and f.result().accepted for f in futures.values()):
++            # Every member accepted before the cover ended, so each stays out of the race until this round's window
++            # ends whatever this node decides: the fence, if one is armed, now stops PostgreSQL then.
++            if all(f.done() and f.result().accepted for f in futures.values()) \
++                    and self._extend_failsafe_cover(start, time.monotonic()):
 +                self.watchdog.keepalive_until(start + window - time.monotonic())
 +        for future in futures.values():
 +            future.add_done_callback(accepted)
 +        return _FailsafeRound(start, futures, stop)
++
++    def _extend_failsafe_cover(self, start: float, accepted_at: Optional[float] = None) -> bool:
++        """Extend the cover to *start*: a leader key update sent then, or a round started then that every member
++        accepted at *accepted_at*. A round accepted after the cover ended extends nothing: the members were free to
++        race in between.
++
++        :returns: ``True`` if the cover now reaches *start*.
++        """
++        with self._failsafe_cover_lock:
++            if accepted_at is not None and accepted_at > self._failsafe_cover + self._failsafe_window():
++                return False
++            self._failsafe_cover = max(self._failsafe_cover, start)
++            return True
 +
 +    def _end_failsafe_round(self) -> None:
 +        """Drop the round started at this cycle's start, ending its attempts still to come."""
@@ -230,10 +267,12 @@ index be16f056..f20f88e2 100644
 +            self._failsafe_round = None
 +
 +    def start_failsafe_round(self) -> None:
-+        """At the cycle's start, while the failsafe mode keeps this node as the primary: start this cycle's round, so
-+        that its requests, and the attempts repeating a failed one, run while the HA loop waits for the DCS."""
++        """At the cycle's start, on the primary in failsafe mode, while the failsafe mode keeps it or after a cycle
++        that ran past ``loop_wait``: start this cycle's round, so that its requests, and the attempts repeating a
++        failed one, run while the HA loop waits for the DCS. DCS calls that fail slowly, or whose errors are only
++        logged, must not hold the first round back until the cover ends."""
 +        self._end_failsafe_round()
-+        if not (self.is_failsafe_mode() and self._failsafe.is_active() and self.is_leader()):
++        if not (self.is_failsafe_mode() and (self._failsafe.is_active() or self._cycle_overran) and self.is_leader()):
 +            return
 +        request = self._failsafe_request()
 +        if request and request[1]:
@@ -241,7 +280,7 @@ index be16f056..f20f88e2 100644
  
      def check_failsafe_topology(self) -> bool:
          """Check whether we could continue to run as a primary by calling all members from the failsafe topology.
-@@ -1490,31 +1649,56 @@ class Ha(object):
+@@ -1490,31 +1674,59 @@ class Ha(object):
          :returns: ``True`` if all members from the ``/failsafe`` topology agree that this node could continue to
                    run as a ``primary``, or ``False`` if some of standby nodes are not accessible or don't agree.
          """
@@ -278,8 +317,8 @@ index be16f056..f20f88e2 100644
 +            # limits, as soon as a DCS call has failed.
 +            failsafe_round = self._submit_failsafe_round(data, members, repeat=False)
 +        else:
-+            # The members' acceptance of the previous round keeps them out of the race only until then.
-+            wait_until = self._failsafe_round_start + self._failsafe_window()
++            # The cover keeps the members out of the race only until then.
++            wait_until = self._failsafe_cover + self._failsafe_window()
 +            if time.monotonic() >= wait_until:
 +                failsafe_round.stop.set()
 +                logger.warning('No time left to ask the members before any replica may race for the leader lock')
@@ -308,7 +347,10 @@ index be16f056..f20f88e2 100644
 +                           'for the leader lock')
 +            ret = False
          if ret:
-+            self._failsafe_round_start = failsafe_round.start
++            self._extend_failsafe_cover(failsafe_round.start)
++            # The first round of an outage can be accepted before the cover is known (no key update yet in this
++            # process): the decision moves the fence too.
++            self.watchdog.keepalive_until(failsafe_round.start + self._failsafe_window() - time.monotonic())
              # The LSN feedback will be later used to advance position of replication slots
              # for nodes that are doing cascading replication from other nodes.
 -            self._failsafe.update_slots({r.member_name: r.lsn for r in results if r.lsn})
@@ -316,7 +358,15 @@ index be16f056..f20f88e2 100644
          return ret
  
      def is_lagging(self, wal_position: int) -> bool:
-@@ -2557,6 +2741,7 @@ class Ha(object):
+@@ -2549,6 +2761,7 @@ class Ha(object):
+         :raises SystemExit: if shutdown was requested at a safe point in the cycle.
+         """
+         self._prev_wal_lsn = self._last_wal_lsn
++        cycle_start = time.monotonic()
+         dcs_failed = False
+         busy = self._async_executor.busy
+         # Members send POST /wakeup after taking the leader key, so the DCS read below makes earlier wakeups obsolete.
+@@ -2557,6 +2770,7 @@ class Ha(object):
              self._new_leader_wakeup.clear()
          try:
              try:
@@ -324,17 +374,18 @@ index be16f056..f20f88e2 100644
                  self.load_cluster_from_dcs()
                  global_config.update(self.cluster)
                  self.patroni.check_shutdown()
-@@ -2745,6 +2930,9 @@ class Ha(object):
+@@ -2745,6 +2959,10 @@ class Ha(object):
          except (psycopg.Error, PostgresConnectionException):
              return 'Error communicating with PostgreSQL. Will try again later'
          finally:
 +            # The round lives through every DCS call of the cycle: a cluster read can succeed from a cache while the
 +            # leader key update fails. The decision after a DCS error has taken it; any other end drops it.
 +            self._end_failsafe_round()
++            self._cycle_overran = time.monotonic() - cycle_start > self.dcs.loop_wait
              # A safe-point exit still runs this block. Skip the routine heartbeat during shutdown; the normal
              # shutdown path can publish the final member state after it has verified the stop.
              if not dcs_failed and not self.patroni.received_sigterm:
-@@ -2776,7 +2964,10 @@ class Ha(object):
+@@ -2776,7 +2994,10 @@ class Ha(object):
                  self.set_is_leader(True)
                  self.patroni.check_shutdown()
                  self._failsafe.set_is_active(time.monotonic())
