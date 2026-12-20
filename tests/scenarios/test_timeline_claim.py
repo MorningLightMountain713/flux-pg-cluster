@@ -4,13 +4,14 @@ With the claims removed (``claim=removed``) the case is the one a member of an
 earlier image leaves: it claims nothing, and only the leader key it took
 records its promotion.
 
-The primary is killed; the replica that promotes is killed the moment
-PostgreSQL logs the timeline it selected, before the last replica can read
-that timeline's history file. The last replica then promotes. It must select
-a higher timeline ID than the one taken, and the killed member, started
-again, must rejoin (a branch with the same ID would leave it unable to stream,
-and pg_rewind could not see the divergence). No acknowledged write may be
-lost.
+The primary is killed; the replica that promotes has its PostgreSQL killed
+and its Patroni stopped the moment PostgreSQL logs the timeline it selected,
+before the last replica can read that timeline's history file (its etcd member
+stays up, so etcd keeps its quorum). The last replica then promotes. It must
+select a higher timeline ID than the one taken, and both stopped members,
+started again, must rejoin (a branch with the same ID would leave one unable to
+stream, and pg_rewind could not see the divergence). No acknowledged write may
+be lost.
 """
 from __future__ import annotations
 
@@ -64,8 +65,11 @@ def test_a_second_promotion_never_reuses_a_timeline_id(cluster, faults, pg_passw
                     break
             else:
                 time.sleep(0.2)
-        faults.kill(BASE_NODES[promoted].container_name)
-        run.timeline.mark(f"promoted replica killed after selecting timeline {taken}", member=promoted)
+        target = cluster._container(promoted)
+        target.exec_run(["pkill", "-KILL", "-x", "postgres"])
+        target.exec_run(["supervisorctl", "stop", "patroni"])
+        run.timeline.mark(f"promoted replica's PostgreSQL killed and Patroni stopped after selecting timeline {taken}",
+                          member=promoted)
         last = next(n for n in replicas if n != promoted)
         if claim == "removed":
             # As a member of an earlier image leaves it: no claim, only the leader key it took.
@@ -82,8 +86,8 @@ def test_a_second_promotion_never_reuses_a_timeline_id(cluster, faults, pg_passw
                 time.sleep(0.5)
         run.extra["timelines"] = {"taken": taken, "chosen": chosen, "first": first, "promoted": promoted, "last": last}
         assert chosen > taken, f"{last} selected timeline {chosen}, which {promoted} had already taken ({taken})"
-        for n in (first, promoted):
-            faults.start(BASE_NODES[n].container_name)
+        faults.start(BASE_NODES[first].container_name)
+        target.exec_run(["supervisorctl", "start", "patroni"])
         cluster.wait_for_healthy(expected_members=3, timeout=600)
         run.settle(20)
     for result in run.results.values():
