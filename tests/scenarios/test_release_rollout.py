@@ -353,8 +353,10 @@ def test_rollout_finishes_an_interrupted_move(request, cluster, docker_client, p
         run.settle(20)
     logs = container.logs().decode(errors="replace")
     assert f"finished moving the cluster into {ROOT}/pg{major}" in logs, f"{target} did not finish its move: {moved}"
-    assert "LAYOUT CONVERSION" not in _sh(cluster, target, "cat /var/log/supervisor/updater.out.log"), \
-        f"{target} converted on its own: the case proves nothing"
+    # Its agent may have begun a conversion as the container stopped (a cycle can start between the check above
+    # and the stop); only a move by the agent itself would leave the case proving nothing.
+    assert "layout: moved PostgreSQL" not in _sh(cluster, target, "cat /var/log/supervisor/updater.out.log"), \
+        f"{target} was moved by its agent, not by its start: the case proves nothing"
     assert _sh(cluster, target, f"test -e {ROOT}/.flux-layout-move && echo left") == "", f"{target} kept its journal"
     _assert_converted(cluster, run, major, system_id)
 
