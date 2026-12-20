@@ -359,13 +359,38 @@ failover) or three or more.
 
 ### Service Management
 
-The supervisord configuration manages five main processes:
+The supervisord configuration manages six main processes:
 
 - **etcd**: Distributed key-value store for cluster coordination
+- **fence**: Stops PostgreSQL in this container when Patroni stops renewing it (below)
 - **patroni**: PostgreSQL high availability manager
 - **updater**: Background daemon that maintains cluster membership
 - **proxy**: TCP primary-routing proxy on port 5433 (disable with `PROXY_ENABLED=false`)
 - **backup**: Periodic `pg_dumpall` backup agent (opt-in via `BACKUP_ENABLED=true`)
+
+### The fence
+
+Patroni guards against two primaries by stopping PostgreSQL before its leader
+key expires, and relies on a watchdog when Patroni itself cannot run (stalled,
+killed, or blocked on etcd). A Linux watchdog resets the whole host, which on a
+Flux node runs other apps, so each member runs a fence instead: `flux-agent
+fence`, a process outside Patroni that Patroni drives as a required watchdog
+(`watchdog: {mode: required, driver: fence}`; no member becomes leader without
+one). Patroni arms it on promotion and renews it after each leader key update;
+if a renewal does not come within `PATRONI_TTL` − 5 s, or, while etcd has no
+quorum, by `PATRONI_TTL` − 2 s from the last round every member accepted, the
+fence stops every PostgreSQL process of the container (all stopped, then
+killed; the next start replays WAL). Patroni disarms it on demotion. A Patroni
+that disappears without disarming leaves it armed, so it fires on schedule.
+The fence logs each kill to `fence.out.log` with the time to the millisecond.
+
+### etcd's leader and the Patroni primary
+
+A newly elected etcd leader renews every lease to its full TTL. If the Patroni
+primary dies while its own etcd member leads, its leader key would outlive it by
+an election and a full TTL. The member that is both hands etcd's leadership to a
+member running a healthy replica, when it becomes primary and on each agent
+cycle (`etcd leader moved off the Patroni primary` in `updater.out.log`).
 
 ### Backups
 
@@ -468,17 +493,19 @@ off, they answer the members' addresses only. Every member presents its own
 certificate on these calls.
 
 While etcd has no quorum the primary keeps running as long as every member
-accepts its `POST /failsafe` each loop (Patroni failsafe mode, on by default).
-The image patches Patroni (`patches/patroni/`) so that a request lost on a
-slow or lossy link is asked again, but only until the replicas could take
-over: the primary always stops first.
+accepts its `POST /failsafe` (Patroni failsafe mode, on by default). The image
+patches Patroni (`patches/patroni/`): each HA cycle asks the members beside its
+etcd calls, a request lost on a slow or lossy link is asked again, and once every
+member has accepted, the fence (below) is set to stop PostgreSQL before any
+replica may take over. A member that accepts stays out of the leader race for
+`PATRONI_TTL` from then, so the primary always stops first.
 
 ## Files Overview
 
 - **Dockerfile**: Multi-stage build — Go binary compiled inside Docker, no local Go toolchain needed
 - **docker-compose.yml**: Service definition with networking and volumes
 - **patroni.yml.tpl**: Template for Patroni configuration
-- **supervisord.conf**: Process management configuration (etcd, patroni, updater, proxy)
+- **supervisord.conf**: Process management configuration (etcd, fence, patroni, updater, proxy, backup)
 - **cmd/flux-agent/**: Go source for the agent binary (init, daemon, etcd bootstrap, proxy)
 
 ### Local Testing
@@ -557,9 +584,23 @@ The mock Flux API (`mock-api/server.py`) exposes admin endpoints for injecting f
 Check logs for each component:
 ```bash
 /var/log/supervisor/patroni.out.log
+/var/log/supervisor/patroni.err.log   # Patroni and PostgreSQL, with restore_command's lines
 /var/log/supervisor/etcd.out.log
+/var/log/supervisor/fence.out.log     # arms, disarms and kills
 /var/log/supervisor/updater.out.log
 /var/log/supervisor/proxy.out.log
+/var/log/supervisor/backup.out.log
+```
+
+Each member archives its WAL in `wal-archive/<system id>/` beside its data.
+`restore_command` (`flux-agent wal-restore`) takes a file from this member's
+archive, else asks every peer Patroni lists at once and takes it from the first
+that holds it. PostgreSQL also asks for files nobody holds (the next timeline's
+history at every promotion); such a miss is logged once per file, with each
+peer's answer:
+
+```
+wal-restore 000000030000000000000005: not in this member's archive; peers: 10.0.0.2: not held; 10.0.0.3: not held
 ```
 
 ### Dependency maintenance
