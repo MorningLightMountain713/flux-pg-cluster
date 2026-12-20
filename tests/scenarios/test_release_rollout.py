@@ -88,6 +88,9 @@ def mock_api(running_cluster):
     return api
 
 
+REJOIN_SECONDS = 15 * 60 + 600  # the agent's stuck window, then a clone
+
+
 def _wait_docker_healthy(container, timeout: float) -> float:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -99,7 +102,7 @@ def _wait_docker_healthy(container, timeout: float) -> float:
     raise TimeoutError(f"{container.name} not healthy within {timeout}s: {container.attrs['State'].get('Health')}")
 
 
-@pytest.mark.timeout(3600)
+@pytest.mark.timeout(3600 + REJOIN_SECONDS)
 @pytest.mark.parametrize("wait", ["healthy", "started"])
 @pytest.mark.parametrize("order", ["replicas-first", "primary-first"])
 def test_rollout_onto_release(request, cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password, order, wait):
@@ -146,7 +149,8 @@ def _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images,
                 t_healthy = _wait_docker_healthy(cluster._container(name), timeout=900)
                 run.timeline.mark("healthy", member=name, seconds=round(t_healthy - t_down, 1))
         for name in sequence:
-            _wait_docker_healthy(cluster._container(name), timeout=900)
+            # A replica a fast rollout leaves stranded on another branch rejoins through the agent's stuck rule.
+            _wait_docker_healthy(cluster._container(name), timeout=REJOIN_SECONDS)
             assert cluster.get_pg_system_id(name) == system_id
         run.wait_for_writes_after(time.time(), timeout=600)
         run.settle(20)
