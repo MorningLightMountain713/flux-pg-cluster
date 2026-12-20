@@ -125,6 +125,13 @@ __LOCAL_ARCHIVE_MODE__    unix_socket_directories: '/var/run/postgresql'
     ssl_ciphers: 'ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256'
 
 __PATRONI_CTL__
+# The fence (flux-agent fence) stops this container's PostgreSQL when Patroni
+# stops renewing it; a Linux watchdog would reset the whole host.
+watchdog:
+  mode: required
+  driver: fence
+  device: /run/flux-fence/fence.sock
+  safety_margin: 5
 tags:
   nofailover: false
   noloadbalance: false

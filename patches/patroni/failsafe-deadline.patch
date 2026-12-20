@@ -22,7 +22,7 @@ index 8c5e968a..b62d2fa6 100644
      def min_synchronous_nodes(self) -> int:
          """The minimum number of synchronous nodes based on whether ``synchronous_mode_strict`` is enabled or not."""
 diff --git a/patroni/ha.py b/patroni/ha.py
-index be16f056..2208b453 100644
+index be16f056..f20f88e2 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
 @@ -10,7 +10,9 @@ import uuid
@@ -112,7 +112,7 @@ index be16f056..2208b453 100644
              response_data = response.data.decode('utf-8')
              logger.info('Got response from %s %s: %s', member.name, url, response_data)
              accepted = response.status == 200 and response_data == 'Accepted'
-@@ -1463,7 +1502,111 @@ class Ha(object):
+@@ -1463,7 +1502,127 @@ class Ha(object):
              return _FailsafeResponse(member.name, accepted, parse_int(response.headers.get('lsn')))
          except Exception as e:
              logger.warning("Request failed to %s: POST %s (%s)", member.name, url, e)
@@ -144,14 +144,16 @@ index be16f056..2208b453 100644
 +        return data, members
 +
 +    def _failsafe_window(self) -> float:
-+        """Seconds from a round's start before which the primary must decide again.
++        """Seconds from a round's start until which the members' acceptance of it keeps the primary.
 +
-+        A member that accepts the round stays out of the leader race for ``ttl`` after it; with a watchdog armed, the
-+        watchdog fed at the decision expires after its timeout. Both less ``failsafe_margin``.
++        A member that accepts the round stays out of the leader race for ``ttl`` after it. A watchdog that takes
++        deadlines (a fence) is moved to the end of this window when every member has accepted, so PostgreSQL stops
++        there unless a later round is accepted. Any other watchdog armed is fed at the decision and expires after its
++        timeout, so the window ends by then too. Both less ``failsafe_margin``.
 +        """
 +        window = self.dcs.ttl
 +        watchdog_timeout = self.watchdog.armed_timeout
-+        if watchdog_timeout is not None:
++        if watchdog_timeout is not None and not self.watchdog.takes_deadlines:
 +            window = min(window, watchdog_timeout)
 +        return window - global_config.failsafe_margin
 +
@@ -200,11 +202,25 @@ index be16f056..2208b453 100644
 +            once, with the default limits.
 +        """
 +        start = time.monotonic()
-+        deadline = start + self._failsafe_window() - self.patroni.config['retry_timeout'] if repeat else None
++        window = self._failsafe_window()
++        deadline = None
++        if repeat:
++            # With a fence an answer is useful until the fence's deadline, the end of the previous accepted round's
++            # window; otherwise only while the next cycle can still decide in time.
++            deadline = self._failsafe_round_start + window if self.watchdog.takes_deadlines \
++                else start + window - self.patroni.config['retry_timeout']
 +        stop = Event()
 +        executor = thread_pool.get_executor()
 +        futures = {member.name: executor.submit(self._ask_failsafe_member, data, member, deadline, stop)
 +                   for member in members}
++
++        def accepted(_: 'concurrent.futures.Future[_FailsafeResponse]') -> None:
++            # Every member accepted, so each stays out of the race until the window ends whatever this node decides:
++            # the fence, if one is armed, now stops PostgreSQL then.
++            if all(f.done() and f.result().accepted for f in futures.values()):
++                self.watchdog.keepalive_until(start + window - time.monotonic())
++        for future in futures.values():
++            future.add_done_callback(accepted)
 +        return _FailsafeRound(start, futures, stop)
 +
 +    def _end_failsafe_round(self) -> None:
@@ -225,7 +241,7 @@ index be16f056..2208b453 100644
  
      def check_failsafe_topology(self) -> bool:
          """Check whether we could continue to run as a primary by calling all members from the failsafe topology.
-@@ -1490,31 +1633,53 @@ class Ha(object):
+@@ -1490,31 +1649,56 @@ class Ha(object):
          :returns: ``True`` if all members from the ``/failsafe`` topology agree that this node could continue to
                    run as a ``primary``, or ``False`` if some of standby nodes are not accessible or don't agree.
          """
@@ -284,7 +300,10 @@ index be16f056..2208b453 100644
 +            failsafe_round.stop.set()
 +
 +        ret = all(member.name in results and results[member.name].accepted for member in members)
-+        if ret and self._failsafe_next_decision(time.monotonic()) > failsafe_round.start + self._failsafe_window():
++        # A fence stops PostgreSQL at the end of the window whenever the next cycle decides; without one, the next
++        # decision has to come in time.
++        if ret and not self.watchdog.takes_deadlines \
++                and self._failsafe_next_decision(time.monotonic()) > failsafe_round.start + self._failsafe_window():
 +            logger.warning('The members accepted too late for the next cycle to decide before any replica may race '
 +                           'for the leader lock')
 +            ret = False
@@ -297,7 +316,7 @@ index be16f056..2208b453 100644
          return ret
  
      def is_lagging(self, wal_position: int) -> bool:
-@@ -2557,6 +2722,7 @@ class Ha(object):
+@@ -2557,6 +2741,7 @@ class Ha(object):
              self._new_leader_wakeup.clear()
          try:
              try:
@@ -305,7 +324,7 @@ index be16f056..2208b453 100644
                  self.load_cluster_from_dcs()
                  global_config.update(self.cluster)
                  self.patroni.check_shutdown()
-@@ -2745,6 +2911,9 @@ class Ha(object):
+@@ -2745,6 +2930,9 @@ class Ha(object):
          except (psycopg.Error, PostgresConnectionException):
              return 'Error communicating with PostgreSQL. Will try again later'
          finally:
@@ -315,8 +334,20 @@ index be16f056..2208b453 100644
              # A safe-point exit still runs this block. Skip the routine heartbeat during shutdown; the normal
              # shutdown path can publish the final member state after it has verified the stop.
              if not dcs_failed and not self.patroni.received_sigterm:
+@@ -2776,7 +2964,10 @@ class Ha(object):
+                 self.set_is_leader(True)
+                 self.patroni.check_shutdown()
+                 self._failsafe.set_is_active(time.monotonic())
+-                self.watchdog.keepalive()
++                # A fence was moved to the round's window when the members accepted; its plain keepalive would move
++                # it past that.
++                if not self.watchdog.takes_deadlines:
++                    self.watchdog.keepalive()
+                 self._sync_replication_slots(True)
+                 return 'continue to run as a leader because failsafe mode is enabled and all members are accessible'
+             # A restart can still launch a primary after the old postmaster has stopped.
 diff --git a/patroni/validator.py b/patroni/validator.py
-index d4633dae..78b4fd41 100644
+index d4633dae..92749fc7 100644
 --- a/patroni/validator.py
 +++ b/patroni/validator.py
 @@ -1301,6 +1301,8 @@ schema = Schema({
@@ -328,11 +359,57 @@ index d4633dae..78b4fd41 100644
              Optional("maximum_lag_on_failover"): IntValidator(min=0, raise_assert=True),
              Optional("maximum_lag_on_syncnode"): IntValidator(min=-1, raise_assert=True),
              Optional('member_slots_ttl'): IntValidator(min=0, base_unit='s', raise_assert=True),
+@@ -1457,6 +1459,7 @@ schema = Schema({
+     },
+     Optional("watchdog"): {
+         Optional("mode"): validate_watchdog_mode,
++        Optional("driver"): str,
+         Optional("device"): str,
+         Optional("safety_margin"): IntValidator(min=-1, expected_type=int, raise_assert=True),
+     },
 diff --git a/patroni/watchdog/base.py b/patroni/watchdog/base.py
-index 4a1a23fb..1c590c6b 100644
+index 4a1a23fb..9ec82bf6 100644
 --- a/patroni/watchdog/base.py
 +++ b/patroni/watchdog/base.py
-@@ -277,6 +277,18 @@ class Watchdog(object):
+@@ -64,6 +64,9 @@ class WatchdogConfig(object):
+         if self.driver == 'testing':  # pragma: no cover
+             from patroni.watchdog.linux import TestingWatchdogDevice
+             return TestingWatchdogDevice.from_config(self.driver_config)
++        elif self.driver == 'fence':
++            from patroni.watchdog.fence import FenceWatchdog
++            return FenceWatchdog.from_config(self.driver_config)
+         elif platform.system() == 'Linux' and self.driver == 'default':
+             from patroni.watchdog.linux import LinuxWatchdogDevice
+             return LinuxWatchdogDevice.from_config(self.driver_config)
+@@ -272,11 +275,46 @@ class Watchdog(object):
+         except WatchdogError as e:
+             logger.error("Error while sending keepalive: %s", e)
+ 
++    @synchronized
++    def keepalive_until(self, seconds: float) -> bool:
++        """Move a running watchdog's deadline to *seconds* from now, or its timeout if shorter.
++
++        :returns: ``True`` if the watchdog took the deadline; ``False`` if none is running, the running one takes no
++            deadlines (only a fence does: a device's keepalive always restarts its full timeout), or it failed.
++        """
++        keepalive_until = getattr(self.impl, 'keepalive_until', None)
++        if not self.active or not self.impl.is_running or keepalive_until is None:
++            return False
++        try:
++            keepalive_until(seconds)
++            return True
++        except WatchdogError as e:
++            logger.error("Error while sending keepalive: %s", e)
++            return False
++
++    @property
++    @synchronized
++    def takes_deadlines(self) -> bool:
++        """Whether the running watchdog takes deadlines (:meth:`keepalive_until`)."""
++        return self.active and self.impl.is_running and hasattr(self.impl, 'keepalive_until')
++
+     @property
+     @synchronized
      def is_running(self) -> bool:
          return self.impl.is_running
  
@@ -351,3 +428,141 @@ index 4a1a23fb..1c590c6b 100644
      @property
      @synchronized
      def needs_immediate_keepalive(self) -> bool:
+diff --git a/patroni/watchdog/fence.py b/patroni/watchdog/fence.py
+new file mode 100644
+index 00000000..d67182b7
+--- /dev/null
++++ b/patroni/watchdog/fence.py
+@@ -0,0 +1,132 @@
++"""A watchdog that stops PostgreSQL instead of the host: a fence process reached through a Unix socket.
++
++The fence process, outside Patroni, stops every PostgreSQL process of its container when an armed deadline passes.
++One line per command, each answered with one line:
++
++* ``arm <seconds>``: arm with this timeout;
++* ``timeout <seconds>``: set the timeout, moving an armed deadline to it;
++* ``ping``: move the deadline to the timeout from now;
++* ``ping <seconds>``: move it to the shorter of these seconds and the timeout from now;
++* ``V``: disarm.
++
++``arm``, ``timeout`` and ``ping`` answer ``ok <timeout>``. A connection closed without ``V`` leaves the fence armed.
++"""
++import logging
++import socket
++
++from typing import Any, Dict, Optional
++
++from .base import WatchdogBase, WatchdogError
++
++logger = logging.getLogger(__name__)
++
++
++class FenceWatchdog(WatchdogBase):
++    """Patroni's side of the fence: arms it when opened, renews it on each keepalive, disarms it when closed."""
++
++    DEFAULT_SOCKET = '/run/flux-fence/fence.sock'
++    # Armed with this until Patroni sets the timeout it computed.
++    INITIAL_TIMEOUT = 60
++    # Seconds one command may take: the fence answers at once.
++    REQUEST_TIMEOUT = 2
++
++    def __init__(self, path: str) -> None:
++        self.path = path
++        self._sock: Optional[socket.socket] = None
++        self._buffer = b''
++        self._timeout = self.INITIAL_TIMEOUT
++        self._armed = False
++
++    @classmethod
++    def from_config(cls, config: Dict[str, Any]) -> 'FenceWatchdog':
++        return cls(config.get('device', cls.DEFAULT_SOCKET))
++
++    @property
++    def is_running(self) -> bool:
++        return self._armed
++
++    @property
++    def is_healthy(self) -> bool:
++        return True
++
++    def describe(self) -> str:
++        return 'fence at {0}'.format(self.path)
++
++    def _connect(self) -> None:
++        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++        sock.settimeout(self.REQUEST_TIMEOUT)
++        try:
++            sock.connect(self.path)
++        except OSError:
++            sock.close()
++            raise
++        self._sock, self._buffer = sock, b''
++
++    def _drop(self) -> None:
++        if self._sock:
++            self._sock.close()
++        self._sock, self._buffer = None, b''
++
++    def _exchange(self, line: str) -> str:
++        if not self._sock:
++            raise OSError('not connected')
++        self._sock.sendall(line.encode('ascii') + b'\n')
++        while b'\n' not in self._buffer:
++            chunk = self._sock.recv(256)
++            if not chunk:
++                raise OSError('the fence closed the connection')
++            self._buffer += chunk
++        reply, self._buffer = self._buffer.split(b'\n', 1)
++        return reply.decode('ascii', 'replace').strip()
++
++    def _command(self, line: str) -> str:
++        """Send *line*. A fence that restarted comes back disarmed, so after reconnecting an armed watchdog arms it
++        again before the command."""
++        for attempt in range(2):
++            try:
++                if not self._sock:
++                    self._connect()
++                    if self._armed and not line.startswith('arm '):
++                        self._check(self._exchange('arm {0}'.format(self._timeout)))
++                return self._check(self._exchange(line))
++            except OSError as e:
++                self._drop()
++                if attempt:
++                    raise WatchdogError('{0}: {1}'.format(self.describe(), e))
++        raise AssertionError('unreachable')  # pragma: no cover
++
++    def _check(self, reply: str) -> str:
++        if reply.startswith('error'):
++            raise WatchdogError('{0} refused: {1}'.format(self.describe(), reply))
++        return reply
++
++    def open(self) -> None:
++        self._command('arm {0}'.format(self._timeout))
++        self._armed = True
++
++    def close(self) -> None:
++        if not self._armed:
++            self._drop()
++            return
++        try:
++            self._command('V')
++            self._armed = False
++        finally:
++            self._drop()
++
++    def keepalive(self) -> None:
++        self._command('ping')
++
++    def keepalive_until(self, seconds: float) -> None:
++        """Move the fence's deadline to *seconds* from now, or the timeout if shorter."""
++        self._command('ping {0:.3f}'.format(max(seconds, 0.001)))
++
++    def get_timeout(self) -> int:
++        return self._timeout
++
++    def has_set_timeout(self) -> bool:
++        return True
++
++    def set_timeout(self, timeout: int) -> None:
++        self._command('timeout {0}'.format(timeout))
++        self._timeout = timeout

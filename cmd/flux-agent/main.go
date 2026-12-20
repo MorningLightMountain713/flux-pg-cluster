@@ -24,6 +24,7 @@ Subcommands:
   daemon       Run the cluster reconciliation loop (replaces update-cluster.sh)
   proxy        Run TCP proxy routing writes to the current Patroni primary
   backup       Run periodic pg_dumpall backups on the primary (opt-in)
+  fence        Stop PostgreSQL when Patroni stops renewing its armed deadline
   create-cluster  Explicit first-time PostgreSQL creation; prints deployment identity
   healthcheck  Exit 0 once this member's etcd is a healthy voter and Patroni is ready
   on-role-change  Patroni's on_role_change callback: a new primary starts a new WAL segment
@@ -58,6 +59,8 @@ func main() {
 		runProxy(os.Args[2:])
 	case "backup":
 		runBackup(os.Args[2:])
+	case "fence":
+		runFence()
 	case "wal-archive":
 		runWALArchive(os.Args[2:])
 	case "wal-restore":

@@ -3,9 +3,9 @@
 Only the primary's etcd traffic is dropped: the replicas still hold etcd's
 quorum and see the leader key expire, and they keep the primary as leader only
 for ttl after each POST /failsafe they accept. A replica may promote only after
-the old primary has stopped taking writes: the old primary's shutdown request
-is logged before the new primary selects its timeline (both on the host's
-clock). No acknowledged write may be lost.
+the old primary has stopped taking writes: the old primary's shutdown request,
+or its fence's kill, is logged before the new primary selects its timeline
+(all on the host's clock). No acknowledged write may be lost.
 
 On slow links, lossy or not, the primary's failsafe calls sometimes fail. With its REST
 API also cut from the replicas (requests time out), the primary cannot hold on
@@ -39,6 +39,19 @@ def _pg_log_times(cluster, name: str, needle: str) -> list[datetime]:
         ["sh", "-c", f"grep -h -- '{needle}' /var/log/supervisor/patroni.err.log || true"]).output.decode(errors="replace")
     return [datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S.%f")
             for m in (STAMP.match(line) for line in out.splitlines()) if m]
+
+
+FENCE_KILL = re.compile(r"fence: killed ([1-9]\d*) PostgreSQL processes at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) UTC")
+
+
+def stops(cluster, name: str, since: datetime) -> list[datetime]:
+    """When PostgreSQL on ``name`` stopped taking writes after ``since``: each shutdown request Patroni made, and
+    each time the fence killed it (no shutdown request is logged then)."""
+    out = cluster._container(name).exec_run(
+        ["sh", "-c", "cat /var/log/supervisor/fence.out.log /var/log/supervisor/fence.err.log 2>/dev/null || true"]
+    ).output.decode(errors="replace")
+    kills = [datetime.strptime(m.group(2), "%Y-%m-%d %H:%M:%S.%f") for m in FENCE_KILL.finditer(out)]
+    return sorted(t for t in _pg_log_times(cluster, name, "shutdown request") + kills if t >= since)
 
 
 def _cut(peers: list[str], ports: str) -> str:
@@ -79,7 +92,7 @@ def _one_sided_outage(cluster, faults, pg_password, label: str, link, rest_cut: 
                 faults.heal(cfg.container_name)
             cluster.wait_for_healthy(expected_members=3, timeout=600)
             run.settle(20)
-            stopped = [t for t in _pg_log_times(cluster, primary, "shutdown request") if t >= cut_at]
+            stopped = stops(cluster, primary, cut_at)
             promoted = {n: [t for t in _pg_log_times(cluster, n, "selected new timeline ID") if t >= cut_at]
                         for n in BASE_NODES if n != primary}
             run.extra["old_primary_shutdown_requests"] = [str(t) for t in stopped]

@@ -62,6 +62,10 @@ class Link:
         return " ".join(parts)
 
 
+# Patroni's command line, as flux-agent patroni-start executes it.
+PATRONI_COMMAND_LINE = "/opt/patroni/bin/python3 -m patroni /etc/patroni/patroni.yml"
+
+
 class Faults:
     def __init__(self, docker_client: docker.DockerClient) -> None:
         self.docker = docker_client
@@ -132,8 +136,19 @@ class Faults:
             raise RuntimeError(f"no startup process appeared in {container} within {STUCK_RECOVERY_WINDOW}s")
         return pid
 
+    def freeze_patroni(self, container: str) -> str:
+        """SIGSTOP Patroni (every thread of it); PostgreSQL keeps running. Returns its pid, for ``resume``.
+
+        pgrep runs without a shell and matches the whole command line exactly, so it cannot match itself."""
+        result = self.docker.containers.get(container).exec_run(["pgrep", "-fx", PATRONI_COMMAND_LINE])
+        pid = result.output.decode().strip()
+        if result.exit_code != 0 or not pid.isdigit():
+            raise RuntimeError(f"no single Patroni process in {container}: {pid!r}")
+        self.docker.containers.get(container).exec_run(["kill", "-STOP", pid])
+        return pid
+
     def resume(self, container: str, pid: str) -> None:
-        """SIGCONT a process ``crash_with_stuck_recovery`` stopped."""
+        """SIGCONT a process ``crash_with_stuck_recovery`` or ``freeze_patroni`` stopped."""
         self.docker.containers.get(container).exec_run(["kill", "-CONT", pid], user="postgres")
 
     def kill(self, container: str) -> None:
