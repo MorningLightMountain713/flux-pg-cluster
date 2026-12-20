@@ -4,8 +4,13 @@ The primary is partitioned, takes a write that waits for its quorum (so its
 WAL runs past the point the others continue from), and is stopped once a new
 leader has taken over. The WAL segment holding its latest checkpoint is then
 removed, as a pg_rewind cut off part way leaves it, and the member is
-started with the partition healed. Its rewind fails; it must come back as a
-replica of the same cluster, cloned from the leader.
+started with the partition healed. It must come back as a replica of the same
+cluster, cloned from the leader.
+
+Partitioned, the primary is stopped by its fence before Patroni demotes it, so
+its data needs crash recovery first, which fails without the removed segment:
+Patroni never reaches the rewind and keeps restarting it, and the agent clones
+it again once it has replayed nothing for its stuck window (15 minutes).
 """
 from __future__ import annotations
 
@@ -19,13 +24,15 @@ from tests.helpers.cluster import BASE_NODES
 from tests.helpers.layout import DATA_DIR
 from tests.helpers.measure import PG_PORT, node_for_member
 
+REJOIN_SECONDS = 15 * 60 + 600  # the agent's stuck window, then a clone
+
 
 def _sh(cluster, node: str, script: str, user: str = "root") -> str:
     out = cluster._container(node).exec_run(["sh", "-c", script], user=user)
     return out.output.decode(errors="replace").strip()
 
 
-@pytest.mark.timeout(1500)
+@pytest.mark.timeout(REJOIN_SECONDS + 900)
 def test_member_whose_rewind_fails_is_cloned_again(cluster, faults, pg_password):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     system_id = cluster.get_pg_system_id("postgres-node1")
@@ -71,7 +78,7 @@ def test_member_whose_rewind_fails_is_cloned_again(cluster, faults, pg_password)
         faults.heal(BASE_NODES[old].container_name)
     _sh(cluster, old, "supervisorctl start patroni")
 
-    cluster.wait_for_healthy(expected_members=3, timeout=900)
+    cluster.wait_for_healthy(expected_members=3, timeout=REJOIN_SECONDS)
     assert cluster.get_pg_system_id(old) == system_id
     rewind = _sh(cluster, old, "grep -cE 'pg_rewind exit code=1|Failed to rewind|removing data directory|"
                                "Removing data directory' /var/log/supervisor/patroni.err.log")
