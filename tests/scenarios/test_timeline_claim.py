@@ -1,5 +1,9 @@
 """Two promotions never take the same timeline ID.
 
+With the claims removed (``claim=removed``) the case is the one a member of an
+earlier image leaves: it claims nothing, and only the leader key it took
+records its promotion.
+
 The primary is killed; the replica that promotes is killed the moment
 PostgreSQL logs the timeline it selected, before the last replica can read
 that timeline's history file. The last replica then promotes. It must select
@@ -28,8 +32,19 @@ def _selected(cluster, node: str) -> list[int]:
     return [int(m.group(1)) for m in SELECTED.finditer(out)]
 
 
+CLEAR_CLAIMS = (
+    ". /etc/cluster_env; "
+    "if [ \"$SSL_ENABLED\" = true ]; then "
+    "  T='--cacert=/etc/ssl/cluster/ca/ca.crt --cert=/etc/ssl/cluster/etcd/client.crt --key=/etc/ssl/cluster/etcd/client.key'; "
+    "  E=https://127.0.0.1:$ETCD_CLIENT_PORT; "
+    "else T=''; E=http://127.0.0.1:$ETCD_CLIENT_PORT; fi; "
+    "etcdctl $T --endpoints=$E del --prefix /flux-pg/$PATRONI_SCOPE/timeline/"
+)
+
+
 @pytest.mark.timeout(1800)
-def test_a_second_promotion_never_reuses_a_timeline_id(cluster, faults, pg_password):
+@pytest.mark.parametrize("claim", ["kept", "removed"])
+def test_a_second_promotion_never_reuses_a_timeline_id(cluster, faults, pg_password, claim):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     first = node_for_member(cluster.get_leader())
     replicas = [n for n in BASE_NODES if n != first]
@@ -52,6 +67,10 @@ def test_a_second_promotion_never_reuses_a_timeline_id(cluster, faults, pg_passw
         faults.kill(BASE_NODES[promoted].container_name)
         run.timeline.mark(f"promoted replica killed after selecting timeline {taken}", member=promoted)
         last = next(n for n in replicas if n != promoted)
+        if claim == "removed":
+            # As a member of an earlier image leaves it: no claim, only the leader key it took.
+            out = cluster._container(last).exec_run(["sh", "-c", CLEAR_CLAIMS]).output.decode(errors="replace")
+            run.timeline.mark(f"timeline claims removed: {out.strip()}", member=last)
         chosen = None
         deadline = time.time() + 180
         while chosen is None:
