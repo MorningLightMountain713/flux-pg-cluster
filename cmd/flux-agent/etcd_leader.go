@@ -18,52 +18,63 @@ import (
 // A newly elected etcd leader renews every lease to its full TTL, so a
 // Patroni primary that dies while its own etcd member leads keeps its leader
 // key an election and a TTL past its death, not a TTL past its last renewal.
-// The member that is both hands etcd's leadership to a member whose Patroni
-// runs as a healthy replica.
+// The member that is both hands etcd's leadership to another started voter.
 
 // healthyReplicaRoles and healthyReplicaStates are the Patroni /cluster values
-// of a member that can take etcd's leadership.
+// of a member offered etcd's leadership first.
 var (
 	healthyReplicaRoles  = map[string]bool{"replica": true, "sync_standby": true, "quorum_standby": true}
 	healthyReplicaStates = map[string]bool{"streaming": true, "running": true}
 )
 
-// etcdLeaderTransferee is the etcd member to hand leadership to, or "" with
-// the reason none is: this member's etcd must lead, its Patroni must be the
-// primary, and the transferee is a started voting member whose Patroni runs as
-// a healthy replica (the first by name, so every reconcile picks the same).
-func etcdLeaderTransferee(st etcdmgr.Status, members []etcdmgr.Member, cluster []patroni.ClusterMember, myIP string) (string, string) {
+// etcdLeaderTransferees are the etcd members to offer leadership to, in
+// order, or none with the reason: this member's etcd must lead and its Patroni
+// must be the primary. Every other started voting member may lead etcd, which
+// needs a healthy etcd member, not a streaming replica: those whose Patroni
+// runs as a healthy replica come first, then the rest, each group by name, so
+// every reconcile offers the same order.
+func etcdLeaderTransferees(st etcdmgr.Status, members []etcdmgr.Member, cluster []patroni.ClusterMember, myIP string) ([]string, string) {
 	if st.MemberID == "" || st.MemberID != st.LeaderID {
-		return "", "this member's etcd does not lead"
+		return nil, "this member's etcd does not lead"
 	}
 	primaryHere := false
-	replicas := map[string]string{} // host -> Patroni member name
+	healthy := map[string]bool{} // hosts of healthy replicas
 	for _, m := range cluster {
 		switch {
 		case m.Host == myIP && m.Role == "leader":
 			primaryHere = true
 		case m.Host != myIP && healthyReplicaRoles[m.Role] && healthyReplicaStates[m.State]:
-			replicas[m.Host] = m.Name
+			healthy[m.Host] = true
 		}
 	}
 	if !primaryHere {
-		return "", "this member's Patroni is not the primary"
+		return nil, "this member's Patroni is not the primary"
 	}
-	type candidate struct{ id, name string }
+	type candidate struct {
+		id, name string
+		healthy  bool
+	}
 	var candidates []candidate
 	for _, m := range members {
-		if m.IsLearner || m.Unstarted {
+		if m.ID == st.MemberID || m.IsLearner || m.Unstarted {
 			continue
 		}
-		if name, ok := replicas[peerHost(m.PeerURLs)]; ok {
-			candidates = append(candidates, candidate{m.ID, name})
-		}
+		candidates = append(candidates, candidate{m.ID, m.Name, healthy[peerHost(m.PeerURLs)]})
 	}
 	if len(candidates) == 0 {
-		return "", "no voting member runs a healthy replica"
+		return nil, "no other started voting member"
 	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].name < candidates[j].name })
-	return candidates[0].id, ""
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].healthy != candidates[j].healthy {
+			return candidates[i].healthy
+		}
+		return candidates[i].name < candidates[j].name
+	})
+	ids := make([]string, len(candidates))
+	for i, c := range candidates {
+		ids[i] = c.id
+	}
+	return ids, ""
 }
 
 // peerHost is the host of a member's first peer URL.
@@ -105,18 +116,29 @@ func moveEtcdLeaderOffPrimary(cfg *config.Config, ec *etcdmgr.Client) {
 		pkglog.Warnf("etcd leader: Patroni cluster: %v", err)
 		return
 	}
-	id, why := etcdLeaderTransferee(st, members, c.Members, cfg.MyIP)
-	if id == "" {
+	ids, why := etcdLeaderTransferees(st, members, c.Members, cfg.MyIP)
+	if len(ids) == 0 {
 		if why != "this member's Patroni is not the primary" {
 			pkglog.Infof("etcd leader stays on this member: %s", why)
 		}
 		return
 	}
-	if err := ec.MoveLeader(ctx, id); err != nil {
-		pkglog.Warnf("etcd leader: move to %s: %v", id, err)
-		return
+	if id := moveToFirstTaker(ids, func(id string) error { return ec.MoveLeader(ctx, id) }); id != "" {
+		pkglog.Infof("etcd leader moved off the Patroni primary to member %s", id)
 	}
-	pkglog.Infof("etcd leader moved off the Patroni primary to member %s", id)
+}
+
+// moveToFirstTaker offers leadership to each id in turn and returns the first
+// that took it, or "" when none did.
+func moveToFirstTaker(ids []string, move func(id string) error) string {
+	for _, id := range ids {
+		if err := move(id); err != nil {
+			pkglog.Warnf("etcd leader: move to %s: %v", id, err)
+			continue
+		}
+		return id
+	}
+	return ""
 }
 
 // localEtcd is this member's etcd client endpoint.

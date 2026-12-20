@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
@@ -29,11 +31,29 @@ func leaderTestCluster(roles ...string) []patroni.ClusterMember {
 
 func TestEtcdLeadershipLeavesAMemberThatIsAlsoThePrimary(t *testing.T) {
 	st := etcdmgr.Status{MemberID: "a1", LeaderID: "a1"}
-	// Listed in reverse: the choice follows Patroni's member names, not etcd's order.
+	// Listed in reverse: the order follows names, not etcd's listing.
 	members := []etcdmgr.Member{leaderTestMembers[2], leaderTestMembers[1], leaderTestMembers[0]}
-	id, why := etcdLeaderTransferee(st, members, leaderTestCluster("leader", "quorum_standby", "replica"), "10.0.0.1")
-	if id != "b2" {
-		t.Fatalf("transferee %q (%s), want b2, the first healthy replica by name", id, why)
+	ids, why := etcdLeaderTransferees(st, members, leaderTestCluster("leader", "quorum_standby", "replica"), "10.0.0.1")
+	if !reflect.DeepEqual(ids, []string{"b2", "c3"}) {
+		t.Fatalf("transferees %q (%s), want b2 then c3", ids, why)
+	}
+}
+
+func TestEtcdLeadershipGoesToAnyStartedVoterWhileNoReplicaStreams(t *testing.T) {
+	// Just after a promotion: the other replicas are still reconnecting.
+	st := etcdmgr.Status{MemberID: "a1", LeaderID: "a1"}
+	cluster := []patroni.ClusterMember{
+		{Name: "pg1", Host: "10.0.0.1", Role: "leader", State: "running"},
+		{Name: "pg2", Host: "10.0.0.2", Role: "replica", State: "starting"},
+		{Name: "pg3", Host: "10.0.0.3", Role: "replica", State: "streaming"},
+	}
+	ids, why := etcdLeaderTransferees(st, leaderTestMembers, cluster, "10.0.0.1")
+	if !reflect.DeepEqual(ids, []string{"c3", "b2"}) {
+		t.Fatalf("transferees %q (%s), want the streaming replica's c3, then b2", ids, why)
+	}
+	ids, _ = etcdLeaderTransferees(st, leaderTestMembers, cluster[:1], "10.0.0.1")
+	if !reflect.DeepEqual(ids, []string{"b2", "c3"}) {
+		t.Fatalf("transferees %q with no replica listed, want every other started voter", ids)
 	}
 }
 
@@ -47,12 +67,6 @@ func TestEtcdLeadershipStaysWhereThereIsNothingToFix(t *testing.T) {
 			leaderTestCluster("leader", "replica", "replica")},
 		"this member is a replica": {etcdmgr.Status{MemberID: "a1", LeaderID: "a1"}, leaderTestMembers,
 			leaderTestCluster("replica", "leader", "replica")},
-		"no member runs a healthy replica": {etcdmgr.Status{MemberID: "a1", LeaderID: "a1"}, leaderTestMembers,
-			[]patroni.ClusterMember{
-				{Name: "pg1", Host: "10.0.0.1", Role: "leader", State: "running"},
-				{Name: "pg2", Host: "10.0.0.2", Role: "replica", State: "starting"},
-				{Name: "pg3", Host: "10.0.0.3", Role: "replica", State: "stopped"},
-			}},
 		"the only replicas are learners or unstarted": {etcdmgr.Status{MemberID: "a1", LeaderID: "a1"},
 			[]etcdmgr.Member{leaderTestMembers[0],
 				{ID: "b2", Name: "node2", PeerURLs: "https://10.0.0.2:2380", IsLearner: true},
@@ -61,8 +75,8 @@ func TestEtcdLeadershipStaysWhereThereIsNothingToFix(t *testing.T) {
 		"no status": {etcdmgr.Status{}, leaderTestMembers, leaderTestCluster("leader", "replica", "replica")},
 	}
 	for name, c := range cases {
-		if id, _ := etcdLeaderTransferee(c.st, c.members, c.cluster, "10.0.0.1"); id != "" {
-			t.Errorf("%s: transferee %q, want none", name, id)
+		if ids, _ := etcdLeaderTransferees(c.st, c.members, c.cluster, "10.0.0.1"); len(ids) != 0 {
+			t.Errorf("%s: transferees %q, want none", name, ids)
 		}
 	}
 }
@@ -87,5 +101,22 @@ func TestPeerHostReadsTheFirstPeerURL(t *testing.T) {
 		if got := peerHost(in); got != want {
 			t.Errorf("peerHost(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestEtcdLeadershipGoesToTheFirstMemberThatTakesIt(t *testing.T) {
+	var offered []string
+	got := moveToFirstTaker([]string{"b2", "c3", "d4"}, func(id string) error {
+		offered = append(offered, id)
+		if id == "b2" {
+			return errors.New("etcdserver: bad leader transferee")
+		}
+		return nil
+	})
+	if got != "c3" || !reflect.DeepEqual(offered, []string{"b2", "c3"}) {
+		t.Fatalf("moved to %q after offering %q, want c3 after b2 refused", got, offered)
+	}
+	if got := moveToFirstTaker([]string{"b2"}, func(string) error { return errors.New("down") }); got != "" {
+		t.Fatalf("moved to %q although every member refused", got)
 	}
 }
