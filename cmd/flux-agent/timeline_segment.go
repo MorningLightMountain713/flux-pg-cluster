@@ -112,8 +112,9 @@ func switchOutOfTimelineStart(cfg *config.Config) (inRecovery bool, err error) {
 
 // runOnRoleChange is Patroni's on_role_change callback (action, role, scope).
 // On becoming primary it waits for PostgreSQL to leave recovery and switches
-// out of the timeline's first segment. The daemon repeats the check every
-// cycle, so a callback Patroni cuts short loses nothing.
+// out of the timeline's first segment, then moves etcd's leadership off this
+// member if it leads. The daemon repeats both every cycle, so a callback
+// Patroni cuts short loses nothing.
 func runOnRoleChange(args []string) {
 	if len(args) < 2 || (args[1] != "primary" && args[1] != "master") {
 		return
@@ -122,6 +123,9 @@ func runOnRoleChange(args []string) {
 	if err := config.LoadClusterEnv(cfg); err != nil {
 		pkglog.Warnf("on_role_change: cannot load %s: %v", config.ClusterEnvFile, err)
 	}
+	// A new primary hands etcd's leadership away as soon as it leads, not only
+	// at the daemon's next reconcile.
+	defer moveEtcdLeaderOffPrimary(cfg, localEtcd(cfg))
 	deadline := time.Now().Add(timelineSwitchWait)
 	for {
 		inRecovery, err := switchOutOfTimelineStart(cfg)

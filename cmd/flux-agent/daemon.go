@@ -151,6 +151,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		reconcilePatroniDCSConfig(cfg, ec)
 		reconcileStuckReplica(cfg)
 		reconcileTimelineSegment(cfg)
+		moveEtcdLeaderOffPrimary(cfg, ec)
 		reconcileRESTAccess(cfg, ec)
 		reconcileLayout(cfg, ec, stable)
 		reconcilePostgresCredentials(cfg)

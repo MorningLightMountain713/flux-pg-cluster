@@ -86,6 +86,49 @@ func ParseClusterID(out string) (string, error) {
 	return fmt.Sprintf("%x", statuses[0].Status.Header.ClusterID), nil
 }
 
+// Status is one etcd member's view of itself: its member ID and its leader's, in
+// the hexadecimal form member list prints.
+type Status struct {
+	MemberID string
+	LeaderID string
+}
+
+// Status reads this endpoint's member ID and leader.
+func (c *Client) Status(ctx context.Context) (Status, error) {
+	out, err := c.run(ctx, 5*time.Second, "endpoint", "status", "--write-out=json")
+	if err != nil {
+		return Status{}, err
+	}
+	return ParseStatus(out)
+}
+
+// ParseStatus reads endpoint status JSON for one endpoint.
+func ParseStatus(out string) (Status, error) {
+	var statuses []struct {
+		Status struct {
+			Header struct {
+				MemberID uint64 `json:"member_id"`
+			} `json:"header"`
+			Leader uint64 `json:"leader"`
+		} `json:"Status"`
+	}
+	if err := json.Unmarshal([]byte(out), &statuses); err != nil {
+		return Status{}, err
+	}
+	if len(statuses) != 1 || statuses[0].Status.Header.MemberID == 0 {
+		return Status{}, fmt.Errorf("etcd status has no unique member")
+	}
+	st := statuses[0].Status
+	return Status{MemberID: fmt.Sprintf("%x", st.Header.MemberID), LeaderID: fmt.Sprintf("%x", st.Leader)}, nil
+}
+
+// MoveLeader asks this endpoint, which must be the leader, to hand leadership
+// to the member with this hexadecimal ID.
+func (c *Client) MoveLeader(ctx context.Context, id string) error {
+	_, err := c.run(ctx, 10*time.Second, "move-leader", id)
+	return err
+}
+
 // MemberAdd registers a new peer as a full voting member.
 func (c *Client) MemberAdd(ctx context.Context, name, peerURL string) error {
 	_, err := c.run(ctx, 10*time.Second, "member", "add", name, "--peer-urls="+peerURL)
