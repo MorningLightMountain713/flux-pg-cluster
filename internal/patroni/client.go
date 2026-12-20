@@ -146,6 +146,12 @@ type NodeInfo struct {
 	// ReplicationState is a replica's WAL receiver state ("streaming" while
 	// it streams from the leader); empty when it has none.
 	ReplicationState string `json:"replication_state"`
+	// Xlog holds WAL positions: Location on a primary, ReplayedLocation on a
+	// replica; absent when PostgreSQL does not run.
+	Xlog struct {
+		Location         *uint64 `json:"location"`
+		ReplayedLocation *uint64 `json:"replayed_location"`
+	} `json:"xlog"`
 }
 
 // GetInfo fetches the /patroni endpoint and returns the node info.
