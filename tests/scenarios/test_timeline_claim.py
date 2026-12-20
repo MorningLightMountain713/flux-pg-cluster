@@ -6,12 +6,14 @@ records its promotion.
 
 The primary is killed; the replica that promotes has its PostgreSQL killed
 and its Patroni stopped the moment PostgreSQL logs the timeline it selected,
-before the last replica can read that timeline's history file (its etcd member
-stays up, so etcd keeps its quorum). The last replica then promotes. It must
-select a higher timeline ID than the one taken, and both stopped members,
-started again, must rejoin (a branch with the same ID would leave one unable to
-stream, and pg_rewind could not see the divergence). No acknowledged write may
-be lost.
+before any other member can read that timeline's history file (its etcd member
+stays up, so etcd keeps its quorum). The first primary is started again, as a
+rollout brings a replaced member back: under quorum commit a member promotes
+only with the votes of enough others, so one of the two remaining promotes
+once it is back. Whichever it is must select a higher timeline ID than the one
+taken, and every member must rejoin (a branch with the same ID would leave one
+unable to stream, and pg_rewind could not see the divergence). No acknowledged
+write may be lost.
 """
 from __future__ import annotations
 
@@ -49,7 +51,7 @@ def test_a_second_promotion_never_reuses_a_timeline_id(cluster, faults, pg_passw
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     first = node_for_member(cluster.get_leader())
     replicas = [n for n in BASE_NODES if n != first]
-    before = {n: _selected(cluster, n) for n in replicas}
+    before = {n: _selected(cluster, n) for n in BASE_NODES}
     with MeasuredRun(cluster, pg_password, "timeline-claim") as run:
         run.settle(10)
         run.timeline.mark("primary killed", member=first)
@@ -71,22 +73,26 @@ def test_a_second_promotion_never_reuses_a_timeline_id(cluster, faults, pg_passw
         run.timeline.mark(f"promoted replica's PostgreSQL killed and Patroni stopped after selecting timeline {taken}",
                           member=promoted)
         last = next(n for n in replicas if n != promoted)
+        faults.start(BASE_NODES[first].container_name)
+        run.timeline.mark("first primary started again", member=first)
         if claim == "removed":
             # As a member of an earlier image leaves it: no claim, only the leader key it took.
             out = cluster._container(last).exec_run(["sh", "-c", CLEAR_CLAIMS]).output.decode(errors="replace")
             run.timeline.mark(f"timeline claims removed: {out.strip()}", member=last)
-        chosen = None
-        deadline = time.time() + 180
+        chosen, chooser = None, None
+        deadline = time.time() + 300
         while chosen is None:
-            assert time.time() < deadline, f"{last} never promoted"
-            new = _selected(cluster, last)[len(before[last]):]
-            if new:
-                chosen = new[0]
+            assert time.time() < deadline, f"neither {first} nor {last} promoted"
+            for n in (last, first):
+                new = _selected(cluster, n)[len(before[n]):]
+                if new:
+                    chosen, chooser = new[0], n
+                    break
             else:
                 time.sleep(0.5)
-        run.extra["timelines"] = {"taken": taken, "chosen": chosen, "first": first, "promoted": promoted, "last": last}
-        assert chosen > taken, f"{last} selected timeline {chosen}, which {promoted} had already taken ({taken})"
-        faults.start(BASE_NODES[first].container_name)
+        run.extra["timelines"] = {"taken": taken, "chosen": chosen, "chooser": chooser, "first": first,
+                                  "promoted": promoted, "last": last}
+        assert chosen > taken, f"{chooser} selected timeline {chosen}, which {promoted} had already taken ({taken})"
         target.exec_run(["supervisorctl", "start", "patroni"])
         cluster.wait_for_healthy(expected_members=3, timeout=600)
         run.settle(20)
