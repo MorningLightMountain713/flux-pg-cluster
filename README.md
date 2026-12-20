@@ -393,6 +393,20 @@ an election and a full TTL. The member that is both hands etcd's leadership to a
 member running a healthy replica, when it becomes primary and on each agent
 cycle (`etcd leader moved off the Patroni primary` in `updater.out.log`).
 
+### Timeline IDs
+
+Each promotion starts a new PostgreSQL timeline, and PostgreSQL takes the first ID whose history
+file it cannot find. A member that promoted and went away before any other member held its history
+file would leave that ID free to be taken again: two branches with one ID, which `pg_rewind` cannot
+tell apart, and a replica left on the other one could never rejoin. So before it promotes
+(`pre_promote`, `flux-agent verify-promotion`), a member reads every timeline ID known for the
+cluster (the claims in etcd under `/flux-pg/<scope>/timeline/<system id>/`, Patroni's history,
+the member keys, and a count of the leader key's holders since the latest claim, which covers
+members of an earlier image), writes a placeholder history file into `pg_wal` for each one it does
+not hold, and claims the next ID in etcd. A promotion that cannot read or claim is refused, and
+Patroni tries again on its next cycle. `promotion: timeline N claimed for this member` in
+`patroni.out.log` records each claim.
+
 ### Backups
 
 > An HA cluster protects against a node failing — it does **not** protect against a bad epoch, an operator mistake, or accidental data loss. Always keep backups of anything you care about.
