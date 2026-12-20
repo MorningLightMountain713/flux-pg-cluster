@@ -359,11 +359,12 @@ failover) or three or more.
 
 ### Service Management
 
-The supervisord configuration manages six main processes:
+The supervisord configuration manages seven main processes:
 
 - **etcd**: Distributed key-value store for cluster coordination
 - **fence**: Stops PostgreSQL in this container when Patroni stops renewing it (below)
 - **patroni**: PostgreSQL high availability manager
+- **wal-peers**: Keeps a session open to each peer for `restore_command`'s lookups (below)
 - **updater**: Background daemon that maintains cluster membership
 - **proxy**: TCP primary-routing proxy on port 5433 (disable with `PROXY_ENABLED=false`)
 - **backup**: Periodic `pg_dumpall` backup agent (opt-in via `BACKUP_ENABLED=true`)
@@ -505,7 +506,7 @@ replica may take over. A member that accepts stays out of the leader race for
 - **Dockerfile**: Multi-stage build — Go binary compiled inside Docker, no local Go toolchain needed
 - **docker-compose.yml**: Service definition with networking and volumes
 - **patroni.yml.tpl**: Template for Patroni configuration
-- **supervisord.conf**: Process management configuration (etcd, fence, patroni, updater, proxy, backup)
+- **supervisord.conf**: Process management configuration (etcd, fence, wal-peers, patroni, updater, proxy, backup)
 - **cmd/flux-agent/**: Go source for the agent binary (init, daemon, etcd bootstrap, proxy)
 
 ### Local Testing
@@ -587,6 +588,7 @@ Check logs for each component:
 /var/log/supervisor/patroni.err.log   # Patroni and PostgreSQL, with restore_command's lines
 /var/log/supervisor/etcd.out.log
 /var/log/supervisor/fence.out.log     # arms, disarms and kills
+/var/log/supervisor/wal-peers.out.log # each restore lookup it served, with its time
 /var/log/supervisor/updater.out.log
 /var/log/supervisor/proxy.out.log
 /var/log/supervisor/backup.out.log
@@ -595,7 +597,10 @@ Check logs for each component:
 Each member archives its WAL in `wal-archive/<system id>/` beside its data.
 `restore_command` (`flux-agent wal-restore`) takes a file from this member's
 archive, else asks every peer Patroni lists at once and takes it from the first
-that holds it. PostgreSQL also asks for files nobody holds (the next timeline's
+that holds it. It asks through `wal-peers`, which keeps one `psql` session per
+peer open, so a lookup costs a peer one round trip rather than a new TLS
+connection; when `wal-peers` does not answer, `wal-restore` connects to the
+peers itself. PostgreSQL also asks for files nobody holds (the next timeline's
 history at every promotion); such a miss is logged once per file, with each
 peer's answer:
 

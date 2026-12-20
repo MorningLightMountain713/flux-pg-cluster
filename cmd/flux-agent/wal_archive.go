@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -231,7 +230,8 @@ func pruneWALArchive(root, system string, maxBytes int64, keep string) error {
 
 // runWALRestore is restore_command: wal-restore <file> <path>. It takes the
 // file from this member's archive, else from a live peer's archive over the
-// members' PostgreSQL connection, every peer asked at once; a file no member holds exits 1, and
+// members' PostgreSQL connection, every peer asked at once (through wal-peers'
+// open sessions, or directly when it does not answer); a file no member holds exits 1, and
 // PostgreSQL falls back to pg_wal and streaming. PostgreSQL also calls it for
 // files that do not exist (the next timeline's history at every promotion),
 // so a peer that cannot answer must cost nothing: only members Patroni lists
@@ -265,9 +265,12 @@ func runWALRestore(args []string) {
 		pkglog.Warnf("wal-restore %s: cluster configuration: %v", name, err)
 		os.Exit(1)
 	}
-	data, peer, answers := restoreFromPeers(restorePeers(cfg), func(peer string) ([]byte, error) {
-		return fetchPeerWAL(cfg, peer, system, name)
-	})
+	data, peer, answers, served := askWALPeers(walPeersSocket, system, name, walPeersLookupTimeout+5*time.Second)
+	if !served {
+		data, peer, answers = restoreFromPeers(restorePeers(cfg), func(peer string) ([]byte, error) {
+			return fetchPeerWAL(cfg, peer, system, name)
+		})
+	}
 	if data != nil {
 		if err := writeRestored(dst, data); err != nil {
 			pkglog.Warnf("wal-restore %s from %s: %v", name, peer, err)
@@ -392,11 +395,7 @@ func fetchPeerWAL(cfg *config.Config, peer, system, name string) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	text := strings.Join(strings.Fields(out), "")
-	if text == "" {
-		return nil, nil
-	}
-	return base64.StdEncoding.DecodeString(text)
+	return decodePeerWAL(out)
 }
 
 func writeRestored(dst string, data []byte) error {

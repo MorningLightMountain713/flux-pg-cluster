@@ -25,6 +25,7 @@ Subcommands:
   proxy        Run TCP proxy routing writes to the current Patroni primary
   backup       Run periodic pg_dumpall backups on the primary (opt-in)
   fence        Stop PostgreSQL when Patroni stops renewing its armed deadline
+  wal-peers    Keep a session open to each peer for restore_command's lookups
   create-cluster  Explicit first-time PostgreSQL creation; prints deployment identity
   healthcheck  Exit 0 once this member's etcd is a healthy voter and Patroni is ready
   on-role-change  Patroni's on_role_change callback: a new primary starts a new WAL segment
@@ -65,6 +66,8 @@ func main() {
 		runWALArchive(os.Args[2:])
 	case "wal-restore":
 		runWALRestore(os.Args[2:])
+	case "wal-peers":
+		runWALPeers()
 	case "on-role-change":
 		runOnRoleChange(os.Args[2:])
 	case "healthcheck":

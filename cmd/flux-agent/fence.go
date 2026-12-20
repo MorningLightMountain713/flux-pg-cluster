@@ -20,7 +20,7 @@ const fenceSocket = "/run/flux-fence/fence.sock"
 // runFence serves the fence: PostgreSQL in this container is stopped when
 // Patroni, while it holds the fence armed, stops renewing its deadline.
 func runFence() {
-	l, err := listenFence(fenceSocket, "postgres")
+	l, err := listenOwnerOnly(fenceSocket, "postgres")
 	if err != nil {
 		pkglog.Fatalf("fence: %v", err)
 	}
@@ -35,9 +35,9 @@ func runFence() {
 	}
 }
 
-// listenFence listens on path, reachable only by owner: its directory and the
-// socket belong to owner with mode 0700 and 0600.
-func listenFence(path, owner string) (net.Listener, error) {
+// listenOwnerOnly listens on a Unix socket at path that only owner can reach:
+// its directory and the socket belong to owner with mode 0700 and 0600.
+func listenOwnerOnly(path, owner string) (net.Listener, error) {
 	u, err := user.Lookup(owner)
 	if err != nil {
 		return nil, err

@@ -105,14 +105,8 @@ func runningUserHome() string {
 // peerSQL runs query on peer as the superuser over the members' TLS
 // connection and returns its unaligned output.
 func peerSQL(cfg *config.Config, peer, query string) (string, error) {
-	conn := fmt.Sprintf("host=%s port=%d dbname=postgres user=postgres connect_timeout=5", peer, cfg.HostPostgresPort)
-	if cfg.SSLEnabled {
-		conn += " sslmode=verify-ca sslrootcert=/etc/ssl/cluster/ca/ca.crt"
-	}
-	cmd := exec.Command("psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", conn, "-c", query)
-	// libpq reads a default client certificate under $HOME; supervisord hands
-	// every program root's HOME, which another user cannot read.
-	cmd.Env = append(os.Environ(), "PGPASSWORD="+cfg.PostgresSuperuserPassword, "HOME="+runningUserHome())
+	cmd := exec.Command("psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", peerConnString(cfg, peer), "-c", query)
+	cmd.Env = append(os.Environ(), peerSQLEnv(cfg)...)
 	out, err := cmd.Output()
 	if err != nil {
 		var exit *exec.ExitError
@@ -122,6 +116,27 @@ func peerSQL(cfg *config.Config, peer, query string) (string, error) {
 		return "", err
 	}
 	return string(out), nil
+}
+
+// peerConnString reaches peer's PostgreSQL as the superuser, over TLS when the
+// cluster has it. A connection that stops answering fails within about five
+// seconds (tcp_user_timeout, keepalives), as a connection attempt does
+// (connect_timeout): a session kept open must not wait on a dead peer longer.
+func peerConnString(cfg *config.Config, peer string) string {
+	conn := fmt.Sprintf("host=%s port=%d dbname=postgres user=postgres connect_timeout=5 "+
+		"tcp_user_timeout=5000 keepalives=1 keepalives_idle=10 keepalives_interval=5 keepalives_count=2",
+		peer, cfg.HostPostgresPort)
+	if cfg.SSLEnabled {
+		conn += " sslmode=verify-ca sslrootcert=/etc/ssl/cluster/ca/ca.crt"
+	}
+	return conn
+}
+
+// peerSQLEnv is psql's environment for a peer: the password, and the running
+// user's HOME, where libpq looks for a default client certificate
+// (supervisord hands every program root's HOME, which another user cannot read).
+func peerSQLEnv(cfg *config.Config) []string {
+	return []string{"PGPASSWORD=" + cfg.PostgresSuperuserPassword, "HOME=" + runningUserHome()}
 }
 
 func listRemoteDumps(cfg *config.Config, peer, dir string) ([]remoteDump, error) {
