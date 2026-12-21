@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -32,20 +33,50 @@ func etcdBinaries(t *testing.T) (etcd, etcdctl string) {
 }
 
 func freePort(t *testing.T) int {
+	return freePorts(t, 1)[0]
+}
+
+// freePorts returns n distinct ports free on every address, as etcd's peer
+// listener binds. They come from below every system's ephemeral range (macOS
+// 49152+, Linux 32768+): a port from that range can be handed to an outgoing
+// connection between this check and etcd's bind. Every listener stays open
+// until all are chosen.
+func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	ports := make([]int, 0, n)
+	for tries := 0; len(ports) < n && tries < 1000; tries++ {
+		port := 20000 + rand.Intn(10000)
+		if containsInt(ports, port) {
+			continue
+		}
+		l, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+		if err != nil {
+			continue
+		}
+		defer l.Close()
+		ports = append(ports, port)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	if len(ports) < n {
+		t.Fatalf("no %d free ports in 20000-29999", n)
+	}
+	return ports
+}
+
+func containsInt(xs []int, x int) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 // startEtcd runs etcd with the arguments the agent builds for a
 // single-member control plane, and returns its client endpoint.
 func startEtcd(t *testing.T, etcd string, retention string) string {
 	t.Helper()
-	client, peer := freePort(t), freePort(t)
+	ports := freePorts(t, 2)
+	client, peer := ports[0], ports[1]
 	cfg := &config.Config{
 		MyName:                      "node-test",
 		MyIP:                        "127.0.0.1",
