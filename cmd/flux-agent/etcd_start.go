@@ -464,9 +464,59 @@ func rebuildInitialCluster(members []etcdmgr.Member, myName, myPeerURL string) s
 
 // decideBootstrap preserves existing databases. Automatic creation requires an
 // opt-in and repeated authenticated empty-state evidence from the full deployment.
+// moveBootstrapBlocked says why this member may not form the empty cluster a
+// move copies its source into, or "" when it may: the same local evidence as a
+// new cluster's, without initdb; the identity pinned is the source's.
+func moveBootstrapBlocked(cfg *config.Config, mount, etcdDataDir string) string {
+	switch {
+	case !directoryIsEmpty(mount):
+		return "the data volume holds files"
+	case !etcdDataDirectoryIsFresh(etcdDataDir):
+		return "this member has etcd state"
+	case cfg.MyName != bootstrapCandidate(cfg.EtcdInitialCluster):
+		return "not the bootstrap candidate"
+	case !cfg.ProxyEnabled || cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "":
+		return "authenticated peer probes are unavailable"
+	}
+	return ""
+}
+
+// configChangedDuringConfirmation reports whether the updater changed the
+// topology or identity while the peers were being confirmed.
+func configChangedDuringConfirmation(cfg *config.Config) bool {
+	latest := *cfg
+	return config.LoadClusterEnv(&latest) != nil ||
+		latest.EtcdInitialCluster != cfg.EtcdInitialCluster ||
+		latest.AppName != cfg.AppName || latest.PatroniScope != cfg.PatroniScope ||
+		latest.ExpectedSystemID != cfg.ExpectedSystemID ||
+		latest.PostgresReplicationPassword != cfg.PostgresReplicationPassword ||
+		latest.AutoBootstrapIfFresh != cfg.AutoBootstrapIfFresh ||
+		latest.AllowNewClusterBootstrap != cfg.AllowNewClusterBootstrap ||
+		latest.MoveFrom != cfg.MoveFrom
+}
+
 func decideBootstrap(cfg *config.Config, dataDir string) string {
 	etcdDataEmpty := !etcdHasLocalState(dataDir)
 	pgDataEmpty := !fileExists(filepath.Join(pgDataDir(), "global", "pg_control"))
+	if src, moving, _ := cfg.MoveSource(); moving && pgDataEmpty {
+		// Patroni's standby bootstrap copies the source; etcd forms empty.
+		if reason := moveBootstrapBlocked(cfg, postgresMount, dataDir); reason != "" {
+			pkglog.Errorf("move bootstrap blocked: %s", reason)
+			return ""
+		}
+		if !confirmFreshClusterWithPeers(cfg) {
+			return ""
+		}
+		if configChangedDuringConfirmation(cfg) {
+			pkglog.Errorf("move bootstrap cancelled: configuration changed during confirmation")
+			return ""
+		}
+		if !etcdDataDirectoryIsFresh(dataDir) || postgresListening(cfg) {
+			return ""
+		}
+		pkglog.Warnf("MOVE: forming an empty cluster that copies %s", src.App)
+		return "new"
+	}
 	if pgDataEmpty && (cfg.AutoBootstrapIfFresh || cfg.AllowNewClusterBootstrap) {
 		if cfg.ExpectedSystemID != "" || !directoryIsEmpty(postgresMount) ||
 			!etcdDataDirectoryIsFresh(dataDir) ||
@@ -480,14 +530,7 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 		}
 		// The updater may change topology/identity while confirmations are in
 		// flight. Discard this attempt instead of creating from an old snapshot.
-		latest := *cfg
-		if err := config.LoadClusterEnv(&latest); err != nil ||
-			latest.EtcdInitialCluster != cfg.EtcdInitialCluster ||
-			latest.AppName != cfg.AppName || latest.PatroniScope != cfg.PatroniScope ||
-			latest.ExpectedSystemID != cfg.ExpectedSystemID ||
-			latest.PostgresReplicationPassword != cfg.PostgresReplicationPassword ||
-			latest.AutoBootstrapIfFresh != cfg.AutoBootstrapIfFresh ||
-			latest.AllowNewClusterBootstrap != cfg.AllowNewClusterBootstrap {
+		if configChangedDuringConfirmation(cfg) {
 			pkglog.Errorf("automatic creation cancelled: configuration changed during confirmation")
 			return ""
 		}

@@ -148,6 +148,14 @@ func runInit(args []string) {
 		}
 	}
 	applyDCSConfigThroughPeers(cfg)
+	if src, moving, _ := cfg.MoveSource(); moving {
+		ips, err := discoverAppIPs(cfg, src.App)
+		if err != nil || len(ips) == 0 {
+			pkglog.Fatalf("the move's source %s has no member the Flux API knows: %v", src.App, err)
+		}
+		cfg.MoveFromIPs = ips
+		pkglog.Infof("moving from %s: %s", src.App, strings.Join(ips, ","))
+	}
 
 	pkglog.Section("PATRONI CONFIGURATION GENERATION")
 	plan, err := currentPostgresPlan()
@@ -308,6 +316,11 @@ func tryGetHostInfoAppName(ctx context.Context) string {
 }
 
 func discoverClusterIPs(cfg *config.Config) ([]string, error) {
+	return discoverAppIPs(cfg, cfg.AppName)
+}
+
+// discoverAppIPs reads appName's member addresses from the Flux API.
+func discoverAppIPs(cfg *config.Config, appName string) ([]string, error) {
 	// Retry with backoff: at container start the Flux API container may not
 	// yet be accepting connections. Without this retry we fall back to MY_IP
 	// only, causing a 1-node etcd bootstrap that fights with co-booting peers.
@@ -317,7 +330,7 @@ func discoverClusterIPs(cfg *config.Config) ([]string, error) {
 	delay := 1 * time.Second
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		ips, err := c.ListIPs(ctx, cfg.AppName)
+		ips, err := c.ListIPs(ctx, appName)
 		cancel()
 		if err == nil && len(ips) > 0 {
 			return ips, nil
