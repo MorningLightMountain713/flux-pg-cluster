@@ -2,10 +2,10 @@
 
 The primary's container is paused (the cgroup freezer: PostgreSQL, Patroni,
 etcd and the fence together) until a replica has promoted and taken writes.
-The new primary is then paused too and its lease revoked, as a woken etcd raft
-leader does to leases renewed with the new leader meanwhile
-(etcd-io/etcd#22714), and the old primary is woken while the new one cannot
-take its key back (patroni#3875's reproduction): the leader key is absent when
+The new primary's Patroni is then frozen (its etcd member keeps etcd's quorum)
+and its lease revoked, as a woken etcd raft leader does to leases renewed with
+the new leader meanwhile (etcd-io/etcd#22714), and the old primary is woken
+while the new one cannot take its key back (patroni#3875's reproduction): the leader key is absent when
 the old primary's Patroni renews from its stale view, and Patroni's DCS
 recreates an absent key for it. Past its fence deadline the old primary must neither take the
 key nor start PostgreSQL as primary again, and no acknowledged write may be
@@ -72,11 +72,12 @@ def test_a_primary_frozen_past_ttl_does_not_take_the_cluster_back(cluster, fault
             assert holder and holder != old_member and lease, f"leader key {holder!r} lease {lease}"
             reader = next(n for n in survivors if n != new)
             new_container = BASE_NODES[new].container_name
-            faults.pause(new_container)
+            # Only its Patroni: pausing its whole container too would leave two of three etcd members frozen.
+            frozen_patroni = faults.freeze_patroni(new_container)
             try:
                 cluster.etcd_cmd(reader, "lease", "revoke", format(lease, "x"))
                 woke = datetime.now(timezone.utc).replace(tzinfo=None)
-                run.timeline.mark("new primary paused and its lease revoked, old primary woken", member=old)
+                run.timeline.mark("new primary's Patroni frozen and its lease revoked, old primary woken", member=old)
                 faults.unpause(container)
                 paused = False
                 alone = time.time() + WOKEN_ALONE_SECONDS
@@ -87,8 +88,8 @@ def test_a_primary_frozen_past_ttl_does_not_take_the_cluster_back(cluster, fault
                         pass
                     time.sleep(0.5)
             finally:
-                faults.unpause(new_container)
-            run.timeline.mark("new primary woken", member=new)
+                faults.resume(new_container, frozen_patroni)
+            run.timeline.mark("new primary's Patroni resumed", member=new)
             end = time.time() + WATCH_SECONDS
             while time.time() < end:
                 try:
