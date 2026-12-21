@@ -43,7 +43,7 @@ def remove_target(cluster, test_name: str) -> None:
         cluster.remove_fresh_node(n)
 
 
-def deploy_target(cluster, mock_api) -> str:
+def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None) -> str:
     """Deploy the target app's three members, moving from the compose cluster; returns the source's app name."""
     env = _env(cluster, "postgres-node1")
     source_app = env.get("APP_NAME", "postgres-cluster")
@@ -52,7 +52,7 @@ def deploy_target(cluster, mock_api) -> str:
     mock_api.set_app_nodes(TARGET_APP, [EXTRA_NODES[n].ip for n in TARGET_NODES])
     for n in TARGET_NODES:
         cluster.spawn_fresh_node(n, env_overrides={"APP_NAME": TARGET_APP, "MOVE_FROM": source_app,
-                                                   "MOVE_FROM_PORTS": ports})
+                                                   "MOVE_FROM_PORTS": ports, **(extra_env or {})})
     return source_app
 
 
@@ -176,3 +176,66 @@ def test_a_cutover_loses_no_acknowledged_write(cluster, mock_api, pg_password):
     finally:
         stop.set()
         remove_target(cluster, "cutover")
+
+
+def _target_log_count(cluster, needle: str) -> int:
+    total = 0
+    for n in TARGET_NODES:
+        out = cluster._container(n).exec_run(
+            ["sh", "-c", f"cat /var/log/supervisor/patroni.*.log 2>/dev/null | grep -c -- '{needle}' || true"])
+        total += int(out.output.decode().strip() or 0)
+    return total
+
+
+@pytest.mark.timeout(1200)
+def test_a_target_pinned_to_another_cluster_copies_nothing(cluster, mock_api, pg_password):
+    """M10: a target whose pinned identity is not the source's refuses to copy it."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    try:
+        deploy_target(cluster, mock_api, {"EXPECTED_POSTGRES_SYSTEM_ID": "7658016226426190000"})
+        deadline = time.time() + 300
+        refused = 0
+        while time.time() < deadline and not refused:
+            time.sleep(10)
+            refused = _target_log_count(cluster, "MOVE COPY REFUSED: the source is cluster")
+        assert refused, "the target never refused a source of another identity"
+        copied = _target_log_count(cluster, "MOVE: copy of")
+        assert copied == 0, f"{copied} target members placed a copy of a cluster they were not pinned to"
+        assert all((cluster.patroni_status(n) or {}).get("role") not in ("standby_leader", "replica", "primary")
+                   for n in TARGET_NODES), "a target member runs on data it should never have copied"
+    finally:
+        remove_target(cluster, "refusal")
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 1200)
+def test_a_copy_stopped_with_its_copier_is_made_by_another_member(cluster, mock_api, pg_password):
+    """M4: the member copying the source is removed mid-copy; once its lease has expired another member copies."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    # A copy long enough to be caught in flight.
+    cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_bulk AS SELECT g, repeat('x', 1000) AS pad "
+                     "FROM generate_series(1, 400000) g")
+    try:
+        deploy_target(cluster, mock_api)
+        deadline = time.time() + 600
+        copier = None
+        while time.time() < deadline and copier is None:
+            time.sleep(1)
+            copier = next((n for n in TARGET_NODES if cluster._container(n).exec_run(
+                ["sh", "-c", "grep -q 'MOVE: copying' /var/log/supervisor/patroni.*.log"]).exit_code == 0), None)
+        assert copier, "no target member began copying the source"
+        cluster._container(copier).kill()
+        rest = [n for n in TARGET_NODES if n != copier]
+        deadline = time.time() + FOLLOW_SECONDS
+        roles: dict[str, str] = {}
+        while time.time() < deadline:
+            roles = {n: (cluster.patroni_status(n) or {}).get("role", "") for n in rest}
+            if "standby_leader" in roles.values():
+                break
+            time.sleep(10)
+        assert "standby_leader" in roles.values(), f"no other member took over the copy: {roles}"
+        released = sum(int(cluster._container(n).exec_run(
+            ["sh", "-c", "grep -c 'released Patroni.s initialize key' /var/log/supervisor/updater.*.log || true"]
+        ).output.decode().strip() or 0) for n in rest)
+        assert released >= 1, "the copy was taken over without the stranded initialize key being released"
+    finally:
+        remove_target(cluster, "copier-killed")
