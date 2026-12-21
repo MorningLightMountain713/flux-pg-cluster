@@ -187,7 +187,10 @@ func probePrimary(ctx context.Context, cfg *config.Config, primaryIP *atomic.Val
 	}
 	found := selectPinnedPrimary(id, primaries)
 	if found == "" {
-		found = movedToPrimary(pctx, &probeCfg, id)
+		// Its own budget: the probe's is spent on this cluster's members.
+		mctx, mcancel := context.WithTimeout(ctx, movedToLookupBudget)
+		found = movedToPrimary(mctx, &probeCfg, id)
+		mcancel()
 	}
 	prev, _ := primaryIP.Load().(string)
 	primaryIP.Store(found)

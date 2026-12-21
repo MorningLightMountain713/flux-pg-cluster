@@ -304,8 +304,18 @@ func discoveryIPsAt(cfg *config.Config, dataDir string, discovered []string) ([]
 	return active, nil
 }
 
+// peerIdentityAccepted decides from a peer DCS's /initialize value: it must
+// be our pinned identity. The one empty key that is authority is a moving
+// cluster's own copy in progress, known by the copier's lease in that DCS:
+// Patroni writes the identity only once the copy is done, which can take
+// hours, and members must be able to join meanwhile.
+func peerIdentityAccepted(got, id string, moving, copyRunning bool) bool {
+	return got == id || got == "" && moving && copyRunning
+}
+
 // A peer's live DCS must carry our already pinned identity. A larger etcd
-// membership, a familiar name, or an empty /initialize key is never authority.
+// membership, a familiar name, or an empty /initialize key is never authority,
+// save a moving cluster's copy in progress (peerIdentityAccepted).
 func validatePeerCluster(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) error {
 	id, err := expectedSystemID(cfg)
 	if errors.Is(err, errUnknownIdentity) {
@@ -318,7 +328,16 @@ func validatePeerCluster(ctx context.Context, cfg *config.Config, ec *etcdmgr.Cl
 	if err != nil {
 		return err
 	}
-	if got != id {
+	_, moving, _ := cfg.MoveSource()
+	copyRunning := false
+	if got == "" && moving {
+		lease, err := ec.GetRevisioned(ctx, moveCloneLeaseKey(cfg.PatroniScope))
+		if err != nil {
+			return err
+		}
+		copyRunning = lease.ModRev != 0
+	}
+	if !peerIdentityAccepted(got, id, moving, copyRunning) {
 		return fmt.Errorf("peer DCS identity %q differs from expected %s", got, id)
 	}
 	return nil

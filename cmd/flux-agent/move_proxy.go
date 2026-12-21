@@ -9,6 +9,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
+	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -36,12 +37,17 @@ var movedToTargetIPs struct {
 
 const movedToTargetRefresh = 30 * time.Second
 
+// movedToLookupBudget bounds one look for the target's primary: an etcd read,
+// a Flux API read every movedToTargetRefresh, and a probe of each target member.
+const movedToLookupBudget = 6 * time.Second
+
 // movedToPrimary is the target's primary for a proxy whose cluster moved
 // away and runs no primary of its own, or "". Called with a majority of the
 // proxy's own members answering.
 func movedToPrimary(ctx context.Context, cfg *config.Config, id string) string {
 	raw, err := localEtcd(cfg).Get(ctx, movedToKey(cfg.PatroniScope))
 	if err != nil {
+		pkglog.Warnf("proxy: read moved_to: %v", err)
 		return ""
 	}
 	to, moved, err := parseMovedTo(raw)
@@ -78,5 +84,10 @@ func movedToPrimary(ctx context.Context, cfg *config.Config, id string) string {
 		}(ip)
 	}
 	wg.Wait()
-	return forwardTarget(true, "", true, to, id, primaries)
+	target := forwardTarget(true, "", true, to, id, primaries)
+	if target == "" {
+		pkglog.Warnf("proxy: %s, which this cluster moved to, shows no primary of %s among %v (primaries seen %v)",
+			to.App, id, ips, primaries)
+	}
+	return target
 }

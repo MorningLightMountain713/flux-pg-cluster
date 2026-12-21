@@ -349,8 +349,8 @@ def test_a_copier_restarted_mid_copy_leaves_no_half_copy(cluster, mock_api, pg_p
         cluster._container(copier).restart(timeout=0)
         wait_following(cluster)
         refused = sum(int(cluster._container(n).exec_run(
-            ["sh", "-c", "grep -c 'system ID is invalid\\|data dir for the cluster is not empty' "
-                         "/var/log/supervisor/patroni.*.log || true"]).output.decode().strip() or 0)
+            ["sh", "-c", "cat /var/log/supervisor/patroni.*.log | grep -c 'system ID is invalid\\|data dir for the "
+                         "cluster is not empty' || true"]).output.decode().strip() or 0)
             for n in TARGET_NODES)
         assert refused == 0, "a member found a half copy in its data directory"
     finally:

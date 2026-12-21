@@ -81,3 +81,24 @@ func TestAMovePinningItsSourcesIdentityIsConfirmedByItsPeers(t *testing.T) {
 		t.Fatal("a move formed beside peers that remember another identity")
 	}
 }
+
+func TestAMovingClustersCopyInProgressIsAPeerToJoin(t *testing.T) {
+	pin := testSystemID
+	cases := []struct {
+		name                string
+		got                 string
+		moving, copyRunning bool
+		want                bool
+	}{
+		{"the pinned cluster", pin, false, false, true},
+		{"another cluster", "7658016226426190000", true, true, false},
+		{"empty, not moving", "", false, true, false},
+		{"empty, moving, no copy running", "", true, false, false},
+		{"empty, moving, its copy running", "", true, true, true},
+	}
+	for _, c := range cases {
+		if got := peerIdentityAccepted(c.got, pin, c.moving, c.copyRunning); got != c.want {
+			t.Errorf("%s: accepted %v, want %v", c.name, got, c.want)
+		}
+	}
+}
