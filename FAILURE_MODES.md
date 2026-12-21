@@ -50,6 +50,8 @@ of the two returns.
 | A replica away through several failovers | each promoted member starts a new WAL segment at once, so no two timeline switches share a segment (a walsender serves an old timeline's end only from the next timeline's segment); the returning replica streams from the leader | none | none |
 | A killed primary returns and archives its old timeline past the switch point | a member never restores a timeline's last segment from an archive when that timeline ended inside it: it reads the newer timeline's segment or streams it, and never replays the dead branch | none | none |
 | A former primary whose `pg_rewind` fails or whose timeline cannot be rewound | it is cloned again from the leader; its diverged WAL holds no acknowledged write | none | none |
+| A former primary stopped by its fence (a crash) whose crash recovery then fails | Patroni counts the failure as a failed rewind while another member leads on a newer timeline, and clones it again from the leader | none | none |
+| The whole primary frozen past `PATRONI_TTL` (a stalled host, a paused VM or container) | a replica takes over meanwhile; on waking, the frozen member's fence stops its PostgreSQL at once, and its Patroni, past the deadline it gave the fence, neither renews nor takes back the leader key, even one a woken etcd leader deleted, so it rejoins as a replica | the failover's | none |
 | A majority of members lost at once | the cluster stops; it never initialises a new database on its own | until recovered | [majority loss and disaster recovery](CLUSTER_SAFETY.md) |
 
 ## Major upgrades
@@ -96,7 +98,10 @@ Patroni waits for etcd and PostgreSQL never starts. A member rolled back to
 it stays down without touching its data (the others keep the cluster
 running), and deploying this release again brings it back from its own data.
 Rolling every member back stops the cluster until this release is deployed
-again; no acknowledged write is lost.
+again; no acknowledged write is lost. Before every member runs this release,
+a member rolled back to the earlier image starts from its own data and rejoins:
+this release keeps the cluster identity it records in the format the earlier
+image reads until a major upgrade.
 A major upgrade begins only once every member has moved.
 
 ## Limits

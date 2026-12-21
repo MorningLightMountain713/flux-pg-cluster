@@ -343,6 +343,26 @@ A spec declaring two instances is refused at creation: two etcd members need
 each other for a quorum, so losing either stops writes. Use one instance (no
 failover) or three or more.
 
+### Moving a cluster to a new deployment
+
+A bigger disk, a new name or new placement is a new Flux app. The new app copies the running one
+and follows it, then takes over at a moment you choose, losing no acknowledged write:
+
+1. Register the new app on the same image release, with the old app's `SSL_PASSPHRASE`,
+   `POSTGRES_SUPERUSER_PASSWORD` and `POSTGRES_REPLICATION_PASSWORD` unchanged, and
+   `MOVE_FROM=<old app>` and `MOVE_FROM_PORTS=<pg>,<patroni api>,<etcd client>` (the old app's
+   published ports). One member copies the old app's primary; the others clone from it; it then
+   streams from the old app. The old app keeps serving throughout.
+2. When the new app's members run (one `standby_leader`, the rest replicas), run on any of them,
+   through FluxOS's app exec: `flux-agent move-cutover --confirm=<new app>`. It demotes the old
+   app, waits until the new one has replayed every write the old one acknowledged, and promotes
+   the new one; if that does not happen within 10 minutes it gives the old app back its writes.
+   Run it again to resume one that was interrupted.
+3. Point clients at the new app. Until then the old app's proxy forwards new connections to the
+   new app's primary. The old app follows the new one, the way back, until you remove it.
+
+Both apps must run the same PostgreSQL major and architecture; upgrade the major after the move.
+
 ## How It Works
 
 ### Startup Process
@@ -384,6 +404,12 @@ fence stops every PostgreSQL process of the container (all stopped, then
 killed; the next start replays WAL). Patroni disarms it on demotion. A Patroni
 that disappears without disarming leaves it armed, so it fires on schedule.
 The fence logs each kill to `fence.out.log` with the time to the millisecond.
+A fence that has fired refuses the next renewal (`error fired`), and Patroni
+arms it again before it keeps the leader role, or demotes. Once the deadline
+Patroni last gave the fence has passed, Patroni neither renews nor takes back
+the leader key, even one that is absent: a member frozen past its TTL (a stalled
+host, a paused VM) cannot take the cluster back from the member promoted
+meanwhile when it wakes.
 
 ### etcd's leader and the Patroni primary
 
