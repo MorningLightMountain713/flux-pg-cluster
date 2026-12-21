@@ -92,7 +92,7 @@ def test_a_target_copies_the_source_and_follows_it(cluster, mock_api, pg_passwor
         assert all(v == f"{want[0]},{want[1]}" for v in got.values()), f"source {want}, target {got}"
 
         copies = sum(int(cluster._container(n).exec_run(
-            ["sh", "-c", "grep -c 'MOVE: copying' /var/log/supervisor/patroni.*.log | awk -F: '{s+=$2} END {print s+0}'"]
+            ["sh", "-c", "cat /var/log/supervisor/patroni.*.log | grep -c 'MOVE: copying' || true"]
         ).output.decode().strip() or 0) for n in TARGET_NODES)
         assert copies == 1, f"{copies} members copied the source; exactly one must"
         assert cluster.wait_for_healthy(expected_members=3, timeout=60), "the source stopped serving"
@@ -245,7 +245,7 @@ def test_a_copy_stopped_with_its_copier_is_made_by_another_member(cluster, mock_
             time.sleep(10)
         assert "standby_leader" in roles.values(), f"no other member took over the copy: {roles}"
         released = sum(int(cluster._container(n).exec_run(
-            ["sh", "-c", "grep -c 'released Patroni.s initialize key' /var/log/supervisor/updater.*.log || true"]
+            ["sh", "-c", "cat /var/log/supervisor/updater.*.log | grep -c 'released Patroni.s initialize key' || true"]
         ).output.decode().strip() or 0) for n in rest)
         assert released >= 1, "the copy was taken over without the stranded initialize key being released"
     finally:
