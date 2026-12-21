@@ -190,6 +190,13 @@ func (m *moveCutover) run() error {
 	}
 	if !moveStepReached(rec, moveStepDemoted) {
 		targets, port, name := m.targets, m.cfg.HostPostgresPort, "flux-moved-"+m.src.App
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := m.source.Set(ctx, movedToKey(m.srcScope),
+			movedToValue(m.cfg.AppName, m.cfg.HostPostgresPort, m.cfg.HostPatroniAPIPort, m.cfg.HostEtcdClientPort))
+		cancel()
+		if err != nil {
+			return fmt.Errorf("tell the source where it moves: %w", err)
+		}
 		if err := editConfig(m.source, m.srcScope, func(raw string) (string, bool, error) {
 			return withStandbyCluster(raw, targets, port, name)
 		}); err != nil {

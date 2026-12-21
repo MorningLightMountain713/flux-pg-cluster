@@ -151,6 +151,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		reconcilePatroniDCSConfig(cfg, ec)
 		reconcileMoveInitialize(cfg, ec)
 		reconcileMoveSourceHosts(cfg, ec)
+		reconcileMovedTo(cfg, ec)
 		reconcileStuckReplica(cfg)
 		reconcileTimelineSegment(cfg)
 		moveEtcdLeaderOffPrimary(cfg, ec)

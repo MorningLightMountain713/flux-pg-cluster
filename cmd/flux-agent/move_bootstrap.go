@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -118,4 +119,58 @@ func reconcileMoveSourceHosts(cfg *config.Config, ec *etcdmgr.Client) {
 	}); err != nil {
 		pkglog.Warnf("follow the source's members: %v", err)
 	}
+}
+
+// reconcileMovedTo makes a source that moved away follow its target: it
+// derives the target's certificates, trusts its CA, and keeps
+// standby_cluster.host on the target's members.
+func reconcileMovedTo(cfg *config.Config, ec *etcdmgr.Client) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	raw, err := ec.Get(ctx, movedToKey(cfg.PatroniScope))
+	if err != nil {
+		return
+	}
+	to, ok, err := parseMovedTo(raw)
+	if err != nil {
+		pkglog.Warnf("%v", err)
+	}
+	if !ok {
+		return
+	}
+	if cfg.SSLEnabled {
+		if !fileExists(targetCertDir + "/ca/ca.crt") {
+			if err := runCertsScript("/app/generate-certs.sh", cfg, to.App, targetCertDir); err != nil {
+				pkglog.Warnf("certificates of %s, which this cluster moved to: %v", to.App, err)
+				return
+			}
+			pkglog.Infof("certificates of %s, which this cluster moved to, derived", to.App)
+		}
+		if _, err := refreshPeerCABundle(peerCABundle, peerCAs(cfg)); err != nil {
+			pkglog.Warnf("peer CA bundle: %v", err)
+		}
+	}
+	ips, err := fluxapi.New(cfg.FluxAPIURL).ListIPs(ctx, to.App)
+	if err != nil || len(ips) == 0 {
+		return
+	}
+	if _, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+		return withStandbyHosts(raw, ips)
+	}); err != nil {
+		pkglog.Warnf("follow %s's members: %v", to.App, err)
+	}
+}
+
+// refreshPeerCABundle rewrites the bundle at path when the CAs it should hold
+// changed; it reports whether it did.
+func refreshPeerCABundle(path string, cas []string) (bool, error) {
+	tmp := path + ".next"
+	if err := writePeerCABundle(tmp, cas...); err != nil {
+		return false, err
+	}
+	next, _ := os.ReadFile(tmp)
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(next) {
+		return false, os.Remove(tmp)
+	}
+	return true, os.Rename(tmp, path)
 }

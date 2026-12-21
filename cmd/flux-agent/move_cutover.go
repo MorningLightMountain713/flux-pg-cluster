@@ -125,13 +125,13 @@ func sourceScopeFromKeys(keys map[string]string) (string, error) {
 	return scopes[0], nil
 }
 
-// followSourceHosts keeps a following target's standby_cluster.host on the
-// source's current members (sorted), until the cutover pins it to one.
-func followSourceHosts(raw string, sourceIPs []string, rec moveRecord) (string, bool, error) {
-	if len(sourceIPs) == 0 || rec.Step != "" && rec.Step != moveStepAborted {
+// withStandbyHosts points a standby cluster at ips (sorted); a cluster that
+// follows nothing, or no member known, is left alone.
+func withStandbyHosts(raw string, ips []string) (string, bool, error) {
+	if len(ips) == 0 {
 		return "", false, nil
 	}
-	hosts := strings.Join(unionIPs(sourceIPs), ",")
+	hosts := strings.Join(unionIPs(ips), ",")
 	return patroniConfigEdit(raw, func(root map[string]any) bool {
 		sc, ok := root["standby_cluster"].(map[string]any)
 		if !ok || sc["host"] == hosts {
@@ -140,4 +140,43 @@ func followSourceHosts(raw string, sourceIPs []string, rec moveRecord) (string, 
 		sc["host"] = hosts
 		return true
 	})
+}
+
+// followSourceHosts keeps a following target's standby_cluster.host on the
+// source's current members, until the cutover pins it to one.
+func followSourceHosts(raw string, sourceIPs []string, rec moveRecord) (string, bool, error) {
+	if rec.Step != "" && rec.Step != moveStepAborted {
+		return "", false, nil
+	}
+	return withStandbyHosts(raw, sourceIPs)
+}
+
+// movedTo names the app a source moved to, written into the source's etcd by
+// the cutover: after it the source follows that app.
+type movedTo struct {
+	App      string `json:"app"`
+	PGPort   int    `json:"pg_port"`
+	APIPort  int    `json:"api_port"`
+	EtcdPort int    `json:"etcd_port"`
+}
+
+func movedToKey(scope string) string { return "/flux-pg/" + scope + "/moved_to" }
+
+func movedToValue(app string, pg, api, etcd int) string {
+	b, _ := json.Marshal(movedTo{App: app, PGPort: pg, APIPort: api, EtcdPort: etcd})
+	return string(b)
+}
+
+func parseMovedTo(raw string) (movedTo, bool, error) {
+	if strings.TrimSpace(raw) == "" {
+		return movedTo{}, false, nil
+	}
+	var to movedTo
+	if err := json.Unmarshal([]byte(raw), &to); err != nil {
+		return movedTo{}, false, fmt.Errorf("moved_to unreadable: %w", err)
+	}
+	if to.App == "" || to.PGPort <= 0 {
+		return movedTo{}, false, fmt.Errorf("moved_to %q names no app and port", raw)
+	}
+	return to, true, nil
 }

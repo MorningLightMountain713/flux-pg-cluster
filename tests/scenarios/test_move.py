@@ -134,6 +134,17 @@ def test_a_cutover_loses_no_acknowledged_write(cluster, mock_api, pg_password):
         assert "t" in in_recovery.values() and all(v in ("t", "") for v in in_recovery.values()), \
             f"the source after the cutover: {in_recovery}"
         assert _local_sql(cluster, primary, "INSERT INTO move_ledger VALUES (-1) RETURNING v") == "-1"
+        # The source follows the target: the way back until its owner removes it.
+        target_ips = {EXTRA_NODES[n].ip for n in TARGET_NODES}
+        deadline = time.time() + 300
+        senders: dict[str, str] = {}
+        while time.time() < deadline:
+            senders = {n: _local_sql(cluster, n, "SELECT coalesce((SELECT sender_host FROM pg_stat_wal_receiver "
+                                                 "WHERE status = 'streaming'), '')") for n in BASE_NODES}
+            if any(v in target_ips for v in senders.values()):
+                break
+            time.sleep(5)
+        assert any(v in target_ips for v in senders.values()), f"no source member follows the target: {senders}"
     finally:
         stop.set()
         for n in TARGET_NODES:

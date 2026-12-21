@@ -34,18 +34,18 @@ func TestTheMoveBundleHoldsBothCAs(t *testing.T) {
 	_ = os.WriteFile(own, []byte("OWN"), 0o644)
 	_ = os.WriteFile(src, []byte("SOURCE\n"), 0o644)
 	out := filepath.Join(dir, "move", "bundle.crt")
-	if err := writeMoveCABundle(out, own, src); err != nil {
+	if err := writePeerCABundle(out, own, src); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(out); string(b) != "OWN\nSOURCE\n" {
 		t.Fatalf("bundle %q", b)
 	}
-	if err := writeMoveCABundle(out, own, filepath.Join(dir, "missing")); err == nil {
+	if err := writePeerCABundle(out, own, filepath.Join(dir, "missing")); err == nil {
 		t.Fatal("a missing CA must fail the bundle")
 	}
 }
 
-func TestAMovingMembersConnectionsTrustTheBundle(t *testing.T) {
+func TestAMembersConnectionsTrustThePeerBundle(t *testing.T) {
 	for _, moving := range []bool{false, true} {
 		out := filepath.Join(t.TempDir(), "patroni.yml")
 		cfg := config.FromEnv()
@@ -60,10 +60,9 @@ func TestAMovingMembersConnectionsTrustTheBundle(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, _ := os.ReadFile(out)
-		bundle := strings.Count(string(b), "sslrootcert: "+moveCABundle)
-		own := strings.Count(string(b), "sslrootcert: /etc/ssl/cluster/ca/ca.crt")
-		if moving && (bundle == 0 || own != 0) || !moving && (bundle != 0 || own == 0) {
-			t.Errorf("moving %v: %d client connections trust the bundle, %d the cluster CA", moving, bundle, own)
+		if strings.Count(string(b), "sslrootcert: "+peerCABundle) == 0 ||
+			strings.Contains(string(b), "sslrootcert: /etc/ssl/cluster/ca/ca.crt") {
+			t.Errorf("moving %v: client connections must trust the peer bundle", moving)
 		}
 		if !strings.Contains(string(b), "ssl_ca_file: '/etc/ssl/cluster/ca/ca.crt'") {
 			t.Errorf("moving %v: the server must trust its own CA only", moving)
@@ -100,5 +99,28 @@ func TestAMovingClusterBootstrapsAsAStandbyOfTheSource(t *testing.T) {
 	cfg.MoveFrom, cfg.MoveFromPorts = "source", "31000,31001,31002"
 	if err := renderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), filepath.Join(t.TempDir(), "p.yml"), cfg, "/x", "/data"); err == nil {
 		t.Fatal("a move with no source address must not render")
+	}
+}
+
+func TestThePeerBundleChangesOnlyWhenItsCAsDo(t *testing.T) {
+	dir := t.TempDir()
+	own, target := filepath.Join(dir, "own.crt"), filepath.Join(dir, "target.crt")
+	_ = os.WriteFile(own, []byte("OWN\n"), 0o644)
+	_ = os.WriteFile(target, []byte("TARGET\n"), 0o644)
+	out := filepath.Join(dir, "peers", "bundle.crt")
+	if changed, err := refreshPeerCABundle(out, []string{own}); err != nil || !changed {
+		t.Fatalf("first bundle: %v %v", changed, err)
+	}
+	if changed, err := refreshPeerCABundle(out, []string{own}); err != nil || changed {
+		t.Fatalf("the same CAs rewrote the bundle: %v %v", changed, err)
+	}
+	if changed, err := refreshPeerCABundle(out, []string{own, target}); err != nil || !changed {
+		t.Fatalf("a CA added did not reach the bundle: %v %v", changed, err)
+	}
+	if b, _ := os.ReadFile(out); string(b) != "OWN\nTARGET\n" {
+		t.Fatalf("bundle %q", b)
+	}
+	if _, err := os.Stat(out + ".next"); !os.IsNotExist(err) {
+		t.Fatal("a staging file was left behind")
 	}
 }

@@ -141,10 +141,10 @@ func runInit(args []string) {
 			if err := runCertsScript(*certsScript, cfg, src.App, sourceCertDir); err != nil {
 				pkglog.Fatalf("certificates of the move's source %s: %v", src.App, err)
 			}
-			if err := writeMoveCABundle(moveCABundle, clusterCertDir+"/ca/ca.crt", sourceCertDir+"/ca/ca.crt"); err != nil {
-				pkglog.Fatalf("move CA bundle: %v", err)
-			}
 			pkglog.Infof("certificates of the move's source %s derived", src.App)
+		}
+		if err := writePeerCABundle(peerCABundle, peerCAs(cfg)...); err != nil {
+			pkglog.Fatalf("peer CA bundle: %v", err)
 		}
 	}
 	applyDCSConfigThroughPeers(cfg)
@@ -400,13 +400,30 @@ const (
 	// sourceCertDir holds a move's source's CA and client certificates, from
 	// the passphrase the two apps share and the source's name.
 	sourceCertDir = "/etc/ssl/source"
-	// moveCABundle is what a moving member trusts when it connects out: its
-	// own cluster's CA and the source's. No server of this cluster trusts it.
-	moveCABundle = "/etc/ssl/move/peers-ca.crt"
+	// targetCertDir holds the CA and client certificates of the app this
+	// cluster moved to, which it follows after the cutover.
+	targetCertDir = "/etc/ssl/target"
+	// peerCABundle is what a member's outgoing PostgreSQL connections trust:
+	// its own cluster's CA, the source's while it moves, the target's once it
+	// moved away. No server of this cluster trusts it.
+	peerCABundle = "/etc/ssl/peers/ca-bundle.crt"
 )
 
-// writeMoveCABundle writes the CA certificates cas into out, in order.
-func writeMoveCABundle(out string, cas ...string) error {
+// peerCAs are the CAs a member's outgoing connections trust: its own
+// cluster's, the source's while it moves, the target's once it moved away.
+func peerCAs(cfg *config.Config) []string {
+	cas := []string{clusterCertDir + "/ca/ca.crt"}
+	if _, moving, _ := cfg.MoveSource(); moving {
+		cas = append(cas, sourceCertDir+"/ca/ca.crt")
+	}
+	if fileExists(targetCertDir + "/ca/ca.crt") {
+		cas = append(cas, targetCertDir+"/ca/ca.crt")
+	}
+	return cas
+}
+
+// writePeerCABundle writes the CA certificates cas into out, in order.
+func writePeerCABundle(out string, cas ...string) error {
 	var bundle []byte
 	for _, ca := range cas {
 		b, err := os.ReadFile(ca)
@@ -473,15 +490,6 @@ func moveBootstrap(cfg *config.Config) (standby, method string, err error) {
 	return standby, method, nil
 }
 
-// clientCAFile is the CA a member's outgoing PostgreSQL connections trust:
-// while it moves, its own cluster's and the source's.
-func clientCAFile(cfg *config.Config) string {
-	if _, moving, err := cfg.MoveSource(); err == nil && moving {
-		return moveCABundle
-	}
-	return clusterCertDir + "/ca/ca.crt"
-}
-
 // patroniThreadPoolSize is Patroni's pool for a cluster of members: three
 // overlapping failsafe rounds and a leader race, each asking every other
 // member, beside Patroni's own 5 (patroni.yml.tpl).
@@ -509,7 +517,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 	// TLS and a server certificate signed by the cluster's CA.
 	clientSSL := "      sslmode: prefer"
 	if cfg.SSLEnabled {
-		clientSSL = "      sslmode: verify-ca\n      sslrootcert: " + clientCAFile(cfg)
+		clientSSL = "      sslmode: verify-ca\n      sslrootcert: " + peerCABundle
 	}
 	access := patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts)
 	standby, moveMethod, err := moveBootstrap(cfg)

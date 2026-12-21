@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -142,5 +143,30 @@ func TestAFollowingTargetTracksTheSourcesMembers(t *testing.T) {
 	}
 	if _, changed, _ := followSourceHosts(raw, nil, moveRecord{}); changed {
 		t.Fatal("no source member known is no reason to drop them all")
+	}
+}
+
+func TestAMovedSourceLearnsItsTargetFromItsOwnEtcd(t *testing.T) {
+	raw := movedToValue("pg-target", 31000, 31001, 31002)
+	to, ok, err := parseMovedTo(raw)
+	if err != nil || !ok || to.App != "pg-target" || to.PGPort != 31000 || to.APIPort != 31001 || to.EtcdPort != 31002 {
+		t.Fatalf("%+v %v %v", to, ok, err)
+	}
+	if _, ok, err := parseMovedTo(""); ok || err != nil {
+		t.Fatalf("no move: %v %v", ok, err)
+	}
+	if _, _, err := parseMovedTo("{"); err == nil {
+		t.Fatal("an unreadable record must fail")
+	}
+}
+
+func TestAFollowerKeepsTheHostsItFollowsCurrent(t *testing.T) {
+	raw := `{"standby_cluster":{"host":"10.1.0.1","port":31000}}`
+	out, changed, err := withStandbyHosts(raw, []string{"10.1.0.2", "10.1.0.1"})
+	if err != nil || !changed || !strings.Contains(out, `"host":"10.1.0.1,10.1.0.2"`) {
+		t.Fatalf("%s %v %v", out, changed, err)
+	}
+	if _, changed, _ := withStandbyHosts(`{"ttl":30}`, []string{"10.1.0.2"}); changed {
+		t.Fatal("a cluster that follows nothing is left alone")
 	}
 }
