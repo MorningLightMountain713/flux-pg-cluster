@@ -15,6 +15,7 @@ import pytest
 
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
 from tests.helpers.evidence import save_member_logs
+from tests.helpers.faults import Link
 from tests.helpers.measure import PG_PORT, node_for_member
 from tests.helpers.timeline import RESULTS_DIR
 
@@ -207,23 +208,33 @@ def test_a_target_pinned_to_another_cluster_copies_nothing(cluster, mock_api, pg
         remove_target(cluster, "refusal")
 
 
-@pytest.mark.timeout(FOLLOW_SECONDS + 1200)
-def test_a_copy_stopped_with_its_copier_is_made_by_another_member(cluster, mock_api, pg_password):
-    """M4: the member copying the source is removed mid-copy; once its lease has expired another member copies."""
+@pytest.mark.timeout(FOLLOW_SECONDS + 1500)
+def test_a_copy_stopped_with_its_copier_is_made_by_another_member(cluster, mock_api, faults, pg_password):
+    """M4: once the target's etcd has formed, the member copying the source is removed mid-copy; once its lease
+    has expired another member copies."""
     cluster.wait_for_healthy(expected_members=3, timeout=480)
-    # A copy long enough to be caught in flight.
-    cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_bulk AS SELECT g, repeat('x', 1000) AS pad "
-                     "FROM generate_series(1, 400000) g")
+    _bulk(cluster)
+    target_ips = [EXTRA_NODES[n].ip for n in TARGET_NODES]
+    for cfg in BASE_NODES.values():  # a copy slow enough to be caught in flight
+        faults.shape(cfg.container_name, target_ips, Link(rate_mbit=20))
     try:
         deploy_target(cluster, mock_api)
-        deadline = time.time() + 600
-        copier = None
-        while time.time() < deadline and copier is None:
-            time.sleep(1)
-            copier = next((n for n in TARGET_NODES if cluster._container(n).exec_run(
-                ["sh", "-c", "grep -q 'MOVE: copying' /var/log/supervisor/patroni.*.log"]).exit_code == 0), None)
-        assert copier, "no target member began copying the source"
+        copier = _wait_for_copier(cluster)
+        deadline = time.time() + 300
+        voters = 0
+        while time.time() < deadline and voters < 3:
+            try:
+                voters = cluster.etcd_cmd(copier, "member", "list", retries=1).count(", started,")
+            except RuntimeError:
+                pass
+            time.sleep(2)
+        assert voters == 3, "the target's etcd never formed: the case would kill its only member"
+        assert cluster._container(copier).exec_run(
+            ["sh", "-c", "grep -q 'MOVE: copy of' /var/log/supervisor/patroni.*.log"]).exit_code != 0, \
+            "the copy ended before the copier could be removed: the case proves nothing"
         cluster._container(copier).kill()
+        for cfg in BASE_NODES.values():
+            faults.heal(cfg.container_name)
         rest = [n for n in TARGET_NODES if n != copier]
         deadline = time.time() + FOLLOW_SECONDS
         roles: dict[str, str] = {}
@@ -238,6 +249,8 @@ def test_a_copy_stopped_with_its_copier_is_made_by_another_member(cluster, mock_
         ).output.decode().strip() or 0) for n in rest)
         assert released >= 1, "the copy was taken over without the stranded initialize key being released"
     finally:
+        for cfg in BASE_NODES.values():
+            faults.heal(cfg.container_name)
         remove_target(cluster, "copier-killed")
 
 
@@ -255,10 +268,12 @@ def test_a_cutover_that_cannot_reach_the_tail_gives_the_source_its_writes_back(c
         deploy_target(cluster, mock_api)
         wait_following(cluster)
         leader = _standby_leader(cluster)
+        # The owner's command runs on a replica: only the standby leader's stream is cut, as a lost link would.
+        runner = next(n for n in TARGET_NODES if n != leader)
         result: dict = {}
 
         def cutover() -> None:
-            r = cluster._container(leader).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])
+            r = cluster._container(runner).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])
             result.update(code=r.exit_code, output=r.output.decode(errors="replace"))
 
         thread = threading.Thread(target=cutover, daemon=True)
