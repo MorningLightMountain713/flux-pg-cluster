@@ -9,10 +9,12 @@
 //	timeout <seconds>  set the timeout; an armed fence's deadline moves to now + timeout
 //	ping               an armed fence's deadline moves to now + timeout
 //	ping <seconds>     an armed fence's deadline moves to now + min(seconds, timeout)
+//	                   (a fence that is not armed answers "error fired" or
+//	                   "error disarmed": its keeper arms it again)
 //	V                  disarm
 //	status             "armed <seconds left>", "disarmed" or "fired"
 //
-// arm, timeout and ping answer "ok <timeout>". A connection that closes
+// arm, timeout and an accepted ping answer "ok <timeout>". A connection that closes
 // without V leaves the fence armed: a keeper that died cannot renew, so the
 // fence fires on schedule.
 package fence
@@ -71,18 +73,24 @@ func (f *Fence) SetTimeout(timeout time.Duration) {
 }
 
 // Keepalive moves an armed fence's deadline to now + timeout, or to
-// now + until when until is positive and shorter.
-func (f *Fence) Keepalive(until time.Duration) {
+// now + until when until is positive and shorter. A fence that is not armed
+// stays so, and Keepalive returns "fired" or "disarmed"; it returns "" when
+// the deadline moved.
+func (f *Fence) Keepalive(until time.Duration) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.armed {
-		return
+		if f.fired {
+			return "fired"
+		}
+		return "disarmed"
 	}
 	d := f.timeout
 	if until > 0 && until < d {
 		d = until
 	}
 	f.setDeadline(f.now().Add(d))
+	return ""
 }
 
 // Disarm disarms the fence.
@@ -219,7 +227,9 @@ func (f *Fence) Handle(line string) string {
 				return "error " + err.Error()
 			}
 		}
-		f.Keepalive(d)
+		if state := f.Keepalive(d); state != "" {
+			return "error " + state
+		}
 		return ok()
 	case "V":
 		f.Disarm()

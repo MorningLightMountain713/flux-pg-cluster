@@ -87,6 +87,26 @@ func TestDisarmedFenceNeverFiresAndAKeepaliveDoesNotArmIt(t *testing.T) {
 	}
 }
 
+func TestAKeepaliveToAFenceThatIsNotArmedIsRefused(t *testing.T) {
+	f, fired := counting()
+	if got := f.Handle("ping"); got != "error disarmed" {
+		t.Fatalf("ping to a disarmed fence answered %q, want error disarmed", got)
+	}
+	f.Arm(2 * tick)
+	time.Sleep(4 * tick)
+	for _, line := range []string{"ping", "ping 5"} {
+		if got := f.Handle(line); got != "error fired" {
+			t.Errorf("%q to a fired fence answered %q, want error fired", line, got)
+		}
+	}
+	if fired.Load() != 1 || f.Status() != "fired" {
+		t.Fatalf("fired %d times, status %q: a refused keepalive must change nothing", fired.Load(), f.Status())
+	}
+	if got := f.Handle("arm 1"); !strings.HasPrefix(got, "ok ") || f.Status() == "fired" {
+		t.Fatalf("arm after a fire answered %q, status %q: the keeper arms it again", got, f.Status())
+	}
+}
+
 func TestSetTimeoutMovesAnArmedDeadline(t *testing.T) {
 	f, fired := counting()
 	f.Arm(100 * tick)

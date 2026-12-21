@@ -481,10 +481,10 @@ index 4a1a23fb..9ec82bf6 100644
      def needs_immediate_keepalive(self) -> bool:
 diff --git a/patroni/watchdog/fence.py b/patroni/watchdog/fence.py
 new file mode 100644
-index 00000000..d67182b7
+index 00000000..df5ad612
 --- /dev/null
 +++ b/patroni/watchdog/fence.py
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,137 @@
 +"""A watchdog that stops PostgreSQL instead of the host: a fence process reached through a Unix socket.
 +
 +The fence process, outside Patroni, stops every PostgreSQL process of its container when an armed deadline passes.
@@ -496,7 +496,9 @@ index 00000000..d67182b7
 +* ``ping <seconds>``: move it to the shorter of these seconds and the timeout from now;
 +* ``V``: disarm.
 +
-+``arm``, ``timeout`` and ``ping`` answer ``ok <timeout>``. A connection closed without ``V`` leaves the fence armed.
++``arm``, ``timeout`` and ``ping`` answer ``ok <timeout>``; a ``ping`` to a fence that is not armed answers
++``error fired`` or ``error disarmed``, and the driver then reports itself not running. A connection closed without
++``V`` leaves the fence armed.
 +"""
 +import logging
 +import socket
@@ -584,6 +586,9 @@ index 00000000..d67182b7
 +
 +    def _check(self, reply: str) -> str:
 +        if reply.startswith('error'):
++            if reply in ('error fired', 'error disarmed'):
++                # The fence is not armed: Patroni activates the watchdog again, or demotes if that fails.
++                self._armed = False
 +            raise WatchdogError('{0} refused: {1}'.format(self.describe(), reply))
 +        return reply
 +
