@@ -54,6 +54,7 @@ func TestAMovingMembersConnectionsTrustTheBundle(t *testing.T) {
 		cfg.EtcdHosts = "10.0.0.1:2379"
 		if moving {
 			cfg.MoveFrom, cfg.MoveFromPorts = "source", "1,2,3"
+			cfg.MoveFromIPs = []string{"192.0.2.1"}
 		}
 		if err := renderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), out, cfg, "/usr/lib/postgresql/18/bin", "/data"); err != nil {
 			t.Fatal(err)
@@ -67,5 +68,37 @@ func TestAMovingMembersConnectionsTrustTheBundle(t *testing.T) {
 		if !strings.Contains(string(b), "ssl_ca_file: '/etc/ssl/cluster/ca/ca.crt'") {
 			t.Errorf("moving %v: the server must trust its own CA only", moving)
 		}
+	}
+}
+
+func TestAMovingClusterBootstrapsAsAStandbyOfTheSource(t *testing.T) {
+	for _, moving := range []bool{false, true} {
+		out := filepath.Join(t.TempDir(), "patroni.yml")
+		cfg := config.FromEnv()
+		cfg.AppName = "target"
+		cfg.EtcdHosts = "10.0.0.1:2379"
+		if moving {
+			cfg.MoveFrom, cfg.MoveFromPorts = "source", "31000,31001,31002"
+			cfg.MoveFromIPs = []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}
+		}
+		if err := renderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), out, cfg, "/usr/lib/postgresql/18/bin", "/data"); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(out)
+		yml := string(b)
+		standby := strings.Contains(yml, "    standby_cluster:\n      host: 192.0.2.1,192.0.2.2,192.0.2.3\n      port: 31000\n"+
+			"      application_name: flux-move-target\n      create_replica_methods:\n      - flux_move\n")
+		method := strings.Contains(yml, "  flux_move:\n    command: /app/flux-agent move-clone\n    keep_data: false\n")
+		if standby != moving || method != moving {
+			t.Errorf("moving %v: standby_cluster rendered %v, flux_move %v", moving, standby, method)
+		}
+		if strings.Contains(yml, "__") {
+			t.Errorf("moving %v: a placeholder was left: %s", moving, grepLine(yml, "__"))
+		}
+	}
+	cfg := config.FromEnv()
+	cfg.MoveFrom, cfg.MoveFromPorts = "source", "31000,31001,31002"
+	if err := renderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), filepath.Join(t.TempDir(), "p.yml"), cfg, "/x", "/data"); err == nil {
+		t.Fatal("a move with no source address must not render")
 	}
 }

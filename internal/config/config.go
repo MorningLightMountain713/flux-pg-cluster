@@ -60,6 +60,9 @@ type Config struct {
 	// etcd client ports, "pg,api,etcd". Empty for a cluster that moves nothing.
 	MoveFrom      string
 	MoveFromPorts string
+	// MoveFromIPs are the source's member addresses, read from the Flux API
+	// when Patroni's configuration is rendered.
+	MoveFromIPs []string
 
 	AllowNewClusterBootstrap      bool
 	AllowAnyNodeBootstrap         bool

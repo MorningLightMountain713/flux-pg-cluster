@@ -52,7 +52,7 @@ bootstrap:
     synchronous_mode_strict: __SYNCHRONOUS_MODE_STRICT__
     synchronous_node_count: __SYNCHRONOUS_NODE_COUNT__
     failsafe_mode: __PATRONI_FAILSAFE_MODE__
-    postgresql:
+__STANDBY_CLUSTER__    postgresql:
       use_pg_rewind: true
       use_slots: __PATRONI_USE_SLOTS__
       parameters:
@@ -95,7 +95,7 @@ __PG_HBA__
   post_bootstrap: /app/post_bootstrap.sh
 
 postgresql:
-  pre_promote: /app/flux-agent verify-promotion
+__MOVE_REPLICA_METHOD__  pre_promote: /app/flux-agent verify-promotion
   callbacks:
     on_role_change: /app/flux-agent on-role-change
   listen: 0.0.0.0:__POSTGRES_PORT__
