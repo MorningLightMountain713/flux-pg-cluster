@@ -8,6 +8,7 @@ row the source commits reaches the target, while the source keeps serving.
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 
@@ -17,6 +18,7 @@ import pytest
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
 from tests.helpers.evidence import save_member_logs
 from tests.helpers.faults import Link
+from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import PG_PORT, node_for_member
 from tests.helpers.timeline import RESULTS_DIR
 
@@ -56,6 +58,17 @@ def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None) ->
         cluster.spawn_fresh_node(n, env_overrides={"APP_NAME": TARGET_APP, "MOVE_FROM": source_app,
                                                    "MOVE_FROM_PORTS": ports, **(extra_env or {})})
     return source_app
+
+
+@pytest.fixture
+def cut_over_source(cluster, project_dir, compose_cmd):
+    """The source for a test that cuts over. After a cutover the source follows the target as its way back, and
+    with the target removed it never serves writes again: the next test gets a new source cluster."""
+    yield cluster
+    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
+    time.sleep(10)
+    start_new_cluster(project_dir, compose_cmd)
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
 
 
 def wait_following(cluster) -> None:
@@ -103,7 +116,8 @@ def test_a_target_copies_the_source_and_follows_it(cluster, mock_api, pg_passwor
 
 
 @pytest.mark.timeout(FOLLOW_SECONDS + 1800)
-def test_a_cutover_loses_no_acknowledged_write(cluster, mock_api, pg_password):
+def test_a_cutover_loses_no_acknowledged_write(cut_over_source, mock_api, pg_password):
+    cluster = cut_over_source
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_ledger (v bigint PRIMARY KEY)")
     acknowledged: list[int] = []
@@ -301,8 +315,9 @@ def test_a_cutover_that_cannot_reach_the_tail_gives_the_source_its_writes_back(c
 
 
 @pytest.mark.timeout(FOLLOW_SECONDS + 1800)
-def test_the_target_promotes_above_every_timeline_the_source_used(cluster, mock_api, pg_password):
+def test_the_target_promotes_above_every_timeline_the_source_used(cut_over_source, mock_api, pg_password):
     """M8: a claim the source holds for a timeline above its own is honoured by the target's promotion."""
+    cluster = cut_over_source
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     try:
         deploy_target(cluster, mock_api)
@@ -385,9 +400,10 @@ SLOW_LINK = Link(delay_ms=300, rate_mbit=50)
 
 
 @pytest.mark.timeout(FOLLOW_SECONDS + 1800)
-def test_a_move_over_a_slow_link_loses_nothing(cluster, mock_api, faults, pg_password):
+def test_a_move_over_a_slow_link_loses_nothing(cut_over_source, mock_api, faults, pg_password):
     """M9: every packet from the source to the target crosses 300 ms at 50 Mbit/s; the copy, following and the
     cutover are measured, and the cutover loses no acknowledged write."""
+    cluster = cut_over_source
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_ledger (v bigint PRIMARY KEY)")
     target_ips = [EXTRA_NODES[n].ip for n in TARGET_NODES]
