@@ -390,6 +390,16 @@ func localArchiveMode(dataDir string) string {
 	return ""
 }
 
+// patroniThreadPoolSize is Patroni's pool for a cluster of members: three
+// overlapping failsafe rounds and a leader race, each asking every other
+// member, beside Patroni's own 5 (patroni.yml.tpl).
+func patroniThreadPoolSize(members int) int {
+	if members < 1 {
+		members = 1
+	}
+	return 5 + 4*(members-1)
+}
+
 func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir string) error {
 	data, err := os.ReadFile(in)
 	if err != nil {
@@ -414,6 +424,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 		"__PG_HBA__":                        strings.Join(hbaLines, "\n"),
 		"__CLIENT_SSL__":                    clientSSL,
 		"__PATRONI_SCOPE__":                 escapeYAMLSingle(cfg.PatroniScope),
+		"__PATRONI_THREAD_POOL_SIZE__":      strconv.Itoa(patroniThreadPoolSize(len(splitCSV(cfg.EtcdHosts)))),
 		"__MY_NAME__":                       cfg.MyName,
 		"__MY_IP__":                         cfg.MyIP,
 		"__PATRONI_ETCD_HOSTS__":            cfg.PatroniEtcdHosts,

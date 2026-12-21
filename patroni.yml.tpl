@@ -1,6 +1,11 @@
 scope: '__PATRONI_SCOPE__'
 namespace: /patroni/
 name: __MY_NAME__
+# A failsafe round asks every other member on Patroni's pool, and a request
+# still in flight when its round is dropped runs to its own timeout (up to 4 x
+# failsafe_request_timeout, past the next cycles): up to three rounds overlap,
+# beside a leader race asking every member too, and Patroni's own 5.
+thread_pool_size: __PATRONI_THREAD_POOL_SIZE__
 
 log:
   level: __PATRONI_LOG_LEVEL__

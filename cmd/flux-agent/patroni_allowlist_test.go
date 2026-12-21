@@ -127,3 +127,22 @@ func TestAnAdvertOutlivesTheMembersPatroniKey(t *testing.T) {
 		}
 	}
 }
+
+func TestThePatroniThreadPoolHoldsOverlappingFailsafeRounds(t *testing.T) {
+	for hosts, want := range map[string]string{
+		"10.0.0.1:2379": "thread_pool_size: 5\n",
+		"10.0.0.1:2379,10.0.0.2:2379,10.0.0.3:2379":                             "thread_pool_size: 13\n",
+		"10.0.0.1:2379,10.0.0.2:2379,10.0.0.3:2379,10.0.0.4:2379,10.0.0.5:2379": "thread_pool_size: 21\n",
+	} {
+		out := filepath.Join(t.TempDir(), "patroni.yml")
+		cfg := config.FromEnv()
+		cfg.EtcdHosts = hosts
+		if err := renderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), out, cfg, "/usr/lib/postgresql/18/bin", "/data"); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(out)
+		if !strings.Contains(string(b), "\n"+want) {
+			t.Errorf("%d members: want %q, rendered %q", strings.Count(hosts, ",")+1, want, grepLine(string(b), "thread_pool_size"))
+		}
+	}
+}
