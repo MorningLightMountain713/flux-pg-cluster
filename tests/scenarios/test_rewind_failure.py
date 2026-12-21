@@ -8,9 +8,10 @@ started with the partition healed. It must come back as a replica of the same
 cluster, cloned from the leader.
 
 Partitioned, the primary is stopped by its fence before Patroni demotes it, so
-its data needs crash recovery first, which fails without the removed segment:
-Patroni never reaches the rewind and keeps restarting it, and the agent clones
-it again once it has replayed nothing for its stuck window (15 minutes).
+its data needs crash recovery first, which PANICs without the removed segment.
+That failure behind a leader on a newer timeline fails the rewind, so Patroni
+removes the data and clones: well inside the agent's stuck window (15 minutes),
+which stays the backstop.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from tests.helpers.cluster import BASE_NODES
 from tests.helpers.layout import DATA_DIR
 from tests.helpers.measure import PG_PORT, node_for_member
 
-REJOIN_SECONDS = 15 * 60 + 600  # the agent's stuck window, then a clone
+REJOIN_SECONDS = 600  # under the agent's 15-minute stuck window: Patroni's own clone
 
 
 def _sh(cluster, node: str, script: str, user: str = "root") -> str:
@@ -83,4 +84,8 @@ def test_member_whose_rewind_fails_is_cloned_again(cluster, faults, pg_password)
     rewind = _sh(cluster, old, "grep -cE 'pg_rewind exit code=1|Failed to rewind|removing data directory|"
                                "Removing data directory' /var/log/supervisor/patroni.err.log")
     assert rewind not in ("", "0"), "the member rejoined without the rewind failing: the test proved nothing"
+    crash = _sh(cluster, old, "grep -c -e 'Crash recovery finished with code=-6' "
+                              "-e 'Crash recovery failed and the leader runs a newer timeline' "
+                              "/var/log/supervisor/patroni.err.log")
+    assert crash not in ("", "0", "1"), "the crash recovery's PANIC did not fail the rewind: " + crash
     assert cluster.exec_sql("SELECT count(*) FROM rewind_probe WHERE v = -1") == [(1,)]
