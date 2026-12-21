@@ -145,6 +145,21 @@ def test_a_cutover_loses_no_acknowledged_write(cluster, mock_api, pg_password):
                 break
             time.sleep(5)
         assert any(v in target_ips for v in senders.values()), f"no source member follows the target: {senders}"
+        # Until clients repoint, the source's proxy forwards new connections to the target's primary.
+        proxy_port = int(_env(cluster, "postgres-node1").get("HOST_PROXY_PORT", "5433"))
+        deadline = time.time() + 120
+        reached = ""
+        while time.time() < deadline and not reached:
+            try:
+                with psycopg2.connect(host=BASE_NODES["postgres-node1"].ip, port=proxy_port, user="postgres",
+                                      password=pg_password, dbname="postgres", sslmode="require",
+                                      connect_timeout=5) as conn, conn.cursor() as cur:
+                    cur.execute("SELECT host(inet_server_addr()) || ',' || (NOT pg_is_in_recovery())::text")
+                    reached = cur.fetchone()[0]
+            except psycopg2.Error:
+                time.sleep(3)
+        assert reached.split(",")[0] in target_ips and reached.endswith(",true"), \
+            f"the source's proxy reached {reached!r}, not the target's primary"
     finally:
         stop.set()
         for n in TARGET_NODES:

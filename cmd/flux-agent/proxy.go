@@ -186,6 +186,9 @@ func probePrimary(ctx context.Context, cfg *config.Config, primaryIP *atomic.Val
 		return
 	}
 	found := selectPinnedPrimary(id, primaries)
+	if found == "" {
+		found = movedToPrimary(pctx, &probeCfg, id)
+	}
 	prev, _ := primaryIP.Load().(string)
 	primaryIP.Store(found)
 	if found != prev {
@@ -326,6 +329,9 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 		dialPort = cfg.PostgresPort
 	}
 	target := net.JoinHostPort(dialHost, strconv.Itoa(dialPort))
+	if _, _, err := net.SplitHostPort(primaryIP); err == nil {
+		target = primaryIP // the primary of the app this cluster moved to, on its own port
+	}
 	upstream, err := net.DialTimeout("tcp", target, 5*time.Second)
 	if err != nil {
 		pkglog.Warnf("proxy: dial %s: %v", target, err)
