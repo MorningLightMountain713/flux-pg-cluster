@@ -124,3 +124,19 @@ func TestThePeerBundleChangesOnlyWhenItsCAsDo(t *testing.T) {
 		t.Fatal("a staging file was left behind")
 	}
 }
+
+func TestTheCertificateScriptAlwaysGetsTheMembers(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "certs.sh")
+	envOut := filepath.Join(dir, "env")
+	_ = os.WriteFile(script, []byte("#!/bin/sh\nenv > "+envOut+"\n"), 0o755)
+	// The agent's daemon loads no ClusterIPs: only init discovers them.
+	cfg := &config.Config{AppName: "source", MyIP: "10.0.0.1", EtcdHosts: "10.0.0.1:2379,10.0.0.2:2379"}
+	if err := runCertsScript(script, cfg, "pg-target", targetCertDir); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := os.ReadFile(envOut)
+	if !strings.Contains(string(env), "CLUSTER_IPS=10.0.0.1 10.0.0.2\n") {
+		t.Fatalf("the script ran without the members: %s", grepLine(string(env), "CLUSTER_IPS"))
+	}
+}

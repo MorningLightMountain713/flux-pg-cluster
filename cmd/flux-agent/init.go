@@ -457,7 +457,9 @@ func runCertsScript(script string, cfg *config.Config, appName, certDir string) 
 		"APP_NAME="+appName,
 		"CERT_DIR="+certDir,
 		"MY_IP="+cfg.MyIP,
-		"CLUSTER_IPS="+strings.Join(cfg.ClusterIPs, " "),
+		// The members name the server certificates; only init has discovered
+		// ClusterIPs, the agent's later runs read them from ETCD_HOSTS.
+		"CLUSTER_IPS="+strings.Join(unionIPs(cfg.ClusterIPs, candidateIPs(cfg), []string{cfg.MyIP}), " "),
 	)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
