@@ -14,6 +14,7 @@ app = FastAPI()
 _state: dict[str, Any] = {
     "nodes": [],
     "client_nodes": {},
+    "app_nodes": {},
     "delay_ms": 0,
     "error": False,
     "error_status": 500,
@@ -62,7 +63,9 @@ async def app_location(app_name: str, request: Request) -> dict[str, Any]:
     await asyncio.sleep(_state["delay_ms"] / 1000)
     if _state["error"]:
         raise HTTPException(status_code=_state["error_status"], detail="mock API error")
-    nodes = _state["client_nodes"].get(request.client.host, _state["nodes"])
+    # A client's own list first (placement tests), then the app's (a second app,
+    # such as a move's source), then the cluster's.
+    nodes = _state["client_nodes"].get(request.client.host, _state["app_nodes"].get(app_name, _state["nodes"]))
     return {"status": "success", "data": copy.deepcopy(nodes)}
 
 
@@ -97,6 +100,18 @@ async def set_client_nodes(ip: str, payload: NodesPayload) -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.put("/admin/app-nodes/{app_name}")
+async def set_app_nodes(app_name: str, payload: NodesPayload) -> dict[str, str]:
+    _state["app_nodes"][app_name] = copy.deepcopy(payload.nodes)
+    return {"status": "ok"}
+
+
+@app.delete("/admin/app-nodes/{app_name}")
+async def reset_app_nodes(app_name: str) -> dict[str, str]:
+    _state["app_nodes"].pop(app_name, None)
+    return {"status": "ok"}
+
+
 @app.delete("/admin/client-nodes/{ip}")
 async def reset_client_nodes(ip: str) -> dict[str, str]:
     _state["client_nodes"].pop(ip, None)
@@ -124,6 +139,7 @@ async def set_error(payload: ErrorPayload) -> dict[str, Any]:
 async def reset_state() -> dict[str, Any]:
     _state["nodes"] = copy.deepcopy(_initial_nodes)
     _state["client_nodes"].clear()
+    _state["app_nodes"].clear()
     _state["delay_ms"] = 0
     _state["error"] = False
     _state["error_status"] = 500

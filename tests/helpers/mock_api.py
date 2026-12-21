@@ -20,6 +20,12 @@ class MockApiClient:
         ]
         self.set_nodes_full(nodes)
 
+    def set_app_nodes(self, app_name: str, ips: List[str]) -> None:
+        """Locations the mock answers for app_name alone, as for a second app beside the cluster's."""
+        nodes = [{"ip": ip, "name": f"node-{ip.replace('.', '-')}", "ports": []} for ip in ips]
+        response = requests.put(f"{self.base_url}/admin/app-nodes/{app_name}", json={"nodes": nodes}, timeout=10)
+        response.raise_for_status()
+
     def set_nodes_full(self, nodes: list) -> None:
         response = requests.post(
             f"{self.base_url}/admin/set-nodes",
