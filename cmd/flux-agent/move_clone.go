@@ -139,6 +139,9 @@ func runMoveClone(args []string) {
 	if refusal != "" {
 		pkglog.Fatalf("MOVE COPY REFUSED: %s", refusal)
 	}
+	stopLease := make(chan struct{})
+	defer close(stopLease)
+	go holdMoveCloneLease(cfg, stopLease)
 	staging := filepath.Join(filepath.Dir(dataDir), ".flux-move-copy")
 	if err := os.RemoveAll(staging); err != nil {
 		pkglog.Fatalf("remove a stale copy: %v", err)

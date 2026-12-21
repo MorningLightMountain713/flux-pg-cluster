@@ -471,6 +471,26 @@ func (c *Client) PutIfModRev(ctx context.Context, key, value string, modRev int6
 	return nil
 }
 
+// DeleteIfModRev deletes key only if it was last written at modRev,
+// atomically; ErrChanged when it was written since.
+func (c *Client) DeleteIfModRev(ctx context.Context, key string, modRev int64) error {
+	if strings.ContainsAny(key, "\n\r\" \t") {
+		return fmt.Errorf("invalid transaction key")
+	}
+	full := append([]string{}, c.SSLOpts...)
+	full = append(full, "--endpoints="+c.Endpoint, "--dial-timeout=5s", "txn", "--interactive=false")
+	cmd := exec.CommandContext(ctx, "etcdctl", full...)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("mod(\"%s\") = \"%d\"\n\ndel %s\n\n\n", key, modRev, key))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("etcd conditional delete: %w: %s", err, out)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(out)), "SUCCESS") {
+		return fmt.Errorf("%s: %w", key, ErrChanged)
+	}
+	return nil
+}
+
 // ErrExists is CreateIfAbsent's answer when the key exists.
 var ErrExists = errors.New("key exists")
 

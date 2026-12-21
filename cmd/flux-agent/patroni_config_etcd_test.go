@@ -52,3 +52,38 @@ func TestAPutOnAStaleRevisionIsRefusedByRealEtcd(t *testing.T) {
 		t.Fatalf("put on the current revision: %v", err)
 	}
 }
+
+func TestADeleteOnAStaleRevisionIsRefusedByRealEtcd(t *testing.T) {
+	etcd, _ := etcdBinaries(t)
+	ec := etcdmgr.New(startEtcd(t, etcd, "1h"), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	key := "/patroni/pg/initialize"
+	var err error
+	for i := 0; i < 50; i++ {
+		if err = ec.PutIfModRev(ctx, key, "", 0); err == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, _ := ec.GetRevisioned(ctx, key)
+	if err := ec.Set(ctx, key, "7658016226426195263"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ec.DeleteIfModRev(ctx, key, read.ModRev); !errors.Is(err, etcdmgr.ErrChanged) {
+		t.Fatalf("delete on a stale revision answered %v, want ErrChanged", err)
+	}
+	now, _ := ec.GetRevisioned(ctx, key)
+	if now.Value != "7658016226426195263" {
+		t.Fatalf("value %q after a refused delete", now.Value)
+	}
+	if err := ec.DeleteIfModRev(ctx, key, now.ModRev); err != nil {
+		t.Fatalf("delete on the current revision: %v", err)
+	}
+	if gone, _ := ec.GetRevisioned(ctx, key); gone.ModRev != 0 {
+		t.Fatalf("the key survived its delete: %+v", gone)
+	}
+}
