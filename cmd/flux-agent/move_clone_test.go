@@ -39,13 +39,19 @@ func TestACopyIsRefusedUnlessTheSourceCanBeCopiedHere(t *testing.T) {
 }
 
 func TestTheSourcesFactsAreReadFromOneRow(t *testing.T) {
-	f, err := parseSourceFacts("f|" + testSystemID + "|150012|PostgreSQL 15.12 on x86_64-pc-linux-gnu, compiled by gcc|10737418240")
+	f, err := parseSourceFacts("primary|" + testSystemID + "|150012|PostgreSQL 15.12 on x86_64-pc-linux-gnu, compiled by gcc|10737418240")
 	if err != nil || !f.Primary || f.SystemID != testSystemID || f.Major != "15" || f.Bytes != 10<<30 ||
 		!strings.Contains(f.Version, "x86_64") {
 		t.Fatalf("%+v %v", f, err)
 	}
 	if _, err := parseSourceFacts("f|x"); err == nil {
 		t.Fatal("a short row must fail")
+	}
+	if g, err := parseSourceFacts("standby|" + testSystemID + "|150012|x86_64|1"); err != nil || g.Primary {
+		t.Fatalf("a standby row: %+v %v", g, err)
+	}
+	if _, err := parseSourceFacts("false|" + testSystemID + "|150012|x86_64|1"); err == nil {
+		t.Fatal("a row whose role is not named must fail, not read as a standby")
 	}
 }
 

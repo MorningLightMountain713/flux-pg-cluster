@@ -35,7 +35,8 @@ type localFacts struct {
 	FreeBytes int64
 }
 
-const sourceFactsQuery = "SELECT pg_is_in_recovery()::text || '|' || (SELECT system_identifier FROM pg_control_system())::text" +
+const sourceFactsQuery = "SELECT CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END" +
+	" || '|' || (SELECT system_identifier FROM pg_control_system())::text" +
 	" || '|' || current_setting('server_version_num') || '|' || version()" +
 	" || '|' || (SELECT sum(pg_database_size(oid)) FROM pg_database)::bigint::text"
 
@@ -53,7 +54,10 @@ func parseSourceFacts(row string) (sourceFacts, error) {
 	if err != nil {
 		return sourceFacts{}, fmt.Errorf("source size %q", parts[4])
 	}
-	return sourceFacts{Primary: parts[0] == "f", SystemID: parts[1], Major: major, Version: parts[3], Bytes: bytes}, nil
+	if parts[0] != "primary" && parts[0] != "standby" {
+		return sourceFacts{}, fmt.Errorf("source role %q", parts[0])
+	}
+	return sourceFacts{Primary: parts[0] == "primary", SystemID: parts[1], Major: major, Version: parts[3], Bytes: bytes}, nil
 }
 
 // platformOf is the CPU a PostgreSQL version() string was built for, as Go names it.
