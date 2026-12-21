@@ -65,6 +65,8 @@ def pytest_addoption(parser):
     parser.addoption("--skip-image-build", action="store_true", help="Reuse images already built from the current runtime source")
     parser.addoption("--postgres-major", choices=("14", "15", "16", "17", "18", "19"), default="18", help="PostgreSQL major the test cluster is created at (14 only for an image that runs it, e.g. --cluster-image or --rollout-from-image)")
     parser.addoption("--timers", choices=("test", "production"), default="test", help="Patroni timers: the suite's fast ones, or a production deployment's")
+    parser.addoption("--failsafe-outages", default="5",
+                     help="One-sided etcd outages per cluster in test_failsafe_evidence")
     parser.addoption("--upgrade-target", choices=("15", "16", "17", "18", "19"), default="18",
                      help="PostgreSQL major the major upgrade tests upgrade to")
     parser.addoption("--network-matrix", action="store_true", help="Run the shaped-link matrix (tests/scenarios/test_network_matrix.py)")

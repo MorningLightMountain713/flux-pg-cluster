@@ -76,6 +76,7 @@ def _one_sided_outage(cluster, faults, pg_password, label: str, link, rest_cut: 
             run.settle(20)
             cut_at = datetime.fromtimestamp(run.timeline.mark("primary's etcd cut", member=primary), timezone.utc)
             cut_at = cut_at.replace(tzinfo=None)
+            run.extra["cut_at"] = str(cut_at)
             faults._in_netns(BASE_NODES[primary].container_name, _cut(peers, ETCD_PORTS))
             if rest_cut:
                 # Only once a failsafe round has been accepted: the first round of an outage is never repeated.
@@ -86,7 +87,8 @@ def _one_sided_outage(cluster, faults, pg_password, label: str, link, rest_cut: 
                 run.timeline.mark("primary's REST API cut", member=primary)
                 faults._in_netns(BASE_NODES[primary].container_name, _cut(peers, REST_PORT))
             run.settle(OUTAGE_SECONDS)
-            run.timeline.mark("primary's etcd restored")
+            restored = run.timeline.mark("primary's etcd restored")
+            run.extra["restored_at"] = str(datetime.fromtimestamp(restored, timezone.utc).replace(tzinfo=None))
             faults._in_netns(BASE_NODES[primary].container_name, "iptables -F INPUT\niptables -F OUTPUT")
             for cfg in BASE_NODES.values():
                 faults.heal(cfg.container_name)
