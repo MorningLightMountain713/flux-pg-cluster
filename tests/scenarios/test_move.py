@@ -7,6 +7,7 @@ row the source commits reaches the target, while the source keeps serving.
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -320,6 +321,141 @@ def test_the_target_promotes_above_every_timeline_the_source_used(cluster, mock_
         assert got > claimed, f"the target promoted onto timeline {got}, not above the source's claimed {claimed}"
     finally:
         remove_target(cluster, "claims")
+
+
+def _set_source_wal_keep(cluster, size: str) -> None:
+    primary = node_for_member(cluster.get_leader())
+    out = cluster._container(primary).exec_run(
+        ["patronictl", "-c", "/etc/patroni/patroni.yml", "edit-config", "--force", "--pg", f"wal_keep_size={size}"],
+        user="postgres")
+    assert out.exit_code == 0, out.output.decode(errors="replace")
+    deadline = time.time() + 120
+    while time.time() < deadline and cluster.exec_sql("SHOW wal_keep_size")[0][0] != size:
+        time.sleep(1)
+    assert cluster.exec_sql("SHOW wal_keep_size")[0][0] == size, f"the source never applied wal_keep_size {size}"
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 1800)
+def test_a_target_behind_the_sources_retention_restores_from_the_sources_archives(cluster, mock_api, faults, pg_password):
+    """The standby leader is cut off while the source recycles the WAL it needs next; healed, it reads those segments
+    from the source members' archives and follows again."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_retention (g int, pad text)")
+    leader = None
+    try:
+        deploy_target(cluster, mock_api)
+        wait_following(cluster)
+        _set_source_wal_keep(cluster, "32MB")
+        leader = _standby_leader(cluster)
+        faults.partition(EXTRA_NODES[leader].container_name, [cfg.ip for cfg in BASE_NODES.values()])
+        received = _local_sql(cluster, leader, "SELECT pg_last_wal_receive_lsn()")
+        assert received, "the standby leader reports no received WAL"
+        segment = cluster.exec_sql(f"SELECT pg_walfile_name('{received}')")[0][0]
+        deadline = time.time() + 900
+        while time.time() < deadline:
+            cluster.exec_sql("INSERT INTO move_retention SELECT g, repeat('r', 1000) FROM generate_series(1, 20000) g")
+            cluster.exec_sql("SELECT pg_switch_wal()")
+            cluster.exec_sql("CHECKPOINT")
+            if cluster.exec_sql(f"SELECT count(*) FROM pg_ls_waldir() WHERE name = '{segment}'")[0][0] == 0:
+                break
+        assert cluster.exec_sql(f"SELECT count(*) FROM pg_ls_waldir() WHERE name = '{segment}'")[0][0] == 0, \
+            f"the source still holds {segment}: the case proves nothing"
+        want = cluster.exec_sql("SELECT count(*) FROM move_retention")[0][0]
+        faults.heal(EXTRA_NODES[leader].container_name)
+
+        deadline = time.time() + 600
+        got = ""
+        while time.time() < deadline and got != str(want):
+            got = _local_sql(cluster, leader, "SELECT count(*) FROM move_retention")
+            time.sleep(5)
+        assert got == str(want), f"the standby leader holds {got} of the source's {want} rows"
+        restored = int(cluster._container(leader).exec_run(
+            ["sh", "-c", f"cat /var/log/supervisor/patroni.*.log | grep -c 'restored log file \"{segment}\" from archive' "
+                         "|| true"]).output.decode().strip() or 0)
+        assert restored >= 1, f"the standby leader caught up without restoring {segment} from an archive"
+        wait_following(cluster)
+    finally:
+        if leader:
+            faults.heal(EXTRA_NODES[leader].container_name)
+        _set_source_wal_keep(cluster, "1GB")
+        remove_target(cluster, "retention")
+
+
+SLOW_LINK = Link(delay_ms=300, rate_mbit=50)
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 1800)
+def test_a_move_over_a_slow_link_loses_nothing(cluster, mock_api, faults, pg_password):
+    """M9: every packet from the source to the target crosses 300 ms at 50 Mbit/s; the copy, following and the
+    cutover are measured, and the cutover loses no acknowledged write."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_ledger (v bigint PRIMARY KEY)")
+    target_ips = [EXTRA_NODES[n].ip for n in TARGET_NODES]
+    for cfg in BASE_NODES.values():
+        faults.shape(cfg.container_name, target_ips, SLOW_LINK)
+    acknowledged: list[int] = []
+    stop = threading.Event()
+
+    def writer() -> None:
+        n = 0
+        while not stop.is_set():
+            n += 1
+            for cfg in BASE_NODES.values():
+                try:
+                    with psycopg2.connect(host=cfg.ip, port=PG_PORT, user="postgres", password=pg_password,
+                                          dbname="postgres", sslmode="require", connect_timeout=3,
+                                          target_session_attrs="read-write") as conn, conn.cursor() as cur:
+                        cur.execute("INSERT INTO move_ledger VALUES (%s)", (n,))
+                    acknowledged.append(n)
+                    break
+                except psycopg2.Error:
+                    continue
+            time.sleep(0.05)
+
+    measured: dict = {"link": vars(SLOW_LINK),
+                      "source_bytes": cluster.exec_sql("SELECT pg_database_size('postgres')")[0][0]}
+    try:
+        started = time.time()
+        deploy_target(cluster, mock_api)
+        wait_following(cluster)
+        measured["copy_and_follow_s"] = round(time.time() - started, 1)
+        thread = threading.Thread(target=writer, daemon=True)
+        thread.start()
+        leader = _standby_leader(cluster)
+        lags = []
+        for i in range(5):
+            marker = -1000 - i
+            cluster.exec_sql(f"INSERT INTO move_ledger VALUES ({marker})")
+            sent = time.time()
+            deadline = sent + 120
+            while time.time() < deadline and _local_sql(cluster, leader, f"SELECT count(*) FROM move_ledger WHERE v = {marker}") != "1":
+                time.sleep(0.1)
+            lags.append(round(time.time() - sent, 2))
+            time.sleep(2)
+        measured["follow_lag_s"] = lags
+        assert max(lags) < 120, f"a row took longer than 120 s to reach the target: {lags}"
+        started = time.time()
+        result = cluster._container(leader).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])
+        measured["cutover_s"] = round(time.time() - started, 1)
+        stop.set()
+        thread.join(timeout=30)
+        output = result.output.decode(errors="replace")
+        assert result.exit_code == 0, f"cutover failed:\n{output[-3000:]}"
+        assert acknowledged, "the source acknowledged nothing during the cutover: the case proves nothing"
+        primary = next((n for n in TARGET_NODES if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")), None)
+        assert primary, "the target has no primary after the cutover"
+        present = {int(v) for v in _local_sql(cluster, primary, "SELECT v FROM move_ledger").split()}
+        lost = sorted(set(acknowledged) - present)
+        measured.update(acknowledged=len(acknowledged), lost=len(lost))
+        assert not lost, f"{len(lost)} acknowledged writes missing on the target: {lost[:20]}"
+    finally:
+        stop.set()
+        RESULTS_DIR.mkdir(exist_ok=True)
+        (RESULTS_DIR / f"move-slow-link-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json").write_text(
+            json.dumps(measured, indent=2))
+        for cfg in BASE_NODES.values():
+            faults.heal(cfg.container_name)
+        remove_target(cluster, "slow-link")
 
 
 def _wait_for_copier(cluster) -> str:
