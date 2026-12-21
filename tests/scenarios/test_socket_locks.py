@@ -18,13 +18,14 @@ from tests.helpers.cluster import BASE_NODES
 from tests.helpers.measure import node_for_member
 
 
-def _lock_files() -> bytes:
+def _lock_files(uid: int, gid: int) -> bytes:
+    """Lock files as a postmaster leaves them: owned by postgres, naming PID 1, alive in every container."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
         for name in (".s.PGSQL.5432.lock", ".s.PGSQL.59999.lock"):
             data = b"1\n/run/postgresql\n"
             info = tarfile.TarInfo(name)
-            info.size, info.mode, info.uid, info.gid = len(data), 0o600, 0, 0
+            info.size, info.mode, info.uid, info.gid = len(data), 0o600, uid, gid
             tar.addfile(info, io.BytesIO(data))
     return buf.getvalue()
 
@@ -34,8 +35,9 @@ def test_a_container_starts_without_the_last_ones_socket_locks(cluster):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     replica = next(n for n in BASE_NODES if n != node_for_member(cluster.get_leader()))
     container = cluster._container(replica)
+    uid, gid = (int(container.exec_run(["id", flag, "postgres"]).output.decode().strip()) for flag in ("-u", "-g"))
     container.stop(timeout=10)
-    assert container.put_archive("/run/postgresql", _lock_files())
+    assert container.put_archive("/run/postgresql", _lock_files(uid, gid))
     container.start()
     cluster.wait_for_healthy(expected_members=3, timeout=600)
     left = container.exec_run(["sh", "-c", "ls -a /run/postgresql"]).output.decode()
