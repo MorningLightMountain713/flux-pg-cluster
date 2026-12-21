@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,6 +89,45 @@ func moveCloneRefusal(src sourceFacts, here localFacts, pinned string) string {
 	return ""
 }
 
+// connstringHosts are the hosts a libpq connection string names, in either form.
+func connstringHosts(conn string) []string {
+	var hosts string
+	if rest, ok := strings.CutPrefix(conn, "postgresql://"); ok {
+		if at := strings.LastIndex(rest, "@"); at >= 0 {
+			rest = rest[at+1:]
+		}
+		hosts, _, _ = strings.Cut(rest, "/")
+	} else {
+		for _, f := range strings.Fields(conn) {
+			if v, ok := strings.CutPrefix(f, "host="); ok {
+				hosts = v
+			}
+		}
+	}
+	var out []string
+	for _, h := range strings.Split(hosts, ",") {
+		if host, _, err := net.SplitHostPort(h); err == nil {
+			h = host
+		}
+		if h = strings.TrimSpace(h); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// connectsToSource reports whether Patroni hands the replica method the move's
+// source: in a standby cluster every clone runs the standby cluster's method,
+// and a replica's clone names this cluster's standby leader instead.
+func connectsToSource(conn string, sourceIPs []string) bool {
+	for _, h := range connstringHosts(conn) {
+		if containsString(sourceIPs, h) {
+			return true
+		}
+	}
+	return false
+}
+
 // moveCloneArgs are the parameters Patroni passes a replica method.
 func moveCloneArgs(args []string) map[string]string {
 	out := map[string]string{}
@@ -123,6 +163,15 @@ func runMoveClone(args []string) {
 	if err != nil {
 		pkglog.Fatalf("PostgreSQL plan: %v", err)
 	}
+	if !connectsToSource(connstring, cfg.MoveFromIPs) {
+		// A replica cloning from this cluster's standby leader, which already
+		// holds this cluster's identity.
+		pkglog.Infof("MOVE: cloning from this cluster's standby leader")
+		if err := baseBackupInto(plan.Run, dataDir, connstring); err != nil {
+			pkglog.Fatalf("%v", err)
+		}
+		return
+	}
 	here := localFacts{Major: plan.Run, Arch: runtime.GOARCH, FreeBytes: freeBytes(filepath.Dir(dataDir))}
 	var facts sourceFacts
 	refusal := "no source member answered"
@@ -146,28 +195,38 @@ func runMoveClone(args []string) {
 	stopLease := make(chan struct{})
 	defer close(stopLease)
 	go holdMoveCloneLease(cfg, stopLease)
-	staging := filepath.Join(filepath.Dir(dataDir), ".flux-move-copy")
-	if err := os.RemoveAll(staging); err != nil {
-		pkglog.Fatalf("remove a stale copy: %v", err)
-	}
 	pkglog.Warnf("MOVE: copying cluster %s (%d bytes) from %s", facts.SystemID, facts.Bytes, src.App)
-	cmd := exec.Command(filepath.Join(postgresRoot, plan.Run, "bin", "pg_basebackup"),
-		"-D", staging, "-X", "stream", "--checkpoint=fast", "--no-password", "-d", connstring)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		_ = os.RemoveAll(staging)
-		pkglog.Fatalf("pg_basebackup: %v", err)
-	}
-	if err := os.Remove(dataDir); err != nil && !os.IsNotExist(err) {
-		pkglog.Fatalf("the data directory is not empty: %v", err)
-	}
-	if err := os.Rename(staging, dataDir); err != nil {
-		pkglog.Fatalf("place the copy: %v", err)
+	if err := baseBackupInto(plan.Run, dataDir, connstring); err != nil {
+		pkglog.Fatalf("%v", err)
 	}
 	if err := adoptMovedHistory(cfg, src, dataDir, facts.SystemID); err != nil {
 		pkglog.Fatalf("give the copy this cluster's identity: %v", err)
 	}
 	pkglog.Infof("MOVE: copy of %s placed at %s", src.App, dataDir)
+}
+
+// baseBackupInto copies the server connstring names into dataDir through a
+// staging directory beside it, renamed into place: a member restarted
+// mid-copy finds no half-copy.
+func baseBackupInto(major, dataDir, connstring string) error {
+	staging := filepath.Join(filepath.Dir(dataDir), ".flux-move-copy")
+	if err := os.RemoveAll(staging); err != nil {
+		return fmt.Errorf("remove a stale copy: %w", err)
+	}
+	cmd := exec.Command(filepath.Join(postgresRoot, major, "bin", "pg_basebackup"),
+		"-D", staging, "-X", "stream", "--checkpoint=fast", "--no-password", "-d", connstring)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		_ = os.RemoveAll(staging)
+		return fmt.Errorf("pg_basebackup: %w", err)
+	}
+	if err := os.Remove(dataDir); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("the data directory is not empty: %w", err)
+	}
+	if err := os.Rename(staging, dataDir); err != nil {
+		return fmt.Errorf("place the copy: %w", err)
+	}
+	return nil
 }
 
 // adoptMovedHistory rewrites the copied cluster history for this app: the

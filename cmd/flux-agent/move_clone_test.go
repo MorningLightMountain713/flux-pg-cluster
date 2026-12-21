@@ -78,3 +78,18 @@ func TestACopyTakesThisClustersIdentityAndKeepsTheSourcesLineage(t *testing.T) {
 		t.Fatalf("the moved copy is refused by its own guards: %q %v", id, err)
 	}
 }
+
+func TestACloneFromTheSourceIsToldFromOneWithinTheCluster(t *testing.T) {
+	src := []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}
+	for conn, want := range map[string]bool{
+		"dbname=postgres user=replicator host=192.0.2.2 port=31000 sslmode=verify-ca":                   true,
+		"dbname=postgres host=192.0.2.1,192.0.2.2,192.0.2.3 port=31000 target_session_attrs=read-write": true,
+		"postgresql://192.0.2.1,192.0.2.2:31000/postgres":                                               true,
+		"dbname=postgres user=replicator host=10.0.0.13 port=5432 sslmode=verify-ca":                    false,
+		"postgresql://replicator@10.0.0.13:5432/postgres":                                               false,
+	} {
+		if got := connectsToSource(conn, src); got != want {
+			t.Errorf("%q: from the source %v, want %v", conn, got, want)
+		}
+	}
+}
