@@ -92,10 +92,19 @@ type clusterHistory struct {
 	Lineage []string `json:"lineage,omitempty"`
 }
 
-// historyVersion is written by this agent; version 1 histories have no lineage.
+// historyVersion is the version of a history with a lineage; one without is
+// version 1, which the image released before this one also reads.
 const historyVersion = 2
 
 func validHistoryVersion(v int) bool { return v == 1 || v == historyVersion }
+
+// historyVersionFor is the version a history with this lineage is written as.
+func historyVersionFor(lineage []string) int {
+	if len(lineage) == 0 {
+		return 1
+	}
+	return historyVersion
+}
 
 // identityAccepts reports whether an identity pinned before a major upgrade,
 // or the cluster's current one, names the cluster h describes.
@@ -232,7 +241,7 @@ func rememberClusterAt(cfg *config.Config, dataDir string, ips []string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	h = clusterHistory{Version: historyVersion, App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Members: unionIPs(h.Members, ips), Lineage: h.Lineage}
+	h = clusterHistory{Version: historyVersionFor(h.Lineage), App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Members: unionIPs(h.Members, ips), Lineage: h.Lineage}
 	b, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err

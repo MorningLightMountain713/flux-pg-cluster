@@ -73,3 +73,23 @@ func TestReplacementIdentityFollowsAnUpgradeOnlyThroughItsLineage(t *testing.T) 
 		t.Fatal(err)
 	}
 }
+
+// productionReads is the history check of the image released before this one
+// (RunOnFlux master cluster_safety.go readHistory): version 1 only.
+func productionReads(h clusterHistory) bool {
+	return h.Version == 1 && validSystemID(h.SystemID) && h.App != "" && h.Scope != ""
+}
+
+// Until a major upgrade gives the cluster a lineage, every history this agent
+// writes is one the earlier image reads, so a member rolled back before every
+// member runs this release starts.
+func TestAnEarlierImageReadsTheHistoryUntilAMajorUpgrade(t *testing.T) {
+	h := clusterHistory{App: "app", Scope: "scope", SystemID: testSystemID, Members: []string{"10.0.0.1"}}
+	h.Version = historyVersionFor(h.Lineage)
+	if !productionReads(h) {
+		t.Fatalf("a history without a lineage is version %d: the earlier image cannot read it", h.Version)
+	}
+	if got := historyVersionFor([]string{testSystemID}); got != historyVersion {
+		t.Fatalf("a history with a lineage is version %d, want %d", got, historyVersion)
+	}
+}

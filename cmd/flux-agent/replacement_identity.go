@@ -67,7 +67,7 @@ func saveReplacementIdentity(cfg *config.Config, dataDir, path, id string, peers
 	if err := restoreReplacementIdentity(&copyCfg, path); err != nil {
 		return err
 	}
-	h := clusterHistory{Version: historyVersion, App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Members: peers, Lineage: lineage}
+	h := clusterHistory{Version: historyVersionFor(lineage), App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Members: peers, Lineage: lineage}
 	if copyCfg.ExpectedSystemID != "" && !identityAccepts(copyCfg.ExpectedSystemID, h) {
 		return errors.New("refusing to replace an existing cluster identity")
 	}

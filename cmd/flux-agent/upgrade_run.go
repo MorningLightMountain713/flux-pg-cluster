@@ -605,7 +605,7 @@ func carryAgentState(cfg *config.Config, oldDir, newDir, oldSID, newSID string) 
 	if !containsString(h.Lineage, oldSID) {
 		h.Lineage = append(h.Lineage, oldSID)
 	}
-	h.Version, h.SystemID = historyVersion, newSID
+	h.Version, h.SystemID = historyVersionFor(h.Lineage), newSID
 	b, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err
