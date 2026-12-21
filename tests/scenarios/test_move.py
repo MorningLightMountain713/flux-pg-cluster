@@ -14,7 +14,9 @@ import psycopg2
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
+from tests.helpers.evidence import save_member_logs
 from tests.helpers.measure import PG_PORT, node_for_member
+from tests.helpers.timeline import RESULTS_DIR
 
 TARGET_APP = "pg-target"
 TARGET_NODES = ["test-node4", "test-node5", "test-node6"]
@@ -28,6 +30,17 @@ def _env(cluster, node: str) -> dict[str, str]:
 def _local_sql(cluster, node: str, query: str) -> str:
     out = cluster._container(node).exec_run(["psql", "-X", "-At", "-U", "postgres", "-c", query], user="postgres")
     return out.output.decode(errors="replace").strip() if out.exit_code == 0 else ""
+
+
+def remove_target(cluster, test_name: str) -> None:
+    """Remove the target's members, keeping their logs."""
+    target = RESULTS_DIR / f"target-{test_name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    for n in TARGET_NODES:
+        try:
+            save_member_logs(cluster._container(n), target / n)
+        except Exception:  # a member that never started has no logs to keep
+            pass
+        cluster.remove_fresh_node(n)
 
 
 def deploy_target(cluster, mock_api) -> str:
@@ -84,8 +97,7 @@ def test_a_target_copies_the_source_and_follows_it(cluster, mock_api, pg_passwor
         assert cluster.wait_for_healthy(expected_members=3, timeout=60), "the source stopped serving"
         assert node_for_member(cluster.get_leader()) in BASE_NODES
     finally:
-        for n in TARGET_NODES:
-            cluster.remove_fresh_node(n)
+        remove_target(cluster, "follows")
 
 
 @pytest.mark.timeout(FOLLOW_SECONDS + 1800)
@@ -162,5 +174,4 @@ def test_a_cutover_loses_no_acknowledged_write(cluster, mock_api, pg_password):
             f"the source's proxy reached {reached!r}, not the target's primary"
     finally:
         stop.set()
-        for n in TARGET_NODES:
-            cluster.remove_fresh_node(n)
+        remove_target(cluster, "cutover")
