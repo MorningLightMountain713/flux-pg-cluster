@@ -7,12 +7,14 @@ row the source commits reaches the target, while the source keeps serving.
 """
 from __future__ import annotations
 
+import threading
 import time
 
+import psycopg2
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
-from tests.helpers.measure import node_for_member
+from tests.helpers.measure import PG_PORT, node_for_member
 
 TARGET_APP = "pg-target"
 TARGET_NODES = ["test-node4", "test-node5", "test-node6"]
@@ -41,6 +43,20 @@ def deploy_target(cluster, mock_api) -> str:
     return source_app
 
 
+def wait_following(cluster) -> None:
+    """Until the target runs a standby leader and two replicas."""
+    deadline = time.time() + FOLLOW_SECONDS
+    roles: dict[str, str] = {}
+    while time.time() < deadline:
+        roles = {n: (cluster.patroni_status(n) or {}).get("role", "") for n in TARGET_NODES}
+        states = {n: (cluster.patroni_status(n) or {}).get("state", "") for n in TARGET_NODES}
+        if sorted(roles.values()) == ["replica", "replica", "standby_leader"] and \
+                all(s in ("streaming", "running") for s in states.values()):
+            return
+        time.sleep(5)
+    raise AssertionError(f"the target is not following: roles {roles}")
+
+
 @pytest.mark.timeout(FOLLOW_SECONDS + 900)
 def test_a_target_copies_the_source_and_follows_it(cluster, mock_api, pg_password):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
@@ -48,16 +64,7 @@ def test_a_target_copies_the_source_and_follows_it(cluster, mock_api, pg_passwor
     cluster.exec_sql("INSERT INTO move_probe SELECT generate_series(1, 1000)")
     try:
         deploy_target(cluster, mock_api)
-        deadline = time.time() + FOLLOW_SECONDS
-        roles: dict[str, str] = {}
-        while time.time() < deadline:
-            roles = {n: (cluster.patroni_status(n) or {}).get("role", "") for n in TARGET_NODES}
-            streaming = {n: (cluster.patroni_status(n) or {}).get("state", "") for n in TARGET_NODES}
-            if sorted(roles.values()) == ["replica", "replica", "standby_leader"] and \
-                    all(s in ("streaming", "running") for s in streaming.values()):
-                break
-            time.sleep(5)
-        assert sorted(roles.values()) == ["replica", "replica", "standby_leader"], f"target roles {roles}"
+        wait_following(cluster)
 
         cluster.exec_sql("INSERT INTO move_probe SELECT generate_series(1001, 2000)")
         want = cluster.exec_sql("SELECT count(*), sum(v) FROM move_probe")[0]
@@ -77,5 +84,57 @@ def test_a_target_copies_the_source_and_follows_it(cluster, mock_api, pg_passwor
         assert cluster.wait_for_healthy(expected_members=3, timeout=60), "the source stopped serving"
         assert node_for_member(cluster.get_leader()) in BASE_NODES
     finally:
+        for n in TARGET_NODES:
+            cluster.remove_fresh_node(n)
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 1800)
+def test_a_cutover_loses_no_acknowledged_write(cluster, mock_api, pg_password):
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_ledger (v bigint PRIMARY KEY)")
+    acknowledged: list[int] = []
+    stop = threading.Event()
+
+    def writer() -> None:
+        n = 0
+        while not stop.is_set():
+            n += 1
+            for node, cfg in BASE_NODES.items():
+                try:
+                    with psycopg2.connect(host=cfg.ip, port=PG_PORT, user="postgres", password=pg_password,
+                                          dbname="postgres", sslmode="require", connect_timeout=3,
+                                          target_session_attrs="read-write") as conn, conn.cursor() as cur:
+                        cur.execute("INSERT INTO move_ledger VALUES (%s)", (n,))
+                    acknowledged.append(n)
+                    break
+                except psycopg2.Error:
+                    continue
+            time.sleep(0.05)
+
+    try:
+        deploy_target(cluster, mock_api)
+        wait_following(cluster)
+        thread = threading.Thread(target=writer, daemon=True)
+        thread.start()
+        time.sleep(10)
+        leader = next(n for n in TARGET_NODES if (cluster.patroni_status(n) or {}).get("role") == "standby_leader")
+        result = cluster._container(leader).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])
+        output = result.output.decode(errors="replace")
+        stop.set()
+        thread.join(timeout=30)
+        assert result.exit_code == 0, f"cutover failed:\n{output[-3000:]}"
+        assert acknowledged, "the source acknowledged nothing during the cutover: the case proves nothing"
+
+        primary = next((n for n in TARGET_NODES if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")), None)
+        assert primary, "the target has no primary after the cutover"
+        present = {int(v) for v in _local_sql(cluster, primary, "SELECT v FROM move_ledger").split()}
+        lost = sorted(set(acknowledged) - present)
+        assert not lost, f"{len(lost)} acknowledged writes missing on the target: {lost[:20]}"
+        in_recovery = {n: _local_sql(cluster, n, "SELECT pg_is_in_recovery()") for n in BASE_NODES}
+        assert "t" in in_recovery.values() and all(v in ("t", "") for v in in_recovery.values()), \
+            f"the source after the cutover: {in_recovery}"
+        assert _local_sql(cluster, primary, "INSERT INTO move_ledger VALUES (-1) RETURNING v") == "-1"
+    finally:
+        stop.set()
         for n in TARGET_NODES:
             cluster.remove_fresh_node(n)
