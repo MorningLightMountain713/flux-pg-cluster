@@ -114,7 +114,7 @@ func currentPostgresPlan() (postgresMajorPlan, error) {
 		}
 	}
 	return planPostgresMajor(
-		dataMajor,
+		dataMajorOrMoveSource(dataMajor, found),
 		strings.TrimSpace(os.Getenv("POSTGRES_MAJOR")),
 		strings.TrimSpace(os.Getenv("DEFAULT_POSTGRES_MAJOR")),
 		strings.TrimSpace(os.Getenv("OLDEST_NEW_CLUSTER_MAJOR")),

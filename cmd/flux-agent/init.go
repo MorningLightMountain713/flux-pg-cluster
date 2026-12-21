@@ -155,6 +155,16 @@ func runInit(args []string) {
 		}
 		cfg.MoveFromIPs = ips
 		pkglog.Infof("moving from %s: %s", src.App, strings.Join(ips, ","))
+		if _, found, err := locateDataDir(postgresMount); err == nil && !found {
+			major, err := sourceMajor(cfg, src)
+			if err != nil {
+				pkglog.Fatalf("the move's source major: %v", err)
+			}
+			if err := recordMoveSourceMajor(major); err != nil {
+				pkglog.Fatalf("record the move's source major: %v", err)
+			}
+			pkglog.Infof("%s runs PostgreSQL %s: this member runs it to copy and follow it", src.App, major)
+		}
 	}
 
 	pkglog.Section("PATRONI CONFIGURATION GENERATION")
