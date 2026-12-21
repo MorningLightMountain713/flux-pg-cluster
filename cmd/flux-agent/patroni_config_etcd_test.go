@@ -1,0 +1,54 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+)
+
+func TestAPutOnAStaleRevisionIsRefusedByRealEtcd(t *testing.T) {
+	etcd, _ := etcdBinaries(t)
+	ec := etcdmgr.New(startEtcd(t, etcd, "1h"), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	key := "/patroni/pg/config"
+	var err error
+	for i := 0; i < 50; i++ { // etcd takes a moment to serve
+		if _, err = ec.GetRevisioned(ctx, key); err == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := "{\"pause\": true, \"postgresql\": {\"pg_hba\": [\"hostssl all all 0.0.0.0/0 scram-sha-256\"]}}\nend"
+	if err := ec.PutIfModRev(ctx, key, first, 0); err != nil {
+		t.Fatalf("create on an absent key: %v", err)
+	}
+	read, err := ec.GetRevisioned(ctx, key)
+	if err != nil || read.Value != first || read.ModRev == 0 {
+		t.Fatalf("read back %q at %d (%v), want the value written", read.Value, read.ModRev, err)
+	}
+	if err := ec.PutIfModRev(ctx, key, "again", 0); !errors.Is(err, etcdmgr.ErrChanged) {
+		t.Fatalf("create on an existing key answered %v, want ErrChanged", err)
+	}
+
+	if err := ec.Set(ctx, key, "written beside"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ec.PutIfModRev(ctx, key, "stale", read.ModRev); !errors.Is(err, etcdmgr.ErrChanged) {
+		t.Fatalf("put on a stale revision answered %v, want ErrChanged", err)
+	}
+	now, err := ec.GetRevisioned(ctx, key)
+	if err != nil || now.Value != "written beside" {
+		t.Fatalf("value %q after a refused put (%v), want the write beside it kept", now.Value, err)
+	}
+	if err := ec.PutIfModRev(ctx, key, "current", now.ModRev); err != nil {
+		t.Fatalf("put on the current revision: %v", err)
+	}
+}

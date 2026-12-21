@@ -395,32 +395,28 @@ func patroniPaused(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) 
 
 // setPatroniPause sets or clears Patroni's cluster-wide pause: while it is
 // set no member's Patroni fails over, starts or stops PostgreSQL.
-func setPatroniPause(cfg *config.Config, ec *etcdmgr.Client, pause bool) error {
+func setPatroniPause(cfg *config.Config, ec patroniConfigStore, pause bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	raw, err := ec.Get(ctx, patroniConfigKey(cfg))
-	if err != nil {
-		return fmt.Errorf("read Patroni DCS config: %w", err)
-	}
-	root := map[string]any{}
-	if strings.TrimSpace(raw) != "" {
-		if err := json.Unmarshal([]byte(raw), &root); err != nil {
-			return fmt.Errorf("Patroni DCS config unreadable: %w", err)
+	_, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+		root := map[string]any{}
+		if strings.TrimSpace(raw) != "" {
+			if err := json.Unmarshal([]byte(raw), &root); err != nil {
+				return "", false, fmt.Errorf("Patroni DCS config unreadable: %w", err)
+			}
 		}
-	}
-	if (root["pause"] == true) == pause {
-		return nil
-	}
-	if pause {
-		root["pause"] = true
-	} else {
-		delete(root, "pause")
-	}
-	encoded, err := json.Marshal(root)
-	if err != nil {
-		return err
-	}
-	return ec.Set(ctx, patroniConfigKey(cfg), string(encoded))
+		if (root["pause"] == true) == pause {
+			return "", false, nil
+		}
+		if pause {
+			root["pause"] = true
+		} else {
+			delete(root, "pause")
+		}
+		encoded, err := json.Marshal(root)
+		return string(encoded), err == nil, err
+	})
+	return err
 }
 
 // upgradeLeader stops the leader's Patroni, checks the new major against the

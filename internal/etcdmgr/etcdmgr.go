@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -428,6 +429,46 @@ func FindByClientIP(members []Member, ipPort string) *Member {
 func (c *Client) EndpointHealthy(ctx context.Context) bool {
 	_, err := c.run(ctx, 3*time.Second, "endpoint", "health")
 	return err == nil
+}
+
+// GetRevisioned returns key's value and the revision it was last written at;
+// a key that does not exist has revision 0 and no value.
+func (c *Client) GetRevisioned(ctx context.Context, key string) (RevisionedValue, error) {
+	out, err := c.run(ctx, 5*time.Second, "get", "-w", "json", key)
+	if err != nil {
+		return RevisionedValue{}, err
+	}
+	kv, err := ParseRevisionedListing(out)
+	if err != nil {
+		return RevisionedValue{}, err
+	}
+	return kv[key], nil
+}
+
+// ErrChanged is PutIfModRev's answer when the key was written after the
+// revision given.
+var ErrChanged = errors.New("key changed since it was read")
+
+// PutIfModRev puts value at key only if key was last written at modRev, or,
+// with modRev 0, only if it does not exist; atomically. value may hold any
+// text.
+func (c *Client) PutIfModRev(ctx context.Context, key, value string, modRev int64) error {
+	if strings.ContainsAny(key, "\n\r\" \t") {
+		return fmt.Errorf("invalid transaction key")
+	}
+	full := append([]string{}, c.SSLOpts...)
+	full = append(full, "--endpoints="+c.Endpoint, "--dial-timeout=5s", "txn", "--interactive=false")
+	cmd := exec.CommandContext(ctx, "etcdctl", full...)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("mod(\"%s\") = \"%d\"\n\nput %s %s\n\n\n",
+		key, modRev, key, strconv.Quote(value)))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("etcd conditional put: %w: %s", err, out)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(out)), "SUCCESS") {
+		return fmt.Errorf("%s: %w", key, ErrChanged)
+	}
+	return nil
 }
 
 // ErrExists is CreateIfAbsent's answer when the key exists.

@@ -547,38 +547,29 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 	return string(encoded), true, nil
 }
 
-func reconcilePatroniDCSConfig(cfg *config.Config, ec *etcdmgr.Client) {
-	key := fmt.Sprintf("/patroni/%s/config", cfg.PatroniScope)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	raw, err := ec.Get(ctx, key)
-	cancel()
+func reconcilePatroniDCSConfig(cfg *config.Config, ec patroniConfigStore) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	written, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+		if strings.TrimSpace(raw) == "" {
+			// Patroni writes /config from its bootstrap and dynamic settings; one
+			// built here would carry no PostgreSQL parameters, and Patroni would
+			// apply its defaults to every member.
+			return "", false, nil
+		}
+		merged, changed, err := mergePatroniRecoveryConfig(raw, cfg)
+		if err != nil {
+			return "", false, fmt.Errorf("Patroni DCS recovery reconciliation blocked: %w", err)
+		}
+		return merged, changed, nil
+	})
 	if err != nil {
-		pkglog.Warnf("read Patroni DCS config for recovery reconciliation: %v", err)
+		pkglog.Warnf("reconcile Patroni DCS config: %v", err)
 		return
 	}
-	if strings.TrimSpace(raw) == "" {
-		// Patroni writes /config from its bootstrap and dynamic settings; one
-		// built here would carry no PostgreSQL parameters, and Patroni would
-		// apply its defaults to every member.
-		pkglog.Infof("Patroni DCS config not written yet; reconciling it once Patroni has")
-		return
+	if written {
+		pkglog.Infof("reconciled Patroni DCS pg_hba and pg_rewind settings")
 	}
-	merged, changed, err := mergePatroniRecoveryConfig(raw, cfg)
-	if err != nil {
-		pkglog.Errorf("Patroni DCS recovery reconciliation blocked: %v", err)
-		return
-	}
-	if !changed {
-		return
-	}
-	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-	err = ec.Set(ctx, key, merged)
-	cancel()
-	if err != nil {
-		pkglog.Warnf("write reconciled Patroni DCS config: %v", err)
-		return
-	}
-	pkglog.Infof("reconciled Patroni DCS pg_hba and pg_rewind settings")
 }
 
 const postgresCredentialsMarker = "/tmp/postgres-credentials-reconciled"
@@ -1052,30 +1043,20 @@ func applyDCSConfigThroughPeers(cfg *config.Config) {
 			continue
 		}
 		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), hostPort), etcdSSLOpts(cfg))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		raw, err := ec.Get(ctx, patroniConfigKey(cfg))
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		written, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+			if strings.TrimSpace(raw) == "" {
+				return "", false, nil // no cluster config yet: Patroni writes it at bootstrap
+			}
+			return mergePatroniRecoveryConfig(raw, cfg)
+		})
 		cancel()
-		if err != nil {
-			pkglog.Warnf("read Patroni DCS config through %s: %v", hostPort, err)
-			continue
-		}
-		if strings.TrimSpace(raw) == "" {
-			return // no cluster config yet: Patroni writes it at bootstrap
-		}
-		merged, changed, err := mergePatroniRecoveryConfig(raw, cfg)
 		if err != nil {
 			pkglog.Warnf("Patroni DCS config through %s: %v", hostPort, err)
-			return
-		}
-		if !changed {
-			return
-		}
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-		err = ec.Set(ctx, patroniConfigKey(cfg), merged)
-		cancel()
-		if err != nil {
-			pkglog.Warnf("write Patroni DCS config through %s: %v", hostPort, err)
 			continue
+		}
+		if !written {
+			return
 		}
 		pkglog.Infof("applied this release's Patroni DCS config through %s", hostPort)
 		return
