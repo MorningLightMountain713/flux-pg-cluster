@@ -140,3 +140,31 @@ func TestEtcdLeadershipGoesOnlyToAMemberSeenFollowingThisOne(t *testing.T) {
 		t.Fatalf("transferees %q (%q) with no member seen following, want none and a reason", ids, why)
 	}
 }
+
+// Values read from a running cluster: Patroni's /sync key and the primary's
+// pg_stat_replication rows as `psql -At` prints them.
+const (
+	syncSettledFixture = `{"leader":"node-172-21-0-11","quorum":1,"sync_standby":"node-172-21-0-10,node-172-21-0-12"}`
+	replicationFixture = "node-172-21-0-12|streaming|quorum\nnode-172-21-0-10|streaming|quorum"
+)
+
+func TestEtcdLeadershipWaitsForPatronisQuorumToSettle(t *testing.T) {
+	cases := []struct {
+		name, sync, leader, rows string
+		settled                  bool
+	}{
+		{"every listed member streams", syncSettledFixture, "node-172-21-0-11", replicationFixture, true},
+		{"a listed member does not stream", syncSettledFixture, "node-172-21-0-11",
+			"node-172-21-0-12|streaming|quorum\nnode-172-21-0-10|catchup|potential", false},
+		{"a listed member is gone", syncSettledFixture, "node-172-21-0-11", "node-172-21-0-12|streaming|quorum", false},
+		{"/sync still names the old leader", `{"leader":"node-172-21-0-10","quorum":1,"sync_standby":"node-172-21-0-12"}`,
+			"node-172-21-0-11", replicationFixture, false},
+		{"quorum reduced to none", `{"leader":"node-172-21-0-11","quorum":0,"sync_standby":null}`, "node-172-21-0-11", "", true},
+		{"no synchronous mode", "", "node-172-21-0-11", "", true},
+	}
+	for _, c := range cases {
+		if got, why := quorumSettled(c.sync, c.leader, c.rows); got != c.settled {
+			t.Errorf("%s: settled %v (%s), want %v", c.name, got, why, c.settled)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
@@ -127,6 +128,26 @@ func moveEtcdLeaderOffPrimary(cfg *config.Config, ec *etcdmgr.Client) {
 		}
 		return
 	}
+	leaderName := ""
+	for _, m := range c.Members {
+		if m.Host == cfg.MyIP && m.Role == "leader" {
+			leaderName = m.Name
+		}
+	}
+	syncRaw, err := ec.Get(ctx, "/patroni/"+cfg.PatroniScope+"/sync")
+	if err != nil {
+		pkglog.Warnf("etcd leader: read Patroni's /sync: %v", err)
+		return
+	}
+	rows, err := localSQL(cfg, "SELECT application_name, state FROM pg_stat_replication")
+	if err != nil {
+		pkglog.Warnf("etcd leader: read pg_stat_replication: %v", err)
+		return
+	}
+	if settled, why := quorumSettled(syncRaw, leaderName, rows); !settled {
+		pkglog.Infof("etcd leader stays on this member until Patroni's quorum settles: %s", why)
+		return
+	}
 	if id := moveToFirstTaker(ids, func(id string) error { return ec.MoveLeader(ctx, id) }); id != "" {
 		pkglog.Infof("etcd leader moved off the Patroni primary to member %s", id)
 	}
@@ -177,4 +198,41 @@ func moveToFirstTaker(ids []string, move func(id string) error) string {
 // localEtcd is this member's etcd client endpoint.
 func localEtcd(cfg *config.Config) *etcdmgr.Client {
 	return etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
+}
+
+// quorumSettled reports whether Patroni's synchronous replication state needs
+// no further write: its /sync key names this member as leader and every member
+// it lists streams from this primary. A listed member that does not stream is
+// one Patroni removes on its next cycle, and an etcd leadership transfer drops
+// every proposal while it runs, that write's included. No /sync key means no
+// synchronous mode. replicationRows are pg_stat_replication's application_name
+// and state, one row per line, fields separated by "|".
+func quorumSettled(syncRaw, leaderName, replicationRows string) (bool, string) {
+	if strings.TrimSpace(syncRaw) == "" {
+		return true, ""
+	}
+	var sync struct {
+		Leader      string  `json:"leader"`
+		SyncStandby *string `json:"sync_standby"`
+	}
+	if err := json.Unmarshal([]byte(syncRaw), &sync); err != nil {
+		return false, fmt.Sprintf("Patroni's /sync is not readable: %v", err)
+	}
+	if sync.Leader != leaderName {
+		return false, fmt.Sprintf("Patroni's /sync names %q as leader", sync.Leader)
+	}
+	streaming := map[string]bool{}
+	for _, row := range strings.Split(replicationRows, "\n") {
+		if f := strings.Split(strings.TrimSpace(row), "|"); len(f) >= 2 && f[1] == "streaming" {
+			streaming[f[0]] = true
+		}
+	}
+	if sync.SyncStandby != nil {
+		for _, name := range strings.Split(*sync.SyncStandby, ",") {
+			if name = strings.TrimSpace(name); name != "" && !streaming[name] {
+				return false, fmt.Sprintf("%s, in Patroni's /sync, does not stream from this primary", name)
+			}
+		}
+	}
+	return true, ""
 }
