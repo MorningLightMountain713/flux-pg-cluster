@@ -32,6 +32,10 @@ func runInit(args []string) {
 	_ = fs.Parse(args)
 
 	pkglog.Section("FLUX PG CLUSTER — DYNAMIC PATRONI CLUSTER (Go agent)")
+	// init runs as the container starts, before supervise starts PostgreSQL.
+	if err := removeStaleSocketLocks(postgresSocketDir); err != nil {
+		pkglog.Fatalf("remove the previous container's socket locks: %v", err)
+	}
 	if layoutMoveInProgress(postgresMount) {
 		dest, err := moveRootCluster(postgresMount, "")
 		if err != nil {
