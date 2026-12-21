@@ -131,10 +131,21 @@ func runInit(args []string) {
 		if cfg.SSLPassphrase == "" {
 			pkglog.Fatalf("SSL_ENABLED=true but SSL_PASSPHRASE is empty")
 		}
-		if err := runCertsScript(*certsScript, cfg); err != nil {
+		if err := runCertsScript(*certsScript, cfg, cfg.AppName, clusterCertDir); err != nil {
 			pkglog.Fatalf("certificate generation failed: %v", err)
 		}
 		pkglog.Infof("certificate generation complete")
+		if src, moving, err := cfg.MoveSource(); err != nil {
+			pkglog.Fatalf("move: %v", err)
+		} else if moving {
+			if err := runCertsScript(*certsScript, cfg, src.App, sourceCertDir); err != nil {
+				pkglog.Fatalf("certificates of the move's source %s: %v", src.App, err)
+			}
+			if err := writeMoveCABundle(moveCABundle, clusterCertDir+"/ca/ca.crt", sourceCertDir+"/ca/ca.crt"); err != nil {
+				pkglog.Fatalf("move CA bundle: %v", err)
+			}
+			pkglog.Infof("certificates of the move's source %s derived", src.App)
+		}
 	}
 	applyDCSConfigThroughPeers(cfg)
 
@@ -361,12 +372,43 @@ func buildEtcdTopology(cfg *config.Config, ips []string) (string, string, string
 	return strings.Join(hostsParts, ","), patroniHosts, strings.Join(initialParts, ",")
 }
 
-func runCertsScript(script string, cfg *config.Config) error {
+const (
+	clusterCertDir = "/etc/ssl/cluster"
+	// sourceCertDir holds a move's source's CA and client certificates, from
+	// the passphrase the two apps share and the source's name.
+	sourceCertDir = "/etc/ssl/source"
+	// moveCABundle is what a moving member trusts when it connects out: its
+	// own cluster's CA and the source's. No server of this cluster trusts it.
+	moveCABundle = "/etc/ssl/move/peers-ca.crt"
+)
+
+// writeMoveCABundle writes the CA certificates cas into out, in order.
+func writeMoveCABundle(out string, cas ...string) error {
+	var bundle []byte
+	for _, ca := range cas {
+		b, err := os.ReadFile(ca)
+		if err != nil {
+			return err
+		}
+		bundle = append(bundle, b...)
+		if len(b) > 0 && b[len(b)-1] != '\n' {
+			bundle = append(bundle, '\n')
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(out, bundle, 0o644)
+}
+
+// runCertsScript derives appName's certificates into certDir.
+func runCertsScript(script string, cfg *config.Config, appName, certDir string) error {
 	cmd := exec.Command(script)
 	cmd.Env = append(os.Environ(),
 		"SSL_PASSPHRASE="+cfg.SSLPassphrase,
 		"SSL_CERT_VALIDITY_DAYS="+strconv.Itoa(cfg.SSLCertValidityDays),
-		"APP_NAME="+cfg.AppName,
+		"APP_NAME="+appName,
+		"CERT_DIR="+certDir,
 		"MY_IP="+cfg.MyIP,
 		"CLUSTER_IPS="+strings.Join(cfg.ClusterIPs, " "),
 	)
@@ -388,6 +430,15 @@ func localArchiveMode(dataDir string) string {
 		return "    archive_mode: 'off'\n"
 	}
 	return ""
+}
+
+// clientCAFile is the CA a member's outgoing PostgreSQL connections trust:
+// while it moves, its own cluster's and the source's.
+func clientCAFile(cfg *config.Config) string {
+	if _, moving, err := cfg.MoveSource(); err == nil && moving {
+		return moveCABundle
+	}
+	return clusterCertDir + "/ca/ca.crt"
 }
 
 // patroniThreadPoolSize is Patroni's pool for a cluster of members: three
@@ -417,7 +468,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 	// TLS and a server certificate signed by the cluster's CA.
 	clientSSL := "      sslmode: prefer"
 	if cfg.SSLEnabled {
-		clientSSL = "      sslmode: verify-ca\n      sslrootcert: /etc/ssl/cluster/ca/ca.crt"
+		clientSSL = "      sslmode: verify-ca\n      sslrootcert: " + clientCAFile(cfg)
 	}
 	access := patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts)
 	replacements := map[string]string{

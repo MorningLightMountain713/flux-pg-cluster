@@ -55,6 +55,12 @@ type Config struct {
 	ClusterSeedIPs     string
 	RetiredClusterIPs  string
 
+	// MoveFrom names the app this cluster moves from (README: the move to a
+	// new deployment); MoveFromPorts its published PostgreSQL, Patroni API and
+	// etcd client ports, "pg,api,etcd". Empty for a cluster that moves nothing.
+	MoveFrom      string
+	MoveFromPorts string
+
 	AllowNewClusterBootstrap      bool
 	AllowAnyNodeBootstrap         bool
 	AutoBootstrapIfFresh          bool
@@ -182,6 +188,8 @@ func FromEnv() *Config {
 		PatroniFailsafeMode:           envBool("PATRONI_FAILSAFE_MODE", true),
 		FluxAPIURL:                    env("FLUX_API_URL", "https://api.runonflux.io"),
 		ExpectedSystemID:              env("EXPECTED_POSTGRES_SYSTEM_ID", ""),
+		MoveFrom:                      env("MOVE_FROM", ""),
+		MoveFromPorts:                 env("MOVE_FROM_PORTS", ""),
 		ClusterSeedIPs:                env("CLUSTER_SEED_IPS", ""),
 		RetiredClusterIPs:             env("RETIRED_CLUSTER_IPS", ""),
 		ProxyEnabled:                  envBool("PROXY_ENABLED", true),
@@ -243,6 +251,10 @@ func (c *Config) applyKV(key, val string) {
 	switch key {
 	case "EXPECTED_POSTGRES_SYSTEM_ID":
 		c.ExpectedSystemID = val
+	case "MOVE_FROM":
+		c.MoveFrom = val
+	case "MOVE_FROM_PORTS":
+		c.MoveFromPorts = val
 	case "CLUSTER_SEED_IPS":
 		c.ClusterSeedIPs = val
 	case "RETIRED_CLUSTER_IPS":
@@ -345,6 +357,8 @@ func (c *Config) applyKV(key, val string) {
 func (c *Config) WriteClusterEnv() error {
 	lines := []string{
 		"EXPECTED_POSTGRES_SYSTEM_ID=" + shellQuoteValue(c.ExpectedSystemID),
+		"MOVE_FROM=" + shellQuoteValue(c.MoveFrom),
+		"MOVE_FROM_PORTS=" + shellQuoteValue(c.MoveFromPorts),
 		"CLUSTER_SEED_IPS=" + shellQuoteValue(c.ClusterSeedIPs),
 		"RETIRED_CLUSTER_IPS=" + shellQuoteValue(c.RetiredClusterIPs),
 		"MY_NAME=" + c.MyName,
@@ -428,4 +442,39 @@ func (c *Config) PatroniSynchronousModeValue() interface{} {
 		return false
 	}
 	return "quorum"
+}
+
+// MoveSource is the app a cluster moves from and its published ports.
+type MoveSource struct {
+	App      string
+	PGPort   int
+	APIPort  int
+	EtcdPort int
+}
+
+// MoveSource returns the source of a move, ok false when the cluster moves
+// nothing; an error when MOVE_FROM is set and the source cannot be reached as
+// given.
+func (c *Config) MoveSource() (src MoveSource, ok bool, err error) {
+	if strings.TrimSpace(c.MoveFrom) == "" {
+		return MoveSource{}, false, nil
+	}
+	src.App = strings.TrimSpace(c.MoveFrom)
+	if strings.EqualFold(src.App, c.AppName) {
+		return MoveSource{}, false, fmt.Errorf("MOVE_FROM names this app, %s", c.AppName)
+	}
+	parts := strings.Split(c.MoveFromPorts, ",")
+	if len(parts) != 3 {
+		return MoveSource{}, false, fmt.Errorf("MOVE_FROM_PORTS must be <pg>,<patroni api>,<etcd client>, not %q", c.MoveFromPorts)
+	}
+	ports := make([]int, 3)
+	for i, part := range parts {
+		port, convErr := strconv.Atoi(strings.TrimSpace(part))
+		if convErr != nil || port < 1 || port > 65535 {
+			return MoveSource{}, false, fmt.Errorf("MOVE_FROM_PORTS holds %q, not a port", part)
+		}
+		ports[i] = port
+	}
+	src.PGPort, src.APIPort, src.EtcdPort = ports[0], ports[1], ports[2]
+	return src, true, nil
 }

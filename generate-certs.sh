@@ -4,7 +4,9 @@ set -e
 # Certificate generation script for Flux PostgreSQL cluster
 # Generates deterministic certificates using passphrase as seed
 
-CERT_DIR="/etc/ssl/cluster"
+# CERT_DIR and APP_NAME name whose certificates these are: a move's source is
+# derived into its own directory from the same passphrase.
+CERT_DIR="${CERT_DIR:-/etc/ssl/cluster}"
 CERT_VALIDITY_DAYS=${SSL_CERT_VALIDITY_DAYS:-3650}
 
 echo "=============================================================================="
