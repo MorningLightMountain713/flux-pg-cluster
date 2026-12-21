@@ -4,6 +4,7 @@
 package etcdmgr
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -268,16 +269,24 @@ type KeyEvent struct {
 	Value  string
 }
 
-// keyHistoryWait is how long a replay waits for etcd to send a key's past
-// versions; they come in the watch's first responses.
+// keyHistoryWait bounds a replay: past versions come in the watch's first
+// responses, and a watch never ends on its own.
 const keyHistoryWait = 3 * time.Second
 
 // KeyHistory replays every version of key from revision fromRev on, in order.
 // A start below the compaction point starts again at it: older versions are
-// gone.
+// gone. The replay ends as soon as it has the key's current version; for a
+// key that does not exist now it waits keyHistoryWait.
 func (c *Client) KeyHistory(ctx context.Context, key string, fromRev int64) ([]KeyEvent, error) {
+	cur, err := c.GetRevisioned(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if cur.ModRev != 0 && cur.ModRev < fromRev {
+		return nil, nil
+	}
 	for attempt := 0; attempt < 2; attempt++ {
-		out, err := c.watchFor(ctx, key, fromRev)
+		out, err := c.watchFor(ctx, key, fromRev, cur.ModRev)
 		if err != nil {
 			return nil, err
 		}
@@ -290,25 +299,52 @@ func (c *Client) KeyHistory(ctx context.Context, key string, fromRev int64) ([]K
 	return nil, fmt.Errorf("history of %s: compacted while it was read", key)
 }
 
-// watchFor runs etcdctl watch from fromRev for keyHistoryWait and returns
-// what it printed; watch never ends on its own.
-func (c *Client) watchFor(ctx context.Context, key string, fromRev int64) (string, error) {
+// watchFor runs etcdctl watch from fromRev and returns what it printed, once
+// an event at untilRev or later arrives (untilRev > 0), the watch is cancelled
+// (compaction), or keyHistoryWait passes.
+func (c *Client) watchFor(ctx context.Context, key string, fromRev, untilRev int64) (string, error) {
 	full := append([]string{}, c.SSLOpts...)
 	full = append(full, "--endpoints="+c.Endpoint, "--dial-timeout=5s", "watch", "-w", "json",
 		fmt.Sprintf("--rev=%d", fromRev), key)
 	wctx, cancel := context.WithTimeout(ctx, keyHistoryWait)
 	defer cancel()
-	var stdout, stderr bytes.Buffer
+	var stderr bytes.Buffer
 	cmd := exec.CommandContext(wctx, "etcdctl", full...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	if wctx.Err() == nil && err != nil && !strings.Contains(stderr.String(), "compacted") {
-		return "", fmt.Errorf("etcdctl watch %s: %w (stderr=%s)", key, err, strings.TrimSpace(stderr.String()))
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
 	}
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	done := false
+	for !done && sc.Scan() {
+		line := sc.Text()
+		out.WriteString(line)
+		out.WriteByte('\n')
+		events, compact := ParseWatchHistory(line)
+		if compact > 0 {
+			done = true
+		}
+		for _, e := range events {
+			if untilRev > 0 && e.Rev >= untilRev {
+				done = true
+			}
+		}
+	}
+	cancel()
+	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	return stdout.String(), nil
+	if !done && wctx.Err() == nil && waitErr != nil && !strings.Contains(stderr.String(), "compacted") {
+		return "", fmt.Errorf("etcdctl watch %s: %w (stderr=%s)", key, waitErr, strings.TrimSpace(stderr.String()))
+	}
+	return out.String(), nil
 }
 
 // ParseWatchHistory reads etcdctl watch -w json output: the events, and the

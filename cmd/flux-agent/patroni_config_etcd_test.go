@@ -87,3 +87,35 @@ func TestADeleteOnAStaleRevisionIsRefusedByRealEtcd(t *testing.T) {
 		t.Fatalf("the key survived its delete: %+v", gone)
 	}
 }
+
+func TestAKeysHistoryIsReplayedWithoutWaitingOutTheWatch(t *testing.T) {
+	etcd, _ := etcdBinaries(t)
+	ec := etcdmgr.New(startEtcd(t, etcd, "1h"), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	key := "/patroni/s/leader"
+	var first int64
+	for i, holder := range []string{"node1", "node2", "node1", "node3"} {
+		if err := ec.Set(ctx, key, holder); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			r, _ := ec.GetRevisioned(ctx, key)
+			first = r.ModRev
+		}
+	}
+	start := time.Now()
+	events, err := ec.KeyHistory(ctx, key, first)
+	took := time.Since(start)
+	if err != nil || len(events) != 4 || events[3].Value != "node3" {
+		t.Fatalf("history %+v %v", events, err)
+	}
+	if took > 1500*time.Millisecond {
+		t.Fatalf("the replay took %s: it waited out the watch instead of stopping at the key's last version", took)
+	}
+	last, _ := ec.GetRevisioned(ctx, key)
+	start = time.Now()
+	if events, err := ec.KeyHistory(ctx, key, last.ModRev+1); err != nil || len(events) != 0 || time.Since(start) > 1500*time.Millisecond {
+		t.Fatalf("no version since the start: %+v %v in %s", events, err, time.Since(start))
+	}
+}
