@@ -58,6 +58,8 @@ type layoutView struct {
 	Standbys      []string // members a switchover may go to (quorum or sync standbys)
 	LeaseHolder   string   // "" when no member holds the lease
 	LeaseAge      time.Duration
+	// StandbyCluster: the cluster follows another (a move); it converts after.
+	StandbyCluster bool
 }
 
 // decideLayout returns this member's next step and, for a switchover, its
@@ -69,7 +71,7 @@ func decideLayout(v layoutView) (layoutAction, string) {
 		}
 		return layoutNone, ""
 	}
-	if len(v.Members) == 0 || v.UpgradeActive || !v.Stable || !v.Healthy {
+	if len(v.Members) == 0 || v.UpgradeActive || !v.Stable || !v.Healthy || v.StandbyCluster {
 		return layoutNone, ""
 	}
 	for _, m := range v.Members {
@@ -135,6 +137,9 @@ func reconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 		return
 	}
 	v.LeaseHolder, v.LeaseAge = decodeLease(raw, time.Now())
+	if v.StandbyCluster, err = patroniStandbyCluster(ctx, cfg, ec); err != nil {
+		return
+	}
 	if v.Root {
 		list, err := ec.MemberList(ctx)
 		if err != nil {

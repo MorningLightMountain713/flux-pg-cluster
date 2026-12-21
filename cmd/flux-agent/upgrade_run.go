@@ -141,6 +141,9 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 	} else {
 		return v, raw, err
 	}
+	if v.StandbyCluster, err = patroniStandbyCluster(ctx, cfg, ec); err != nil {
+		return v, raw, err
+	}
 	if c, err := pc.Cluster(ctx, "127.0.0.1"); err == nil {
 		healthy := len(c.Members) == len(v.Members)
 		for _, m := range c.Members {
@@ -391,6 +394,30 @@ func patroniPaused(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) 
 		return false, fmt.Errorf("Patroni DCS config unreadable: %w", err)
 	}
 	return root["pause"] == true, nil
+}
+
+// standbyClusterIn reports whether a Patroni config makes its cluster a
+// standby of another.
+func standbyClusterIn(raw string) (bool, error) {
+	if strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	var root map[string]any
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
+		return false, fmt.Errorf("Patroni DCS config unreadable: %w", err)
+	}
+	_, ok := root["standby_cluster"].(map[string]any)
+	return ok, nil
+}
+
+// patroniStandbyCluster reports whether this cluster follows another: a move's
+// target until its cutover, its source after.
+func patroniStandbyCluster(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (bool, error) {
+	raw, err := ec.Get(ctx, patroniConfigKey(cfg))
+	if err != nil {
+		return false, fmt.Errorf("read Patroni DCS config: %w", err)
+	}
+	return standbyClusterIn(raw)
 }
 
 // setPatroniPause sets or clears Patroni's cluster-wide pause: while it is

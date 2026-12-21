@@ -98,7 +98,9 @@ type upgradeView struct {
 	// FailoverHeld: this member cannot take over: its Patroni reports the
 	// pause, is not running, or is held back by patroni-start.
 	FailoverHeld bool
-	Now          int64 // unix seconds
+	// StandbyCluster: the cluster follows another (a move); it upgrades after.
+	StandbyCluster bool
+	Now            int64 // unix seconds
 }
 
 type upgradeAction string
@@ -255,6 +257,9 @@ func patroniMayStart(r *upgradeRecord, me string) bool {
 
 // upgradeBlocked says why the leader may not begin an upgrade yet.
 func upgradeBlocked(v upgradeView) string {
+	if v.StandbyCluster {
+		return "the cluster follows another in a move; it upgrades once it runs on its own"
+	}
 	if clusterSizeProblem(len(v.Members)) != "" || len(v.Members) < 2 {
 		// A single member has no replica to keep the old data; it upgrades only
 		// by dump and restore.
