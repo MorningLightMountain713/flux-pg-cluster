@@ -83,3 +83,35 @@ func dataMajorOrMoveSource(dataMajor string, found bool) string {
 	}
 	return strings.TrimSpace(string(b))
 }
+
+// moveSourceIPsFile lists the source's members for restore_command while this
+// cluster follows its source; absent otherwise.
+var moveSourceIPsFile = "/etc/flux-move/source-ips"
+
+// recordMoveSourceIPs writes the source's members, or removes the list when
+// ips is empty (the move is done).
+func recordMoveSourceIPs(ips []string) error {
+	if len(ips) == 0 {
+		if err := os.Remove(moveSourceIPsFile); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(moveSourceIPsFile), 0o755); err != nil {
+		return err
+	}
+	tmp := moveSourceIPsFile + ".next"
+	if err := os.WriteFile(tmp, []byte(strings.Join(unionIPs(ips), "\n")+"\n"), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, moveSourceIPsFile)
+}
+
+// moveSourceIPs are the source's members restore_command asks, if any.
+func moveSourceIPs() []string {
+	b, err := os.ReadFile(moveSourceIPsFile)
+	if err != nil {
+		return nil
+	}
+	return unionIPs(strings.Fields(string(b)))
+}

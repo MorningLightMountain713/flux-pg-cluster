@@ -155,6 +155,9 @@ func runInit(args []string) {
 		}
 		cfg.MoveFromIPs = ips
 		pkglog.Infof("moving from %s: %s", src.App, strings.Join(ips, ","))
+		if err := recordMoveSourceIPs(ips); err != nil {
+			pkglog.Warnf("record the source's members for WAL restores: %v", err)
+		}
 		if _, found, err := locateDataDir(postgresMount); err == nil && !found {
 			major, err := sourceMajor(cfg, src)
 			if err != nil {

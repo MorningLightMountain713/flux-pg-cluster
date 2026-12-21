@@ -271,6 +271,22 @@ func runWALRestore(args []string) {
 			return fetchPeerWAL(cfg, peer, system, name)
 		})
 	}
+	if data == nil {
+		if src, moving, _ := cfg.MoveSource(); moving {
+			if ips := moveSourceIPs(); len(ips) > 0 {
+				path := filepath.Join(walArchiveDir, system, name)
+				var more []string
+				data, peer, more = restoreFromPeers(ips, func(ip string) ([]byte, error) {
+					out, err := sourceSQL(cfg, src, ip, peerWALQuery(path))
+					if err != nil {
+						return nil, err
+					}
+					return decodePeerWAL(out)
+				})
+				answers = append(answers, more...)
+			}
+		}
+	}
 	if data != nil {
 		if err := writeRestored(dst, data); err != nil {
 			pkglog.Warnf("wal-restore %s from %s: %v", name, peer, err)

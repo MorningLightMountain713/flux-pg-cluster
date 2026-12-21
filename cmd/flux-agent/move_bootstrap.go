@@ -114,6 +114,13 @@ func reconcileMoveSourceHosts(cfg *config.Config, ec *etcdmgr.Client) {
 	} else if strings.TrimSpace(raw) != "" && json.Unmarshal([]byte(raw), &rec) != nil {
 		return
 	}
+	following := ips
+	if rec.Step == moveStepDone {
+		following = nil
+	}
+	if err := recordMoveSourceIPs(following); err != nil {
+		pkglog.Warnf("record the source's members for WAL restores: %v", err)
+	}
 	if _, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
 		return followSourceHosts(raw, ips, rec)
 	}); err != nil {

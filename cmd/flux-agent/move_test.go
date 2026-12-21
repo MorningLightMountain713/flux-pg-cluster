@@ -48,3 +48,22 @@ func TestTheSourceIsReachedOnItsPortTrustingItsCA(t *testing.T) {
 		}
 	}
 }
+
+func TestTheSourcesMembersAreAskedForWALOnlyWhileMoving(t *testing.T) {
+	moveSourceIPsFile = filepath.Join(t.TempDir(), "source-ips")
+	if got := moveSourceIPs(); len(got) != 0 {
+		t.Fatalf("not moving: %v", got)
+	}
+	if err := recordMoveSourceIPs([]string{"192.0.2.2", "192.0.2.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := moveSourceIPs(); strings.Join(got, ",") != "192.0.2.1,192.0.2.2" {
+		t.Fatalf("moving: %v", got)
+	}
+	if err := recordMoveSourceIPs(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := moveSourceIPs(); len(got) != 0 {
+		t.Fatalf("after the move: %v", got)
+	}
+}
