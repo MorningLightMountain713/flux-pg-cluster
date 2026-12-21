@@ -145,7 +145,8 @@ def test_a_cutover_loses_no_acknowledged_write(cluster, mock_api, pg_password):
         in_recovery = {n: _local_sql(cluster, n, "SELECT pg_is_in_recovery()") for n in BASE_NODES}
         assert "t" in in_recovery.values() and all(v in ("t", "") for v in in_recovery.values()), \
             f"the source after the cutover: {in_recovery}"
-        assert _local_sql(cluster, primary, "INSERT INTO move_ledger VALUES (-1) RETURNING v") == "-1"
+        inserted = _local_sql(cluster, primary, "INSERT INTO move_ledger VALUES (-1) RETURNING v").splitlines()
+        assert inserted[:1] == ["-1"], f"the target's primary does not take writes: {inserted}"
         # The source follows the target: the way back until its owner removes it.
         target_ips = {EXTRA_NODES[n].ip for n in TARGET_NODES}
         deadline = time.time() + 300
