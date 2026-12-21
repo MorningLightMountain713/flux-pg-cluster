@@ -172,10 +172,9 @@ def test_upgrade_waits_until_every_member_spec_asks_for_it(
     # Under quorum commit Patroni switches over only to a member /sync names.
     candidate = member_name(BASE_NODES[first].ip)
     deadline = time.time() + 300
-    while node_for_member(cluster.get_leader()) != first:
+    while (leader := cluster.get_leader()) is None or node_for_member(leader) != first:
         assert time.time() < deadline, "the member carrying the target never became the primary"
-        if candidate in cluster.synchronous_standbys():
-            leader = cluster.get_leader()
+        if leader is not None and candidate in cluster.synchronous_standbys():
             cluster._container(node_for_member(leader)).exec_run(
                 ["patronictl", "-c", "/etc/patroni/patroni.yml", "switchover", "--leader", leader,
                  "--candidate", candidate, "--force"], user="postgres")
