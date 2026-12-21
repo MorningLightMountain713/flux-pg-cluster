@@ -56,10 +56,17 @@ def pytest_runtest_makereport(item, call):
             report.sections.append((name + " diagnostics unavailable", str(exc)))
 
 
+def pytest_configure(config):
+    # Read at import by the major upgrade tests, which collection imports after this.
+    os.environ["TEST_UPGRADE_TARGET"] = config.getoption("--upgrade-target")
+
+
 def pytest_addoption(parser):
     parser.addoption("--skip-image-build", action="store_true", help="Reuse images already built from the current runtime source")
     parser.addoption("--postgres-major", choices=("14", "15", "16", "17", "18", "19"), default="18", help="PostgreSQL major the test cluster is created at (14 only for an image that runs it, e.g. --cluster-image or --rollout-from-image)")
     parser.addoption("--timers", choices=("test", "production"), default="test", help="Patroni timers: the suite's fast ones, or a production deployment's")
+    parser.addoption("--upgrade-target", choices=("15", "16", "17", "18", "19"), default="18",
+                     help="PostgreSQL major the major upgrade tests upgrade to")
     parser.addoption("--network-matrix", action="store_true", help="Run the shaped-link matrix (tests/scenarios/test_network_matrix.py)")
     parser.addoption("--etcd-env", action="append", default=[], metavar="NAME=VALUE",
                      help="An ETCD_* setting for every member's etcd, e.g. ETCD_QUOTA_BACKEND_BYTES=67108864 (repeatable)")

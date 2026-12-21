@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import subprocess
 import time
 
@@ -23,7 +24,7 @@ from tests.helpers.cluster import BASE_NODES
 from tests.helpers.layout import DATA_DIR
 from tests.helpers.measure import MeasuredRun, node_for_member
 
-TARGET = "18"
+TARGET = os.environ.get("TEST_UPGRADE_TARGET", "18")
 
 
 @pytest.fixture(scope="module")
