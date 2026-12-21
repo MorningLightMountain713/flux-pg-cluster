@@ -55,7 +55,7 @@ func TestFreshPeerEvidenceAllowsOnlyUnanimousEmptyPeers(t *testing.T) {
 		{IP: "10.0.0.2", Identity: emptyPeer(cfg, "node-10-0-0-2")},
 		{IP: "10.0.0.3", Identity: emptyPeer(cfg, "node-10-0-0-3")},
 	}
-	ok, reason := evaluateFreshPeerEvidence(cfg, results)
+	ok, reason := evaluateFreshPeerEvidence(cfg, results, "")
 	if !ok {
 		t.Fatalf("expected unanimous empty peers to allow bootstrap: %s", reason)
 	}
@@ -67,7 +67,7 @@ func TestFreshPeerEvidenceBlocksUnreachablePeer(t *testing.T) {
 		{IP: "10.0.0.2", Identity: emptyPeer(cfg, "node-10-0-0-2")},
 		{IP: "10.0.0.3", Err: errors.New("timeout")},
 	}
-	ok, _ := evaluateFreshPeerEvidence(cfg, results)
+	ok, _ := evaluateFreshPeerEvidence(cfg, results, "")
 	if ok {
 		t.Fatal("unreachable peer must never count as empty")
 	}
@@ -82,7 +82,7 @@ func TestFreshPeerEvidenceBlocksPreservedPGData(t *testing.T) {
 		{IP: "10.0.0.2", Identity: emptyPeer(cfg, "node-10-0-0-2")},
 		{IP: "10.0.0.3", Identity: old},
 	}
-	ok, _ := evaluateFreshPeerEvidence(cfg, results)
+	ok, _ := evaluateFreshPeerEvidence(cfg, results, "")
 	if ok {
 		t.Fatal("peer with preserved PGDATA must block a fresh epoch")
 	}
@@ -96,7 +96,7 @@ func TestFreshPeerEvidenceBlocksExistingEtcd(t *testing.T) {
 		{IP: "10.0.0.2", Identity: emptyPeer(cfg, "node-10-0-0-2")},
 		{IP: "10.0.0.3", Identity: existing},
 	}
-	ok, _ := evaluateFreshPeerEvidence(cfg, results)
+	ok, _ := evaluateFreshPeerEvidence(cfg, results, "")
 	if ok {
 		t.Fatal("peer with existing etcd data must block a fresh epoch")
 	}
@@ -110,7 +110,7 @@ func TestFreshPeerEvidenceBlocksMembershipChurn(t *testing.T) {
 		{IP: "10.0.0.2", Identity: emptyPeer(cfg, "node-10-0-0-2")},
 		{IP: "10.0.0.3", Identity: churning},
 	}
-	ok, _ := evaluateFreshPeerEvidence(cfg, results)
+	ok, _ := evaluateFreshPeerEvidence(cfg, results, "")
 	if ok {
 		t.Fatal("disagreeing membership views must block bootstrap during churn")
 	}
@@ -124,7 +124,7 @@ func TestFreshPeerEvidenceBlocksWrongApp(t *testing.T) {
 		{IP: "10.0.0.2", Identity: emptyPeer(cfg, "node-10-0-0-2")},
 		{IP: "10.0.0.3", Identity: wrong},
 	}
-	ok, _ := evaluateFreshPeerEvidence(cfg, results)
+	ok, _ := evaluateFreshPeerEvidence(cfg, results, "")
 	if ok {
 		t.Fatal("peer from another application must block bootstrap")
 	}
@@ -137,7 +137,7 @@ func TestFreshPeerEvidenceBlocksWrongNodeIdentity(t *testing.T) {
 		{IP: "10.0.0.2", Identity: wrong},
 		{IP: "10.0.0.3", Identity: emptyPeer(cfg, "node-10-0-0-3")},
 	}
-	ok, _ := evaluateFreshPeerEvidence(cfg, results)
+	ok, _ := evaluateFreshPeerEvidence(cfg, results, "")
 	if ok {
 		t.Fatal("peer identity that does not match its expected IP must block bootstrap")
 	}
@@ -165,7 +165,7 @@ func TestFreshPeerEvidenceRejectsOldProtocolRememberedIdentityAndDuplicates(t *t
 			case "live-server":
 				results[1].Identity.PostgresListening = true
 			}
-			if ok, reason := evaluateFreshPeerEvidence(cfg, results); ok {
+			if ok, reason := evaluateFreshPeerEvidence(cfg, results, ""); ok {
 				t.Fatalf("accepted %s: %s", mode, reason)
 			}
 		})

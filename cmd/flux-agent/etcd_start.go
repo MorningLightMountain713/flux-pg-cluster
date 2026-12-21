@@ -504,7 +504,7 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 			pkglog.Errorf("move bootstrap blocked: %s", reason)
 			return ""
 		}
-		if !confirmFreshClusterWithPeers(cfg) {
+		if !confirmFreshClusterWithPeers(cfg, cfg.ExpectedSystemID) {
 			return ""
 		}
 		if configChangedDuringConfirmation(cfg) {
@@ -525,7 +525,7 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 			pkglog.Errorf("automatic creation blocked: data/identity survives, not the candidate, or authenticated peer probes are unavailable")
 			return ""
 		}
-		if !confirmFreshClusterWithPeers(cfg) {
+		if !confirmFreshClusterWithPeers(cfg, "") {
 			return ""
 		}
 		// The updater may change topology/identity while confirmations are in

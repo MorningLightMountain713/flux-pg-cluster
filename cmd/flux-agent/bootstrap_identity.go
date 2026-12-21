@@ -318,7 +318,10 @@ func probeAllPeerIdentities(ctx context.Context, cfg *config.Config, ips []strin
 // unit tested. Bootstrap requires positive, unanimous evidence: every expected
 // peer must answer, identify the same app/scope and membership view, and report
 // both PGDATA and etcd as empty.
-func evaluateFreshPeerEvidence(cfg *config.Config, results []peerIdentityResult) (bool, string) {
+// evaluateFreshPeerEvidence says whether every peer is empty enough for a new
+// cluster to form. pinnedSource is a move's pinned source identity, which a
+// peer may remember; "" for a new cluster, whose peers may remember none.
+func evaluateFreshPeerEvidence(cfg *config.Config, results []peerIdentityResult, pinnedSource string) (bool, string) {
 	expectedPeers := len(otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName))
 	if len(results) != expectedPeers {
 		return false, fmt.Sprintf("received %d peer results, expected %d", len(results), expectedPeers)
@@ -337,7 +340,7 @@ func evaluateFreshPeerEvidence(cfg *config.Config, results []peerIdentityResult)
 		if identity.BootstrapProtocol != 1 {
 			return false, fmt.Sprintf("peer %s must be upgraded before automatic bootstrap", result.IP)
 		}
-		if !identity.BootstrapEtcdEmpty || identity.RememberedSystemID != "" {
+		if !identity.BootstrapEtcdEmpty || identity.RememberedSystemID != "" && identity.RememberedSystemID != pinnedSource {
 			return false, fmt.Sprintf("peer %s retains etcd state or a database identity", result.IP)
 		}
 		if identity.IdentityError != "" {
@@ -600,7 +603,10 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-func confirmFreshClusterWithPeers(cfg *config.Config) bool {
+// confirmFreshClusterWithPeers confirms, over several cycles, that this
+// member and every peer hold no data, so a cluster may form. pinnedSource is a
+// move's pinned source identity, the one identity a member may remember.
+func confirmFreshClusterWithPeers(cfg *config.Config, pinnedSource string) bool {
 	otherIPs := otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)
 	if err := checkSpecPrivacy(cfg, true); err != nil {
 		pkglog.Errorf("AUTOMATIC BOOTSTRAP BLOCKED: %v", err)
@@ -648,7 +654,7 @@ func confirmFreshClusterWithPeers(cfg *config.Config) bool {
 		}
 		local := localNodeIdentity(cfg)
 		if !local.PGDataEmpty || local.PostgresListening || !etcdDataDirectoryIsFresh("/var/lib/etcd") ||
-			local.IdentityError != "" || local.RememberedSystemID != "" {
+			local.IdentityError != "" || local.RememberedSystemID != "" && local.RememberedSystemID != pinnedSource {
 			pkglog.Errorf("AUTOMATIC BOOTSTRAP BLOCKED: local data or database identity survives")
 			return false
 		}
@@ -656,7 +662,7 @@ func confirmFreshClusterWithPeers(cfg *config.Config) bool {
 			time.Duration(cfg.BootstrapPeerProbeTimeout+1)*time.Second)
 		results := probeAllPeerIdentities(ctx, cfg, otherIPs)
 		cancel()
-		ok, reason := evaluateFreshPeerEvidence(cfg, results)
+		ok, reason := evaluateFreshPeerEvidence(cfg, results, pinnedSource)
 		if !ok {
 			pkglog.Errorf("FRESH BOOTSTRAP BLOCKED: %s", reason)
 			return false

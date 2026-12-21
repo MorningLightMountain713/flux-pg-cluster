@@ -61,3 +61,23 @@ func TestAStrandedInitializeKeyIsReleasedOnlyAfterTwoSightings(t *testing.T) {
 		}
 	}
 }
+
+func TestAMovePinningItsSourcesIdentityIsConfirmedByItsPeers(t *testing.T) {
+	cfg := bootstrapTestConfig()
+	results := []peerIdentityResult{}
+	for _, n := range []string{"node-10-0-0-2", "node-10-0-0-3"} {
+		ip := "10.0.0." + n[len(n)-1:]
+		id := emptyPeer(cfg, n)
+		id.RememberedSystemID = testSystemID
+		results = append(results, peerIdentityResult{IP: ip, Identity: id})
+	}
+	if ok, reason := evaluateFreshPeerEvidence(cfg, results, testSystemID); !ok {
+		t.Fatalf("peers pinning the move's source were refused: %s", reason)
+	}
+	if ok, _ := evaluateFreshPeerEvidence(cfg, results, ""); ok {
+		t.Fatal("a new cluster formed beside peers that remember an identity")
+	}
+	if ok, _ := evaluateFreshPeerEvidence(cfg, results, "7658016226426190000"); ok {
+		t.Fatal("a move formed beside peers that remember another identity")
+	}
+}
