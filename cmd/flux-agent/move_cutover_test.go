@@ -1,0 +1,93 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestTheSourceIsDemotedToFollowTheTargetAndAnAbortUndoesIt(t *testing.T) {
+	raw := `{"ttl":30,"pause":false,"postgresql":{"use_pg_rewind":true}}`
+	demoted, changed, err := withStandbyCluster(raw, []string{"10.0.1.1", "10.0.1.2"}, 31000, "flux-moved-source")
+	if err != nil || !changed {
+		t.Fatalf("demotion %v %v", changed, err)
+	}
+	var root map[string]any
+	_ = json.Unmarshal([]byte(demoted), &root)
+	sc, _ := root["standby_cluster"].(map[string]any)
+	if sc["host"] != "10.0.1.1,10.0.1.2" || sc["port"] != float64(31000) || sc["application_name"] != "flux-moved-source" ||
+		root["ttl"] != float64(30) {
+		t.Fatalf("demoted config %s", demoted)
+	}
+	if _, changed, _ := withStandbyCluster(demoted, []string{"10.0.1.1", "10.0.1.2"}, 31000, "flux-moved-source"); changed {
+		t.Fatal("a second identical demotion must write nothing")
+	}
+	undone, changed, err := withoutStandbyCluster(demoted)
+	if err != nil || !changed {
+		t.Fatalf("abort %v %v", changed, err)
+	}
+	root = nil
+	_ = json.Unmarshal([]byte(undone), &root)
+	if _, ok := root["standby_cluster"]; ok || root["ttl"] != float64(30) {
+		t.Fatalf("aborted config %s", undone)
+	}
+	if _, changed, _ := withoutStandbyCluster(undone); changed {
+		t.Fatal("removing an absent standby_cluster must write nothing")
+	}
+}
+
+func TestATargetIsPinnedToTheSourcesPrimaryAlone(t *testing.T) {
+	raw := `{"standby_cluster":{"host":"10.0.0.1,10.0.0.2,10.0.0.3","port":5432,"application_name":"flux-move-t","create_replica_methods":["flux_move"]}}`
+	pinned, changed, err := withStandbyHost(raw, "10.0.0.2")
+	if err != nil || !changed {
+		t.Fatalf("%v %v", changed, err)
+	}
+	var root map[string]any
+	_ = json.Unmarshal([]byte(pinned), &root)
+	sc := root["standby_cluster"].(map[string]any)
+	if sc["host"] != "10.0.0.2" || sc["application_name"] != "flux-move-t" {
+		t.Fatalf("pinned %s", pinned)
+	}
+	if _, _, err := withStandbyHost(`{"ttl":30}`, "10.0.0.2"); err == nil {
+		t.Fatal("a cluster that is not a standby cannot be pinned")
+	}
+}
+
+func TestLSNsCompareAsPositions(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		ge   bool
+	}{{"0/5000060", "0/5000060", true}, {"1/0", "0/FFFFFFFF", true}, {"0/A0", "0/1A0", false}, {"2/10", "10/0", false}} {
+		if got, err := lsnAtLeast(c.a, c.b); err != nil || got != c.ge {
+			t.Errorf("%s >= %s: %v %v", c.a, c.b, got, err)
+		}
+	}
+	if _, err := lsnAtLeast("x", "0/0"); err == nil {
+		t.Fatal("a malformed LSN must fail")
+	}
+}
+
+func TestACutoverResumesAfterItsLastRecordedStep(t *testing.T) {
+	rec := moveRecord{Step: moveStepClaimed}
+	for step, want := range map[string]bool{moveStepPinned: true, moveStepClaimed: true, moveStepDemoted: false, moveStepDone: false} {
+		if got := moveStepReached(rec, step); got != want {
+			t.Errorf("at %s, %s reached: %v", rec.Step, step, got)
+		}
+	}
+	if moveStepReached(moveRecord{}, moveStepPinned) {
+		t.Error("a cutover never started has reached nothing")
+	}
+	if moveStepReached(moveRecord{Step: moveStepAborted}, moveStepPinned) {
+		t.Error("an aborted cutover starts again from the beginning")
+	}
+}
+
+func TestTheSourcesScopeIsReadFromItsEtcd(t *testing.T) {
+	scope, err := sourceScopeFromKeys(map[string]string{"/patroni/src-scope/config": "{}", "/patroni/src-scope/leader": "n",
+		"/flux-pg/src-scope/upgrade": "{}"})
+	if err != nil || scope != "src-scope" {
+		t.Fatalf("%q %v", scope, err)
+	}
+	if _, err := sourceScopeFromKeys(map[string]string{"/patroni/a/config": "{}", "/patroni/b/config": "{}"}); err == nil {
+		t.Fatal("two Patroni clusters must not be guessed between")
+	}
+}

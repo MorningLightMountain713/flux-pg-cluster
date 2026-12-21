@@ -1,0 +1,126 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// patroniConfigEdit is one edit of Patroni's config for updatePatroniConfig.
+func patroniConfigEdit(raw string, edit func(root map[string]any) bool) (string, bool, error) {
+	root := map[string]any{}
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &root); err != nil {
+			return "", false, fmt.Errorf("Patroni DCS config unreadable: %w", err)
+		}
+	}
+	if !edit(root) {
+		return "", false, nil
+	}
+	b, err := json.Marshal(root)
+	return string(b), err == nil, err
+}
+
+// withStandbyCluster makes a cluster a standby of the members at hosts:port.
+// Patroni demotes a primary to it with a fast shutdown.
+func withStandbyCluster(raw string, hosts []string, port int, applicationName string) (string, bool, error) {
+	want := map[string]any{"host": strings.Join(hosts, ","), "port": float64(port), "application_name": applicationName}
+	return patroniConfigEdit(raw, func(root map[string]any) bool {
+		if cur, ok := root["standby_cluster"].(map[string]any); ok && cur["host"] == want["host"] &&
+			cur["port"] == want["port"] && cur["application_name"] == want["application_name"] {
+			return false
+		}
+		root["standby_cluster"] = want
+		return true
+	})
+}
+
+// withoutStandbyCluster makes a standby cluster a cluster of its own again:
+// Patroni promotes its standby leader.
+func withoutStandbyCluster(raw string) (string, bool, error) {
+	return patroniConfigEdit(raw, func(root map[string]any) bool {
+		if _, ok := root["standby_cluster"]; !ok {
+			return false
+		}
+		delete(root, "standby_cluster")
+		return true
+	})
+}
+
+// withStandbyHost points a standby cluster at one host. With several hosts
+// Patroni asks for a read-write server, which none is once the source is
+// demoted, and the tail of its WAL could not be read.
+func withStandbyHost(raw, host string) (string, bool, error) {
+	var missing bool
+	out, changed, err := patroniConfigEdit(raw, func(root map[string]any) bool {
+		sc, ok := root["standby_cluster"].(map[string]any)
+		if !ok {
+			missing = true
+			return false
+		}
+		if sc["host"] == host {
+			return false
+		}
+		sc["host"] = host
+		return true
+	})
+	if err == nil && missing {
+		return "", false, fmt.Errorf("the cluster is not a standby cluster")
+	}
+	return out, changed, err
+}
+
+// moveRecord is a cutover's progress, kept in the target's etcd; each step is
+// recorded once done, so a cutover run again resumes after it.
+type moveRecord struct {
+	Step          string `json:"step"`
+	SourcePrimary string `json:"source_primary,omitempty"`
+	CheckpointLSN string `json:"checkpoint_lsn,omitempty"`
+	At            string `json:"at"`
+}
+
+// The cutover's steps, in order.
+const (
+	moveStepPinned   = "pinned"
+	moveStepClaimed  = "claimed"
+	moveStepDemoted  = "demoted"
+	moveStepCaughtUp = "caught_up"
+	moveStepDone     = "done"
+	moveStepAborted  = "aborted"
+)
+
+var moveStepOrder = []string{"", moveStepPinned, moveStepClaimed, moveStepDemoted, moveStepCaughtUp, moveStepDone}
+
+// moveStepReached reports whether the record has passed step.
+func moveStepReached(rec moveRecord, step string) bool {
+	at, want := -1, -1
+	for i, s := range moveStepOrder {
+		if s == rec.Step {
+			at = i
+		}
+		if s == step {
+			want = i
+		}
+	}
+	return at >= want && want >= 0
+}
+
+func moveRecordKey(scope string) string { return "/flux-pg/" + scope + "/move" }
+
+// sourceScopeFromKeys finds the source's Patroni scope among its etcd keys.
+func sourceScopeFromKeys(keys map[string]string) (string, error) {
+	var scopes []string
+	for k := range keys {
+		rest, ok := strings.CutPrefix(k, "/patroni/")
+		if !ok {
+			continue
+		}
+		if scope, tail, ok := strings.Cut(rest, "/"); ok && tail == "config" {
+			scopes = append(scopes, scope)
+		}
+	}
+	if len(scopes) != 1 {
+		return "", fmt.Errorf("the source's etcd holds %d Patroni clusters, want 1: %v", len(scopes), scopes)
+	}
+	return scopes[0], nil
+}

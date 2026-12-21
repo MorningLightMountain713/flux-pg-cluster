@@ -46,6 +46,8 @@ func main() {
 		runRefuseInitDB()
 	case "patroni-start":
 		runPatroniStart()
+	case "move-cutover":
+		runMoveCutover(os.Args[2:])
 	case "move-clone":
 		runMoveClone(os.Args[2:])
 	case "verify-promotion":
