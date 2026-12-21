@@ -22,7 +22,7 @@ index 8c5e968a..b62d2fa6 100644
      def min_synchronous_nodes(self) -> int:
          """The minimum number of synchronous nodes based on whether ``synchronous_mode_strict`` is enabled or not."""
 diff --git a/patroni/ha.py b/patroni/ha.py
-index be16f056..9f0dc191 100644
+index be16f056..d9c124ae 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
 @@ -10,7 +10,9 @@ import uuid
@@ -92,15 +92,21 @@ index be16f056..9f0dc191 100644
          self._was_paused = False
          self._synchronous_strict_mode_activated = False
          self._leader_timeline = None
-@@ -448,6 +487,7 @@ class Ha(object):
+@@ -448,6 +487,13 @@ class Ha(object):
              except Exception:
                  logger.exception('Exception when called state_handler.last_operation()')
          self.patroni.check_shutdown()
++        if self.watchdog.deadline_passed:
++            # The fence has stopped PostgreSQL, or is about to, and the members may race: neither renew nor take back
++            # the leader key, even one that is absent, so this member cannot come back as primary on its old timeline.
++            logger.error('The fence deadline passed: not updating the leader key')
++            self.set_is_leader(False)
++            return False
 +        sent = time.monotonic()
          try:
              ret = self.dcs.update_leader(self.cluster, last_lsn, slots, self._failsafe_config())
          except DCSError:
-@@ -456,6 +496,9 @@ class Ha(object):
+@@ -456,6 +502,9 @@ class Ha(object):
              logger.exception('Unexpected exception raised from update_leader, please report it as a BUG')
              ret = False
          self.set_is_leader(ret)
@@ -110,7 +116,7 @@ index be16f056..9f0dc191 100644
          self.patroni.check_shutdown()
          if ret:
              self.watchdog.keepalive()
-@@ -690,6 +733,25 @@ class Ha(object):
+@@ -690,6 +739,25 @@ class Ha(object):
              msg = 'doing crash recovery in a single user mode'
              return self._async_executor.try_run_async(msg, self._rewind.ensure_clean_shutdown) or msg
  
@@ -136,7 +142,7 @@ index be16f056..9f0dc191 100644
      def _handle_rewind_or_reinitialize(self) -> Optional[str]:
          leader = self.get_remote_member() if self.is_standby_cluster() else self.cluster.leader
          if not self._rewind.rewind_or_reinitialize_needed_and_possible(leader) or not leader:
-@@ -785,6 +847,9 @@ class Ha(object):
+@@ -785,6 +853,9 @@ class Ha(object):
              msg = "starting as readonly because i had the session lock"
              node_to_follow = None
          else:
@@ -146,7 +152,7 @@ index be16f056..9f0dc191 100644
              if not self._rewind.executed:
                  self._rewind.trigger_check_diverged_lsn()
              msg = self._handle_rewind_or_reinitialize()
-@@ -1445,17 +1510,22 @@ class Ha(object):
+@@ -1445,17 +1516,22 @@ class Ha(object):
      def failsafe_is_active(self) -> bool:
          return self._failsafe.is_active()
  
@@ -171,7 +177,7 @@ index be16f056..9f0dc191 100644
              response_data = response.data.decode('utf-8')
              logger.info('Got response from %s %s: %s', member.name, url, response_data)
              accepted = response.status == 200 and response_data == 'Accepted'
-@@ -1463,7 +1533,143 @@ class Ha(object):
+@@ -1463,7 +1539,143 @@ class Ha(object):
              return _FailsafeResponse(member.name, accepted, parse_int(response.headers.get('lsn')))
          except Exception as e:
              logger.warning("Request failed to %s: POST %s (%s)", member.name, url, e)
@@ -316,7 +322,7 @@ index be16f056..9f0dc191 100644
  
      def check_failsafe_topology(self) -> bool:
          """Check whether we could continue to run as a primary by calling all members from the failsafe topology.
-@@ -1490,31 +1696,59 @@ class Ha(object):
+@@ -1490,31 +1702,59 @@ class Ha(object):
          :returns: ``True`` if all members from the ``/failsafe`` topology agree that this node could continue to
                    run as a ``primary``, or ``False`` if some of standby nodes are not accessible or don't agree.
          """
@@ -394,7 +400,7 @@ index be16f056..9f0dc191 100644
          return ret
  
      def is_lagging(self, wal_position: int) -> bool:
-@@ -2549,6 +2783,7 @@ class Ha(object):
+@@ -2549,6 +2789,7 @@ class Ha(object):
          :raises SystemExit: if shutdown was requested at a safe point in the cycle.
          """
          self._prev_wal_lsn = self._last_wal_lsn
@@ -402,7 +408,7 @@ index be16f056..9f0dc191 100644
          dcs_failed = False
          busy = self._async_executor.busy
          # Members send POST /wakeup after taking the leader key, so the DCS read below makes earlier wakeups obsolete.
-@@ -2557,6 +2792,7 @@ class Ha(object):
+@@ -2557,6 +2798,7 @@ class Ha(object):
              self._new_leader_wakeup.clear()
          try:
              try:
@@ -410,7 +416,7 @@ index be16f056..9f0dc191 100644
                  self.load_cluster_from_dcs()
                  global_config.update(self.cluster)
                  self.patroni.check_shutdown()
-@@ -2745,6 +2981,10 @@ class Ha(object):
+@@ -2745,6 +2987,10 @@ class Ha(object):
          except (psycopg.Error, PostgresConnectionException):
              return 'Error communicating with PostgreSQL. Will try again later'
          finally:
@@ -421,7 +427,7 @@ index be16f056..9f0dc191 100644
              # A safe-point exit still runs this block. Skip the routine heartbeat during shutdown; the normal
              # shutdown path can publish the final member state after it has verified the stop.
              if not dcs_failed and not self.patroni.received_sigterm:
-@@ -2776,7 +3016,10 @@ class Ha(object):
+@@ -2776,7 +3022,10 @@ class Ha(object):
                  self.set_is_leader(True)
                  self.patroni.check_shutdown()
                  self._failsafe.set_is_active(time.monotonic())
@@ -516,10 +522,18 @@ index d4633dae..92749fc7 100644
          Optional("safety_margin"): IntValidator(min=-1, expected_type=int, raise_assert=True),
      },
 diff --git a/patroni/watchdog/base.py b/patroni/watchdog/base.py
-index 4a1a23fb..9ec82bf6 100644
+index 4a1a23fb..2d1191ac 100644
 --- a/patroni/watchdog/base.py
 +++ b/patroni/watchdog/base.py
-@@ -64,6 +64,9 @@ class WatchdogConfig(object):
+@@ -2,6 +2,7 @@ import abc
+ import logging
+ import platform
+ import sys
++import time
+ 
+ from threading import RLock
+ from typing import Any, Callable, Dict, Optional, Union
+@@ -64,6 +65,9 @@ class WatchdogConfig(object):
          if self.driver == 'testing':  # pragma: no cover
              from patroni.watchdog.linux import TestingWatchdogDevice
              return TestingWatchdogDevice.from_config(self.driver_config)
@@ -529,7 +543,7 @@ index 4a1a23fb..9ec82bf6 100644
          elif platform.system() == 'Linux' and self.driver == 'default':
              from patroni.watchdog.linux import LinuxWatchdogDevice
              return LinuxWatchdogDevice.from_config(self.driver_config)
-@@ -272,11 +275,46 @@ class Watchdog(object):
+@@ -272,11 +276,54 @@ class Watchdog(object):
          except WatchdogError as e:
              logger.error("Error while sending keepalive: %s", e)
  
@@ -549,6 +563,14 @@ index 4a1a23fb..9ec82bf6 100644
 +        except WatchdogError as e:
 +            logger.error("Error while sending keepalive: %s", e)
 +            return False
++
++    @property
++    @synchronized
++    def deadline_passed(self) -> bool:
++        """Whether the deadline last given to an active watchdog that takes deadlines (a fence) has passed: it has
++        stopped PostgreSQL, or is about to, and the members' cover for this primary has run out."""
++        deadline = getattr(self.impl, 'deadline', None)
++        return self.active and deadline is not None and time.monotonic() >= deadline
 +
 +    @property
 +    @synchronized
@@ -578,10 +600,10 @@ index 4a1a23fb..9ec82bf6 100644
      def needs_immediate_keepalive(self) -> bool:
 diff --git a/patroni/watchdog/fence.py b/patroni/watchdog/fence.py
 new file mode 100644
-index 00000000..df5ad612
+index 00000000..b09969a9
 --- /dev/null
 +++ b/patroni/watchdog/fence.py
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,156 @@
 +"""A watchdog that stops PostgreSQL instead of the host: a fence process reached through a Unix socket.
 +
 +The fence process, outside Patroni, stops every PostgreSQL process of its container when an armed deadline passes.
@@ -599,6 +621,7 @@ index 00000000..df5ad612
 +"""
 +import logging
 +import socket
++import time
 +
 +from typing import Any, Dict, Optional
 +
@@ -622,6 +645,7 @@ index 00000000..df5ad612
 +        self._buffer = b''
 +        self._timeout = self.INITIAL_TIMEOUT
 +        self._armed = False
++        self._deadline: Optional[float] = None
 +
 +    @classmethod
 +    def from_config(cls, config: Dict[str, Any]) -> 'FenceWatchdog':
@@ -689,9 +713,17 @@ index 00000000..df5ad612
 +            raise WatchdogError('{0} refused: {1}'.format(self.describe(), reply))
 +        return reply
 +
++    @property
++    def deadline(self) -> Optional[float]:
++        """The monotonic time by which the fence stops PostgreSQL unless kept alive: the last deadline it was given,
++        from before the command was sent, so never later than the fence's own. ``None`` while not armed by us."""
++        return self._deadline
++
 +    def open(self) -> None:
++        sent = time.monotonic()
 +        self._command('arm {0}'.format(self._timeout))
 +        self._armed = True
++        self._deadline = sent + self._timeout
 +
 +    def close(self) -> None:
 +        if not self._armed:
@@ -700,15 +732,21 @@ index 00000000..df5ad612
 +        try:
 +            self._command('V')
 +            self._armed = False
++            self._deadline = None
 +        finally:
 +            self._drop()
 +
 +    def keepalive(self) -> None:
++        sent = time.monotonic()
 +        self._command('ping')
++        self._deadline = sent + self._timeout
 +
 +    def keepalive_until(self, seconds: float) -> None:
 +        """Move the fence's deadline to *seconds* from now, or the timeout if shorter."""
-+        self._command('ping {0:.3f}'.format(max(seconds, 0.001)))
++        seconds = max(seconds, 0.001)
++        sent = time.monotonic()
++        self._command('ping {0:.3f}'.format(seconds))
++        self._deadline = sent + min(seconds, self._timeout)
 +
 +    def get_timeout(self) -> int:
 +        return self._timeout
@@ -717,5 +755,8 @@ index 00000000..df5ad612
 +        return True
 +
 +    def set_timeout(self, timeout: int) -> None:
++        sent = time.monotonic()
 +        self._command('timeout {0}'.format(timeout))
 +        self._timeout = timeout
++        if self._armed:
++            self._deadline = sent + timeout
