@@ -124,3 +124,20 @@ func sourceScopeFromKeys(keys map[string]string) (string, error) {
 	}
 	return scopes[0], nil
 }
+
+// followSourceHosts keeps a following target's standby_cluster.host on the
+// source's current members (sorted), until the cutover pins it to one.
+func followSourceHosts(raw string, sourceIPs []string, rec moveRecord) (string, bool, error) {
+	if len(sourceIPs) == 0 || rec.Step != "" && rec.Step != moveStepAborted {
+		return "", false, nil
+	}
+	hosts := strings.Join(unionIPs(sourceIPs), ",")
+	return patroniConfigEdit(raw, func(root map[string]any) bool {
+		sc, ok := root["standby_cluster"].(map[string]any)
+		if !ok || sc["host"] == hosts {
+			return false
+		}
+		sc["host"] = hosts
+		return true
+	})
+}

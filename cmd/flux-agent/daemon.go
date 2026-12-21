@@ -150,6 +150,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		_ = os.WriteFile(noQuorumFile, []byte("0"), 0o644)
 		reconcilePatroniDCSConfig(cfg, ec)
 		reconcileMoveInitialize(cfg, ec)
+		reconcileMoveSourceHosts(cfg, ec)
 		reconcileStuckReplica(cfg)
 		reconcileTimelineSegment(cfg)
 		moveEtcdLeaderOffPrimary(cfg, ec)

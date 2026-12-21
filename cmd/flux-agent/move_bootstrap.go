@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
@@ -88,5 +91,31 @@ func holdMoveCloneLease(cfg *config.Config, stop <-chan struct{}) {
 		case <-t.C:
 			renew()
 		}
+	}
+}
+
+// reconcileMoveSourceHosts keeps a following target pointed at its source's
+// current members.
+func reconcileMoveSourceHosts(cfg *config.Config, ec *etcdmgr.Client) {
+	src, moving, _ := cfg.MoveSource()
+	if !moving {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ips, err := fluxapi.New(cfg.FluxAPIURL).ListIPs(ctx, src.App)
+	if err != nil || len(ips) == 0 {
+		return
+	}
+	var rec moveRecord
+	if raw, err := ec.Get(ctx, moveRecordKey(cfg.PatroniScope)); err != nil {
+		return
+	} else if strings.TrimSpace(raw) != "" && json.Unmarshal([]byte(raw), &rec) != nil {
+		return
+	}
+	if _, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+		return followSourceHosts(raw, ips, rec)
+	}); err != nil {
+		pkglog.Warnf("follow the source's members: %v", err)
 	}
 }

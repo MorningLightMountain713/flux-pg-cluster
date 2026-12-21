@@ -119,3 +119,28 @@ func TestTheStandbyClusterIsReadFromPatronisConfig(t *testing.T) {
 		t.Fatal("an unreadable config must fail")
 	}
 }
+
+func TestAFollowingTargetTracksTheSourcesMembers(t *testing.T) {
+	raw := `{"standby_cluster":{"host":"10.0.0.1,10.0.0.2,10.0.0.3","port":5432}}`
+	out, changed, err := followSourceHosts(raw, []string{"10.0.0.3", "10.0.0.1", "10.0.0.9"}, moveRecord{})
+	if err != nil || !changed {
+		t.Fatalf("%v %v", changed, err)
+	}
+	var root map[string]any
+	_ = json.Unmarshal([]byte(out), &root)
+	if root["standby_cluster"].(map[string]any)["host"] != "10.0.0.1,10.0.0.3,10.0.0.9" {
+		t.Fatalf("hosts %s", out)
+	}
+	if _, changed, _ := followSourceHosts(out, []string{"10.0.0.9", "10.0.0.3", "10.0.0.1"}, moveRecord{}); changed {
+		t.Fatal("the same members in another order must write nothing")
+	}
+	if _, changed, _ := followSourceHosts(raw, []string{"10.0.0.9"}, moveRecord{Step: moveStepPinned}); changed {
+		t.Fatal("once the cutover pinned the host the agent leaves it")
+	}
+	if _, changed, _ := followSourceHosts(`{"ttl":30}`, []string{"10.0.0.9"}, moveRecord{}); changed {
+		t.Fatal("a cluster no longer a standby is left alone")
+	}
+	if _, changed, _ := followSourceHosts(raw, nil, moveRecord{}); changed {
+		t.Fatal("no source member known is no reason to drop them all")
+	}
+}
