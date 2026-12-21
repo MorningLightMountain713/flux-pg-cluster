@@ -239,3 +239,69 @@ def test_a_copy_stopped_with_its_copier_is_made_by_another_member(cluster, mock_
         assert released >= 1, "the copy was taken over without the stranded initialize key being released"
     finally:
         remove_target(cluster, "copier-killed")
+
+
+def _standby_leader(cluster) -> str:
+    return next(n for n in TARGET_NODES if (cluster.patroni_status(n) or {}).get("role") == "standby_leader")
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 2400)
+def test_a_cutover_that_cannot_reach_the_tail_gives_the_source_its_writes_back(cluster, mock_api, faults, pg_password):
+    """M11: the target is cut off from the source as the source is demoted; past its budget the cutover aborts and
+    the source takes writes again."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    leader = None
+    try:
+        deploy_target(cluster, mock_api)
+        wait_following(cluster)
+        leader = _standby_leader(cluster)
+        result: dict = {}
+
+        def cutover() -> None:
+            r = cluster._container(leader).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])
+            result.update(code=r.exit_code, output=r.output.decode(errors="replace"))
+
+        thread = threading.Thread(target=cutover, daemon=True)
+        thread.start()
+        # Cut the target off the moment no source member answers as a primary: the source is demoted.
+        deadline = time.time() + 600
+        while time.time() < deadline and "f" in {_local_sql(cluster, n, "SELECT pg_is_in_recovery()") for n in BASE_NODES}:
+            time.sleep(0.5)
+        assert time.time() < deadline, "the cutover never demoted the source"
+        faults.partition(EXTRA_NODES[leader].container_name, [cfg.ip for cfg in BASE_NODES.values()])
+        thread.join(timeout=1500)
+        assert not thread.is_alive(), "the cutover never ended"
+        assert result.get("code") != 0, f"the cutover took over without the tail:\\n{result.get('output', '')[-2000:]}"
+        assert "aborted" in result.get("output", ""), result.get("output", "")[-2000:]
+        cluster.wait_for_healthy(expected_members=3, timeout=600)
+        primary = node_for_member(cluster.get_leader())
+        assert _local_sql(cluster, primary, "SELECT pg_is_in_recovery()") == "f", "the source takes no writes again"
+        assert all((cluster.patroni_status(n) or {}).get("role") != "primary" for n in TARGET_NODES), \
+            "a target member took over after the abort"
+    finally:
+        if leader:
+            faults.heal(EXTRA_NODES[leader].container_name)
+        remove_target(cluster, "abort")
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 1800)
+def test_the_target_promotes_above_every_timeline_the_source_used(cluster, mock_api, pg_password):
+    """M8: a claim the source holds for a timeline above its own is honoured by the target's promotion."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    try:
+        deploy_target(cluster, mock_api)
+        wait_following(cluster)
+        source_primary = node_for_member(cluster.get_leader())
+        sysid = cluster.get_pg_system_id(source_primary)
+        timeline = int(_local_sql(cluster, source_primary, "SELECT timeline_id FROM pg_control_checkpoint()"))
+        scope = _env(cluster, "postgres-node1").get("PATRONI_SCOPE", "postgres-cluster")
+        claimed = timeline + 3  # as a source member that promoted and vanished would leave it
+        cluster.etcd_cmd(source_primary, "put", f"/flux-pg/{scope}/timeline/{sysid}/{claimed}", "node-vanished")
+        leader = _standby_leader(cluster)
+        r = cluster._container(leader).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])
+        assert r.exit_code == 0, r.output.decode(errors="replace")[-2000:]
+        primary = next(n for n in TARGET_NODES if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master"))
+        got = int(_local_sql(cluster, primary, "SELECT timeline_id FROM pg_control_checkpoint()"))
+        assert got > claimed, f"the target promoted onto timeline {got}, not above the source's claimed {claimed}"
+    finally:
+        remove_target(cluster, "claims")
