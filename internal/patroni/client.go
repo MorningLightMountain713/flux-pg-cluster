@@ -28,12 +28,20 @@ type Client struct {
 	Port   int
 }
 
-func New(useSSL bool, port int) *Client {
+func New(useSSL bool, port int) *Client { return newClient(useSSL, port, memberCertificate) }
+
+// NewForeign is a client for another cluster's REST API, such as the cluster a
+// move went to. It presents no client certificate: that API trusts only its
+// own CA and refuses the handshake of a client presenting a certificate it
+// cannot verify, and its read endpoints need none.
+func NewForeign(useSSL bool, port int) *Client { return newClient(useSSL, port, nil) }
+
+func newClient(useSSL bool, port int, clientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)) *Client {
 	tr := &http.Transport{
 		// Patroni REST API uses self-signed certs from our internal CA; skipping
 		// verify is acceptable for in-cluster polling because the proxy lives
 		// on the same trusted host. Same approach as shell `curl -k`.
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, GetClientCertificate: memberCertificate},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true, GetClientCertificate: clientCert},
 		DialContext: (&net.Dialer{
 			Timeout:   3 * time.Second,
 			KeepAlive: 30 * time.Second,

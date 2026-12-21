@@ -8,6 +8,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -72,3 +74,55 @@ func TestClientPresentsTheMemberCertificateWhenAsked(t *testing.T) {
 		resp.Body.Close()
 	}
 }
+
+// A server that verifies any certificate it is given against its own CA, as
+// Patroni's REST API does under verify_client: optional.
+func newOtherClusterServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "other-cluster-ca"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := x509.ParseCertificate(caDER)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"state":"running","role":"primary"}`))
+	}))
+	srv.TLS = &tls.Config{ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool}
+	srv.StartTLS()
+	return srv
+}
+
+func TestForeignClientReadsAnotherClustersAPI(t *testing.T) {
+	saved := [2]string{ClientCertFile, ClientKeyFile}
+	defer func() { ClientCertFile, ClientKeyFile = saved[0], saved[1] }()
+	writeMemberCertificate(t, t.TempDir())
+	srv := newOtherClusterServer(t)
+	srv.Config.ErrorLog = discardLogger()
+	defer srv.Close()
+
+	member := New(true, 0)
+	defer member.Close()
+	if resp, err := member.HTTP.Get(srv.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("another cluster's API accepted this cluster's member certificate")
+	}
+
+	foreign := NewForeign(true, 0)
+	defer foreign.Close()
+	resp, err := foreign.HTTP.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("another cluster's API refused the foreign client: %v", err)
+	}
+	resp.Body.Close()
+}
+
+func discardLogger() *log.Logger { return log.New(io.Discard, "", 0) }

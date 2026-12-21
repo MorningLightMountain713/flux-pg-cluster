@@ -62,7 +62,7 @@ func movedToPrimary(ctx context.Context, cfg *config.Config, id string) string {
 	}
 	ips := append([]string(nil), movedToTargetIPs.ips...)
 	movedToTargetIPs.Unlock()
-	pc := patroni.New(cfg.SSLEnabled, to.APIPort)
+	pc := patroni.NewForeign(cfg.SSLEnabled, to.APIPort)
 	defer pc.Close()
 	primaries := map[string]string{}
 	var mu sync.Mutex
