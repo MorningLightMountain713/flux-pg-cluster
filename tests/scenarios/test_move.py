@@ -305,3 +305,62 @@ def test_the_target_promotes_above_every_timeline_the_source_used(cluster, mock_
         assert got > claimed, f"the target promoted onto timeline {got}, not above the source's claimed {claimed}"
     finally:
         remove_target(cluster, "claims")
+
+
+def _wait_for_copier(cluster) -> str:
+    deadline = time.time() + 600
+    while time.time() < deadline:
+        for n in TARGET_NODES:
+            if cluster._container(n).exec_run(["sh", "-c", "grep -q 'MOVE: copying' /var/log/supervisor/patroni.*.log"]).exit_code == 0:
+                return n
+        time.sleep(1)
+    raise AssertionError("no target member began copying the source")
+
+
+def _bulk(cluster) -> None:
+    """A copy long enough to be caught in flight."""
+    cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_bulk AS SELECT g, repeat('x', 1000) AS pad "
+                     "FROM generate_series(1, 400000) g")
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 1200)
+def test_a_copier_restarted_mid_copy_leaves_no_half_copy(cluster, mock_api, pg_password):
+    """M5: the copier's container restarts mid-copy; it starts without a half copy and the target forms."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    _bulk(cluster)
+    try:
+        deploy_target(cluster, mock_api)
+        copier = _wait_for_copier(cluster)
+        cluster._container(copier).restart(timeout=0)
+        wait_following(cluster)
+        refused = sum(int(cluster._container(n).exec_run(
+            ["sh", "-c", "grep -c 'system ID is invalid\\|data dir for the cluster is not empty' "
+                         "/var/log/supervisor/patroni.*.log || true"]).output.decode().strip() or 0)
+            for n in TARGET_NODES)
+        assert refused == 0, "a member found a half copy in its data directory"
+    finally:
+        remove_target(cluster, "copier-restarted")
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 1500)
+def test_a_copy_survives_the_source_failing_over(cluster, mock_api, faults, pg_password):
+    """M6: the source's primary is killed mid-copy; the copy is made again from the new primary."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    _bulk(cluster)
+    old = node_for_member(cluster.get_leader())
+    try:
+        deploy_target(cluster, mock_api)
+        _wait_for_copier(cluster)
+        faults.kill(BASE_NODES[old].container_name)
+        wait_following(cluster)
+        want = cluster.exec_sql("SELECT count(*) FROM move_bulk")[0][0]
+        leader = _standby_leader(cluster)
+        deadline = time.time() + 120
+        got = ""
+        while time.time() < deadline and got != str(want):
+            got = _local_sql(cluster, leader, "SELECT count(*) FROM move_bulk")
+            time.sleep(3)
+        assert got == str(want), f"the target holds {got} rows of {want}"
+    finally:
+        cluster.start_node(old)
+        remove_target(cluster, "source-failover")
