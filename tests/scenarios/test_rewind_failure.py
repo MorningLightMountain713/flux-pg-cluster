@@ -42,6 +42,7 @@ def test_member_whose_rewind_fails_is_cloned_again(cluster, faults, pg_password,
     old = node_for_member(cluster.get_leader())
     peers = [cfg.ip for name, cfg in BASE_NODES.items() if name != old]
     cluster.exec_sql("CREATE TABLE IF NOT EXISTS rewind_probe (v int)")
+    cluster.exec_sql("TRUNCATE rewind_probe")  # each stop mode runs on the same cluster
 
     def diverging_write():
         try:
