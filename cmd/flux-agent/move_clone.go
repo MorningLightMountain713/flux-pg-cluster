@@ -1,0 +1,196 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+)
+
+// moveCopyHeadroom is the space a copy needs beyond the source's databases:
+// the WAL streamed while it runs, and the archive that follows.
+const moveCopyHeadroom = 2 << 30
+
+// sourceFacts is what a source member reports about itself.
+type sourceFacts struct {
+	Primary  bool
+	SystemID string
+	Major    string
+	Version  string
+	Bytes    int64
+}
+
+// localFacts is what this member offers a copy.
+type localFacts struct {
+	Major     string
+	Arch      string
+	FreeBytes int64
+}
+
+const sourceFactsQuery = "SELECT pg_is_in_recovery()::text || '|' || (SELECT system_identifier FROM pg_control_system())::text" +
+	" || '|' || current_setting('server_version_num') || '|' || version()" +
+	" || '|' || (SELECT sum(pg_database_size(oid)) FROM pg_database)::bigint::text"
+
+// parseSourceFacts reads one row of sourceFactsQuery.
+func parseSourceFacts(row string) (sourceFacts, error) {
+	parts := strings.Split(strings.TrimSpace(row), "|")
+	if len(parts) != 5 {
+		return sourceFacts{}, fmt.Errorf("source facts %q", row)
+	}
+	major, err := majorFromVersionNum(parts[2])
+	if err != nil {
+		return sourceFacts{}, err
+	}
+	bytes, err := strconv.ParseInt(parts[4], 10, 64)
+	if err != nil {
+		return sourceFacts{}, fmt.Errorf("source size %q", parts[4])
+	}
+	return sourceFacts{Primary: parts[0] == "f", SystemID: parts[1], Major: major, Version: parts[3], Bytes: bytes}, nil
+}
+
+// platformOf is the CPU a PostgreSQL version() string was built for, as Go names it.
+func platformOf(version string) string {
+	switch {
+	case strings.Contains(version, "x86_64"):
+		return "amd64"
+	case strings.Contains(version, "aarch64"):
+		return "arm64"
+	}
+	return ""
+}
+
+// moveCloneRefusal says why this member may not copy the source, or "".
+func moveCloneRefusal(src sourceFacts, here localFacts, pinned string) string {
+	switch {
+	case !src.Primary:
+		return "the source member is not its primary"
+	case pinned != "" && pinned != src.SystemID:
+		return fmt.Sprintf("the source is cluster %s, not the pinned %s", src.SystemID, pinned)
+	case src.Major != here.Major:
+		return fmt.Sprintf("the source runs major %s, this member %s", src.Major, here.Major)
+	case platformOf(src.Version) != here.Arch:
+		return fmt.Sprintf("the source's architecture (%s) is not this member's %s", src.Version, here.Arch)
+	case src.Bytes+moveCopyHeadroom > here.FreeBytes:
+		return fmt.Sprintf("not enough space: the source holds %d bytes, %d are free", src.Bytes, here.FreeBytes)
+	}
+	return ""
+}
+
+// moveCloneArgs are the parameters Patroni passes a replica method.
+func moveCloneArgs(args []string) map[string]string {
+	out := map[string]string{}
+	for _, a := range args {
+		if k, v, ok := strings.Cut(strings.TrimPrefix(a, "--"), "="); ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// runMoveClone is Patroni's flux_move replica method on the standby leader
+// of a moving cluster: it copies the source's primary into a staging
+// directory, renames it into place and gives the copy this cluster's identity.
+func runMoveClone(args []string) {
+	params := moveCloneArgs(args)
+	dataDir, connstring := params["datadir"], params["connstring"]
+	if dataDir == "" || connstring == "" {
+		pkglog.Fatalf("move-clone needs --datadir and --connstring")
+	}
+	cfg := config.FromEnv()
+	if err := config.LoadClusterEnv(cfg); err != nil {
+		pkglog.Fatalf("move-clone config: %v", err)
+	}
+	src, moving, err := cfg.MoveSource()
+	if err != nil || !moving {
+		pkglog.Fatalf("move-clone outside a move: %v", err)
+	}
+	if cfg.MoveFromIPs, err = discoverAppIPs(cfg, src.App); err != nil {
+		pkglog.Fatalf("the move's source %s: %v", src.App, err)
+	}
+	plan, err := currentPostgresPlan()
+	if err != nil {
+		pkglog.Fatalf("PostgreSQL plan: %v", err)
+	}
+	here := localFacts{Major: plan.Run, Arch: runtime.GOARCH, FreeBytes: freeBytes(filepath.Dir(dataDir))}
+	var facts sourceFacts
+	refusal := "no source member answered"
+	for _, host := range cfg.MoveFromIPs {
+		row, err := sourceSQL(cfg, src, host, sourceFactsQuery)
+		if err != nil {
+			pkglog.Warnf("source member %s: %v", host, err)
+			continue
+		}
+		if facts, err = parseSourceFacts(row); err != nil {
+			pkglog.Warnf("source member %s: %v", host, err)
+			continue
+		}
+		if refusal = moveCloneRefusal(facts, here, cfg.ExpectedSystemID); refusal == "" || facts.Primary {
+			break
+		}
+	}
+	if refusal != "" {
+		pkglog.Fatalf("MOVE COPY REFUSED: %s", refusal)
+	}
+	staging := filepath.Join(filepath.Dir(dataDir), ".flux-move-copy")
+	if err := os.RemoveAll(staging); err != nil {
+		pkglog.Fatalf("remove a stale copy: %v", err)
+	}
+	pkglog.Warnf("MOVE: copying cluster %s (%d bytes) from %s", facts.SystemID, facts.Bytes, src.App)
+	cmd := exec.Command(filepath.Join(postgresRoot, plan.Run, "bin", "pg_basebackup"),
+		"-D", staging, "-X", "stream", "--checkpoint=fast", "--no-password", "-d", connstring)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		_ = os.RemoveAll(staging)
+		pkglog.Fatalf("pg_basebackup: %v", err)
+	}
+	if err := os.Remove(dataDir); err != nil && !os.IsNotExist(err) {
+		pkglog.Fatalf("the data directory is not empty: %v", err)
+	}
+	if err := os.Rename(staging, dataDir); err != nil {
+		pkglog.Fatalf("place the copy: %v", err)
+	}
+	if err := adoptMovedHistory(cfg, src, dataDir, facts.SystemID); err != nil {
+		pkglog.Fatalf("give the copy this cluster's identity: %v", err)
+	}
+	pkglog.Infof("MOVE: copy of %s placed at %s", src.App, dataDir)
+}
+
+// adoptMovedHistory rewrites the copied cluster history for this app: the
+// same system identifier and lineage, this app, scope and members, and the
+// app it moved from. The source's history names the source, which every
+// identity guard here would refuse.
+func adoptMovedHistory(cfg *config.Config, src config.MoveSource, dataDir, systemID string) error {
+	var lineage []string
+	if old, err := readHistory(dataDir); err == nil {
+		lineage = old.Lineage
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	h := clusterHistory{Version: historyVersionFor(lineage), App: cfg.AppName, Scope: cfg.PatroniScope,
+		SystemID: systemID, Members: unionIPs(cfg.ClusterIPs), Lineage: lineage, MovedFrom: src.App}
+	b, err := json.MarshalIndent(h, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(historyPath(dataDir)), 0o700); err != nil {
+		return err
+	}
+	return atomicWrite(historyPath(dataDir), b)
+}
+
+// freeBytes is the space available to this process at path.
+func freeBytes(path string) int64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0
+	}
+	return int64(st.Bavail) * int64(st.Bsize)
+}

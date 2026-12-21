@@ -1,0 +1,74 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+)
+
+func TestACopyIsRefusedUnlessTheSourceCanBeCopiedHere(t *testing.T) {
+	src := sourceFacts{Primary: true, SystemID: testSystemID, Major: "15",
+		Version: "PostgreSQL 15.12 on x86_64-pc-linux-gnu", Bytes: 10 << 30}
+	here := localFacts{Major: "15", Arch: "amd64", FreeBytes: 20 << 30}
+	if reason := moveCloneRefusal(src, here, ""); reason != "" {
+		t.Fatalf("a copy that fits was refused: %s", reason)
+	}
+	if reason := moveCloneRefusal(src, here, testSystemID); reason != "" {
+		t.Fatalf("a copy of the pinned cluster was refused: %s", reason)
+	}
+	cases := map[string]func(*sourceFacts, *localFacts, *string){
+		"pinned":       func(s *sourceFacts, l *localFacts, pin *string) { *pin = "7658016226426190000" },
+		"major":        func(s *sourceFacts, l *localFacts, pin *string) { l.Major = "18" },
+		"architecture": func(s *sourceFacts, l *localFacts, pin *string) { l.Arch = "arm64" },
+		"space":        func(s *sourceFacts, l *localFacts, pin *string) { l.FreeBytes = 11 << 30 },
+		"primary":      func(s *sourceFacts, l *localFacts, pin *string) { s.Primary = false },
+	}
+	for name, change := range cases {
+		s, l, pin := src, here, ""
+		change(&s, &l, &pin)
+		if reason := moveCloneRefusal(s, l, pin); !strings.Contains(reason, name) {
+			t.Errorf("%s: refusal %q", name, reason)
+		}
+	}
+	arm := src
+	arm.Version = "PostgreSQL 15.12 on aarch64-unknown-linux-gnu"
+	if reason := moveCloneRefusal(arm, localFacts{Major: "15", Arch: "arm64", FreeBytes: 20 << 30}, ""); reason != "" {
+		t.Fatalf("arm64 to arm64 was refused: %s", reason)
+	}
+}
+
+func TestTheSourcesFactsAreReadFromOneRow(t *testing.T) {
+	f, err := parseSourceFacts("f|" + testSystemID + "|150012|PostgreSQL 15.12 on x86_64-pc-linux-gnu, compiled by gcc|10737418240")
+	if err != nil || !f.Primary || f.SystemID != testSystemID || f.Major != "15" || f.Bytes != 10<<30 ||
+		!strings.Contains(f.Version, "x86_64") {
+		t.Fatalf("%+v %v", f, err)
+	}
+	if _, err := parseSourceFacts("f|x"); err == nil {
+		t.Fatal("a short row must fail")
+	}
+}
+
+func TestACopyTakesThisClustersIdentityAndKeepsTheSourcesLineage(t *testing.T) {
+	cfg := bootstrapTestConfig()
+	cfg.AppName, cfg.PatroniScope = "target", "target-scope"
+	cfg.ClusterIPs = []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
+	dir := t.TempDir()
+	writeHistory(t, dir, clusterHistory{Version: 2, App: "source", Scope: "source-scope", SystemID: upgradedSystemID,
+		Members: []string{"192.0.2.1"}, Lineage: []string{testSystemID}})
+	if err := adoptMovedHistory(cfg, config.MoveSource{App: "source"}, dir, upgradedSystemID); err != nil {
+		t.Fatal(err)
+	}
+	h, err := readHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.App != "target" || h.Scope != "target-scope" || h.SystemID != upgradedSystemID || h.MovedFrom != "source" ||
+		len(h.Lineage) != 1 || h.Lineage[0] != testSystemID || len(h.Members) != 3 || h.Version != 2 {
+		t.Fatalf("history %+v", h)
+	}
+	cfg.ExpectedSystemID = testSystemID // the pin from before the source's upgrade still names it
+	if id, err := expectedSystemIDAt(cfg, dir); err != nil || id != upgradedSystemID {
+		t.Fatalf("the moved copy is refused by its own guards: %q %v", id, err)
+	}
+}

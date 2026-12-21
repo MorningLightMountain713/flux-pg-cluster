@@ -90,6 +90,8 @@ type clusterHistory struct {
 	// Lineage holds the system identifiers this cluster had before major
 	// upgrades gave it a new one, oldest first.
 	Lineage []string `json:"lineage,omitempty"`
+	// MovedFrom names the app this cluster's data was copied from.
+	MovedFrom string `json:"moved_from,omitempty"`
 }
 
 // historyVersion is the version of a history with a lineage; one without is
