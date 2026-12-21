@@ -2,11 +2,12 @@
 
 The primary's container is paused (the cgroup freezer: PostgreSQL, Patroni,
 etcd and the fence together) until a replica has promoted and taken writes.
-Just before it wakes, the new primary's lease is revoked, as a woken etcd raft
+The new primary is then paused too and its lease revoked, as a woken etcd raft
 leader does to leases renewed with the new leader meanwhile
-(etcd-io/etcd#22714): the leader key is absent when the old primary's Patroni
-renews from its stale view, and Patroni's DCS recreates an absent key for it
-(patroni#3875). Past its fence deadline the old primary must neither take the
+(etcd-io/etcd#22714), and the old primary is woken while the new one cannot
+take its key back (patroni#3875's reproduction): the leader key is absent when
+the old primary's Patroni renews from its stale view, and Patroni's DCS
+recreates an absent key for it. Past its fence deadline the old primary must neither take the
 key nor start PostgreSQL as primary again, and no acknowledged write may be
 lost.
 """
@@ -25,6 +26,7 @@ from tests.scenarios.test_failsafe_one_sided import _pg_log_times
 
 PROMOTION_WAIT_SECONDS = 180
 WATCH_SECONDS = 90
+WOKEN_ALONE_SECONDS = 10  # the woken primary's first cycles, with the new primary unable to answer
 REJOIN_SECONDS = 15 * 60 + 600  # above the agent's stuck window plus a clone
 
 
@@ -68,15 +70,29 @@ def test_a_primary_frozen_past_ttl_does_not_take_the_cluster_back(cluster, fault
             run.settle(15)  # the new primary acknowledges writes
             holder, lease = _leader_key(cluster, survivors[0], scope)
             assert holder and holder != old_member and lease, f"leader key {holder!r} lease {lease}"
-            cluster.etcd_cmd(survivors[0], "lease", "revoke", format(lease, "x"))
-            woke = datetime.now(timezone.utc).replace(tzinfo=None)
-            run.timeline.mark("new primary's lease revoked, old primary woken", member=old)
-            faults.unpause(container)
-            paused = False
+            reader = next(n for n in survivors if n != new)
+            new_container = BASE_NODES[new].container_name
+            faults.pause(new_container)
+            try:
+                cluster.etcd_cmd(reader, "lease", "revoke", format(lease, "x"))
+                woke = datetime.now(timezone.utc).replace(tzinfo=None)
+                run.timeline.mark("new primary paused and its lease revoked, old primary woken", member=old)
+                faults.unpause(container)
+                paused = False
+                alone = time.time() + WOKEN_ALONE_SECONDS
+                while time.time() < alone:
+                    try:
+                        holders.append(_leader_key(cluster, reader, scope)[0])
+                    except RuntimeError:
+                        pass
+                    time.sleep(0.5)
+            finally:
+                faults.unpause(new_container)
+            run.timeline.mark("new primary woken", member=new)
             end = time.time() + WATCH_SECONDS
             while time.time() < end:
                 try:
-                    holders.append(_leader_key(cluster, survivors[0], scope)[0])
+                    holders.append(_leader_key(cluster, reader, scope)[0])
                 except RuntimeError:
                     pass
                 time.sleep(0.5)
