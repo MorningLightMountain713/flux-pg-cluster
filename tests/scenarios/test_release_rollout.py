@@ -456,3 +456,34 @@ def test_rollback_after_conversion_keeps_the_data(request, cluster, docker_clien
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
     assert identities() == {n: system_id for n in BASE_NODES}
+
+
+@pytest.mark.timeout(3600)
+def test_rollback_before_every_member_runs_the_release(cluster, project_dir, compose_cmd, running_cluster,
+                                                       rollout_images, pg_password):
+    """Until every member runs the release (the commit point: etcd's cluster
+    version and the layout conversion both wait for it), the earlier image
+    deployed back onto the members that took the release rejoins from their
+    own data, the cluster serving throughout, no acknowledged write lost."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    cluster.switch_to_quorum_commit()
+    system_id = _system_id(cluster, "postgres-node1")
+    old_image, new_image = rollout_images
+    primary = node_for_member(cluster.get_leader())
+    replicas = [n for n in BASE_NODES if n != primary]
+    with MeasuredRun(cluster, pg_password, "rollback-before-the-commit-point") as run:
+        run.settle(10)
+        for n in replicas:
+            _redeploy(cluster, project_dir, compose_cmd, running_cluster, run, n, new_image)
+            cluster.wait_for_healthy(expected_members=3, timeout=900)
+        for n in replicas:
+            assert _sh(cluster, n, f"test -f {ROOT}/PG_VERSION && echo root") == "root", \
+                f"{n} left the root layout while a member still runs the earlier image"
+        for n in replicas:
+            _redeploy(cluster, project_dir, compose_cmd, running_cluster, run, n, old_image)
+            cluster.wait_for_healthy(expected_members=3, timeout=900)
+        run.wait_for_writes_after(time.time(), timeout=300)
+        run.settle(20)
+    for result in run.results.values():
+        assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
+    assert {n: _system_id(cluster, n) for n in BASE_NODES} == {n: system_id for n in BASE_NODES}
