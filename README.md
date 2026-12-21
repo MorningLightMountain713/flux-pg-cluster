@@ -415,9 +415,12 @@ meanwhile when it wakes.
 
 A newly elected etcd leader renews every lease to its full TTL. If the Patroni
 primary dies while its own etcd member leads, its leader key would outlive it by
-an election and a full TTL. The member that is both hands etcd's leadership to a
-member running a healthy replica, when it becomes primary and on each agent
-cycle (`etcd leader moved off the Patroni primary` in `updater.out.log`).
+an election and a full TTL. The member that is both hands etcd's leadership to
+another member whose own etcd answers as its follower, one running a healthy
+replica first, when it becomes primary and on each agent cycle (`etcd leader
+moved off the Patroni primary` in `updater.out.log`). A member that does not
+answer is never offered it: etcd would accept the transfer and refuse every
+write until it timed out.
 
 ### Timeline IDs
 
