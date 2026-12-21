@@ -600,10 +600,10 @@ index 4a1a23fb..2d1191ac 100644
      def needs_immediate_keepalive(self) -> bool:
 diff --git a/patroni/watchdog/fence.py b/patroni/watchdog/fence.py
 new file mode 100644
-index 00000000..b09969a9
+index 00000000..2bb0e330
 --- /dev/null
 +++ b/patroni/watchdog/fence.py
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,160 @@
 +"""A watchdog that stops PostgreSQL instead of the host: a fence process reached through a Unix socket.
 +
 +The fence process, outside Patroni, stops every PostgreSQL process of its container when an armed deadline passes.
@@ -691,13 +691,17 @@ index 00000000..b09969a9
 +
 +    def _command(self, line: str) -> str:
 +        """Send *line*. A fence that restarted comes back disarmed, so after reconnecting an armed watchdog arms it
-+        again before the command."""
++        again before the command, with the deadline it had: arming starts a full timeout, which could outlast the
++        members' cover if the command then failed."""
 +        for attempt in range(2):
 +            try:
 +                if not self._sock:
 +                    self._connect()
 +                    if self._armed and not line.startswith('arm '):
 +                        self._check(self._exchange('arm {0}'.format(self._timeout)))
++                        if self._deadline is not None:
++                            left = max(self._deadline - time.monotonic(), 0.001)
++                            self._check(self._exchange('ping {0:.3f}'.format(left)))
 +                return self._check(self._exchange(line))
 +            except OSError as e:
 +                self._drop()
