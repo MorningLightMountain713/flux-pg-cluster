@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
@@ -29,11 +30,14 @@ var (
 
 // etcdLeaderTransferees are the etcd members to offer leadership to, in
 // order, or none with the reason: this member's etcd must lead and its Patroni
-// must be the primary. Every other started voting member may lead etcd, which
-// needs a healthy etcd member, not a streaming replica: those whose Patroni
-// runs as a healthy replica come first, then the rest, each group by name, so
-// every reconcile offers the same order.
-func etcdLeaderTransferees(st etcdmgr.Status, members []etcdmgr.Member, cluster []patroni.ClusterMember, myIP string) ([]string, string) {
+// must be the primary. Another started voting member may lead etcd only when
+// following holds it: its own etcd answered naming this member as its leader.
+// etcd accepts a transfer to a member that is down and drops every proposal
+// until the transfer times out an election later. Leading etcd needs a healthy
+// etcd member, not a streaming replica: those whose Patroni runs as a healthy
+// replica come first, then the rest, each group by name, so every reconcile
+// offers the same order.
+func etcdLeaderTransferees(st etcdmgr.Status, members []etcdmgr.Member, following map[string]bool, cluster []patroni.ClusterMember, myIP string) ([]string, string) {
 	if st.MemberID == "" || st.MemberID != st.LeaderID {
 		return nil, "this member's etcd does not lead"
 	}
@@ -56,13 +60,13 @@ func etcdLeaderTransferees(st etcdmgr.Status, members []etcdmgr.Member, cluster 
 	}
 	var candidates []candidate
 	for _, m := range members {
-		if m.ID == st.MemberID || m.IsLearner || m.Unstarted {
+		if m.ID == st.MemberID || m.IsLearner || m.Unstarted || !following[m.ID] {
 			continue
 		}
 		candidates = append(candidates, candidate{m.ID, m.Name, healthy[peerHost(m.PeerURLs)]})
 	}
 	if len(candidates) == 0 {
-		return nil, "no other started voting member"
+		return nil, "no other started voting member answers as this member's follower"
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].healthy != candidates[j].healthy {
@@ -116,7 +120,7 @@ func moveEtcdLeaderOffPrimary(cfg *config.Config, ec *etcdmgr.Client) {
 		pkglog.Warnf("etcd leader: Patroni cluster: %v", err)
 		return
 	}
-	ids, why := etcdLeaderTransferees(st, members, c.Members, cfg.MyIP)
+	ids, why := etcdLeaderTransferees(st, members, etcdFollowers(ctx, cfg, st, members), c.Members, cfg.MyIP)
 	if len(ids) == 0 {
 		if why != "this member's Patroni is not the primary" {
 			pkglog.Infof("etcd leader stays on this member: %s", why)
@@ -126,6 +130,35 @@ func moveEtcdLeaderOffPrimary(cfg *config.Config, ec *etcdmgr.Client) {
 	if id := moveToFirstTaker(ids, func(id string) error { return ec.MoveLeader(ctx, id) }); id != "" {
 		pkglog.Infof("etcd leader moved off the Patroni primary to member %s", id)
 	}
+}
+
+// etcdFollowers are the other started voting members whose own etcd answers a
+// status request naming this member as its leader, asked all at once.
+func etcdFollowers(ctx context.Context, cfg *config.Config, st etcdmgr.Status, members []etcdmgr.Member) map[string]bool {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	following := map[string]bool{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, m := range members {
+		endpoint := strings.TrimSpace(strings.Split(m.ClientURLs, ",")[0])
+		if m.ID == st.MemberID || m.IsLearner || m.Unstarted || endpoint == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(id, endpoint string) {
+			defer wg.Done()
+			got, err := etcdmgr.New(endpoint, etcdSSLOpts(cfg)).Status(ctx)
+			if err != nil || got.MemberID != id || got.LeaderID != st.MemberID {
+				return
+			}
+			mu.Lock()
+			following[id] = true
+			mu.Unlock()
+		}(m.ID, endpoint)
+	}
+	wg.Wait()
+	return following
 }
 
 // moveToFirstTaker offers leadership to each id in turn and returns the first

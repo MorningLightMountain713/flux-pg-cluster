@@ -15,6 +15,9 @@ var leaderTestMembers = []etcdmgr.Member{
 	{ID: "c3", Name: "node3", PeerURLs: "https://10.0.0.3:2380"},
 }
 
+// allFollow is every test member answering with this member as its leader.
+var allFollow = map[string]bool{"a1": true, "b2": true, "c3": true}
+
 func leaderTestCluster(roles ...string) []patroni.ClusterMember {
 	out := []patroni.ClusterMember{}
 	for i, r := range roles {
@@ -33,7 +36,7 @@ func TestEtcdLeadershipLeavesAMemberThatIsAlsoThePrimary(t *testing.T) {
 	st := etcdmgr.Status{MemberID: "a1", LeaderID: "a1"}
 	// Listed in reverse: the order follows names, not etcd's listing.
 	members := []etcdmgr.Member{leaderTestMembers[2], leaderTestMembers[1], leaderTestMembers[0]}
-	ids, why := etcdLeaderTransferees(st, members, leaderTestCluster("leader", "quorum_standby", "replica"), "10.0.0.1")
+	ids, why := etcdLeaderTransferees(st, members, allFollow, leaderTestCluster("leader", "quorum_standby", "replica"), "10.0.0.1")
 	if !reflect.DeepEqual(ids, []string{"b2", "c3"}) {
 		t.Fatalf("transferees %q (%s), want b2 then c3", ids, why)
 	}
@@ -47,11 +50,11 @@ func TestEtcdLeadershipGoesToAnyStartedVoterWhileNoReplicaStreams(t *testing.T) 
 		{Name: "pg2", Host: "10.0.0.2", Role: "replica", State: "starting"},
 		{Name: "pg3", Host: "10.0.0.3", Role: "replica", State: "streaming"},
 	}
-	ids, why := etcdLeaderTransferees(st, leaderTestMembers, cluster, "10.0.0.1")
+	ids, why := etcdLeaderTransferees(st, leaderTestMembers, allFollow, cluster, "10.0.0.1")
 	if !reflect.DeepEqual(ids, []string{"c3", "b2"}) {
 		t.Fatalf("transferees %q (%s), want the streaming replica's c3, then b2", ids, why)
 	}
-	ids, _ = etcdLeaderTransferees(st, leaderTestMembers, cluster[:1], "10.0.0.1")
+	ids, _ = etcdLeaderTransferees(st, leaderTestMembers, allFollow, cluster[:1], "10.0.0.1")
 	if !reflect.DeepEqual(ids, []string{"b2", "c3"}) {
 		t.Fatalf("transferees %q with no replica listed, want every other started voter", ids)
 	}
@@ -75,7 +78,7 @@ func TestEtcdLeadershipStaysWhereThereIsNothingToFix(t *testing.T) {
 		"no status": {etcdmgr.Status{}, leaderTestMembers, leaderTestCluster("leader", "replica", "replica")},
 	}
 	for name, c := range cases {
-		if ids, _ := etcdLeaderTransferees(c.st, c.members, c.cluster, "10.0.0.1"); len(ids) != 0 {
+		if ids, _ := etcdLeaderTransferees(c.st, c.members, allFollow, c.cluster, "10.0.0.1"); len(ids) != 0 {
 			t.Errorf("%s: transferees %q, want none", name, ids)
 		}
 	}
@@ -118,5 +121,22 @@ func TestEtcdLeadershipGoesToTheFirstMemberThatTakesIt(t *testing.T) {
 	}
 	if got := moveToFirstTaker([]string{"b2"}, func(string) error { return errors.New("down") }); got != "" {
 		t.Fatalf("moved to %q although every member refused", got)
+	}
+}
+
+func TestEtcdLeadershipGoesOnlyToAMemberSeenFollowingThisOne(t *testing.T) {
+	// Just after a promotion: the old primary's member is dead, the other
+	// replica is still reconnecting, so neither is a healthy Patroni replica.
+	st := etcdmgr.Status{MemberID: "b2", LeaderID: "b2"}
+	cluster := []patroni.ClusterMember{
+		{Name: "pg2", Host: "10.0.0.2", Role: "leader", State: "running"},
+		{Name: "pg3", Host: "10.0.0.3", Role: "replica", State: "starting"},
+	}
+	ids, why := etcdLeaderTransferees(st, leaderTestMembers, map[string]bool{"c3": true}, cluster, "10.0.0.2")
+	if !reflect.DeepEqual(ids, []string{"c3"}) {
+		t.Fatalf("transferees %q (%s), want only c3, the member seen following", ids, why)
+	}
+	if ids, why := etcdLeaderTransferees(st, leaderTestMembers, nil, cluster, "10.0.0.2"); len(ids) != 0 || why == "" {
+		t.Fatalf("transferees %q (%q) with no member seen following, want none and a reason", ids, why)
 	}
 }
