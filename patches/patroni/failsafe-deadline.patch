@@ -22,7 +22,7 @@ index 8c5e968a..b62d2fa6 100644
      def min_synchronous_nodes(self) -> int:
          """The minimum number of synchronous nodes based on whether ``synchronous_mode_strict`` is enabled or not."""
 diff --git a/patroni/ha.py b/patroni/ha.py
-index be16f056..149d5533 100644
+index be16f056..9f0dc191 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
 @@ -10,7 +10,9 @@ import uuid
@@ -110,7 +110,43 @@ index be16f056..149d5533 100644
          self.patroni.check_shutdown()
          if ret:
              self.watchdog.keepalive()
-@@ -1445,17 +1488,22 @@ class Ha(object):
+@@ -690,6 +733,25 @@ class Ha(object):
+             msg = 'doing crash recovery in a single user mode'
+             return self._async_executor.try_run_async(msg, self._rewind.ensure_clean_shutdown) or msg
+ 
++    def _handle_failed_crash_recovery(self) -> Optional[str]:
++        """A crash recovery that PANICked while another member runs as primary on a newer timeline than this
++        member's last checkpoint fails the rewind it was the first step of."""
++        leader = self.cluster.leader
++        if not self._rewind.crash_recovery_panicked or not leader or leader.name == self.state_handler.name \
++                or self.is_standby_cluster():
++            return None
++        data = leader.member.data
++        if data.get('role') not in (PostgresqlRole.PRIMARY, 'master') or data.get('state') != PostgresqlState.RUNNING:
++            return None
++        try:
++            local_timeline = int(self.state_handler.controldata().get("Latest checkpoint's TimeLineID", ''))
++        except ValueError:
++            return None
++        if not isinstance(leader.timeline, int) or leader.timeline <= local_timeline:
++            return None
++        self._rewind.fail_after_crash_recovery()
++        return 'crash recovery failed behind leader on a newer timeline'
++
+     def _handle_rewind_or_reinitialize(self) -> Optional[str]:
+         leader = self.get_remote_member() if self.is_standby_cluster() else self.cluster.leader
+         if not self._rewind.rewind_or_reinitialize_needed_and_possible(leader) or not leader:
+@@ -785,6 +847,9 @@ class Ha(object):
+             msg = "starting as readonly because i had the session lock"
+             node_to_follow = None
+         else:
++            msg = self._handle_failed_crash_recovery()
++            if msg:
++                return msg
+             if not self._rewind.executed:
+                 self._rewind.trigger_check_diverged_lsn()
+             msg = self._handle_rewind_or_reinitialize()
+@@ -1445,17 +1510,22 @@ class Ha(object):
      def failsafe_is_active(self) -> bool:
          return self._failsafe.is_active()
  
@@ -135,7 +171,7 @@ index be16f056..149d5533 100644
              response_data = response.data.decode('utf-8')
              logger.info('Got response from %s %s: %s', member.name, url, response_data)
              accepted = response.status == 200 and response_data == 'Accepted'
-@@ -1463,7 +1511,143 @@ class Ha(object):
+@@ -1463,7 +1533,143 @@ class Ha(object):
              return _FailsafeResponse(member.name, accepted, parse_int(response.headers.get('lsn')))
          except Exception as e:
              logger.warning("Request failed to %s: POST %s (%s)", member.name, url, e)
@@ -280,7 +316,7 @@ index be16f056..149d5533 100644
  
      def check_failsafe_topology(self) -> bool:
          """Check whether we could continue to run as a primary by calling all members from the failsafe topology.
-@@ -1490,31 +1674,59 @@ class Ha(object):
+@@ -1490,31 +1696,59 @@ class Ha(object):
          :returns: ``True`` if all members from the ``/failsafe`` topology agree that this node could continue to
                    run as a ``primary``, or ``False`` if some of standby nodes are not accessible or don't agree.
          """
@@ -358,7 +394,7 @@ index be16f056..149d5533 100644
          return ret
  
      def is_lagging(self, wal_position: int) -> bool:
-@@ -2549,6 +2761,7 @@ class Ha(object):
+@@ -2549,6 +2783,7 @@ class Ha(object):
          :raises SystemExit: if shutdown was requested at a safe point in the cycle.
          """
          self._prev_wal_lsn = self._last_wal_lsn
@@ -366,7 +402,7 @@ index be16f056..149d5533 100644
          dcs_failed = False
          busy = self._async_executor.busy
          # Members send POST /wakeup after taking the leader key, so the DCS read below makes earlier wakeups obsolete.
-@@ -2557,6 +2770,7 @@ class Ha(object):
+@@ -2557,6 +2792,7 @@ class Ha(object):
              self._new_leader_wakeup.clear()
          try:
              try:
@@ -374,7 +410,7 @@ index be16f056..149d5533 100644
                  self.load_cluster_from_dcs()
                  global_config.update(self.cluster)
                  self.patroni.check_shutdown()
-@@ -2745,6 +2959,10 @@ class Ha(object):
+@@ -2745,6 +2981,10 @@ class Ha(object):
          except (psycopg.Error, PostgresConnectionException):
              return 'Error communicating with PostgreSQL. Will try again later'
          finally:
@@ -385,7 +421,7 @@ index be16f056..149d5533 100644
              # A safe-point exit still runs this block. Skip the routine heartbeat during shutdown; the normal
              # shutdown path can publish the final member state after it has verified the stop.
              if not dcs_failed and not self.patroni.received_sigterm:
-@@ -2776,7 +2994,10 @@ class Ha(object):
+@@ -2776,7 +3016,10 @@ class Ha(object):
                  self.set_is_leader(True)
                  self.patroni.check_shutdown()
                  self._failsafe.set_is_active(time.monotonic())
@@ -397,6 +433,67 @@ index be16f056..149d5533 100644
                  self._sync_replication_slots(True)
                  return 'continue to run as a leader because failsafe mode is enabled and all members are accessible'
              # A restart can still launch a primary after the old postmaster has stopped.
+diff --git a/patroni/postgresql/rewind.py b/patroni/postgresql/rewind.py
+index f11dbb74..69051ce7 100644
+--- a/patroni/postgresql/rewind.py
++++ b/patroni/postgresql/rewind.py
+@@ -3,6 +3,7 @@ import os
+ import re
+ import shlex
+ import shutil
++import signal
+ import subprocess
+ 
+ from enum import IntEnum
+@@ -576,16 +577,33 @@ class Rewind(object):
+                 self._state = REWIND_STATUS.FAILED
+ 
+             if self.failed:
+-                for name in ('remove_data_directory_on_rewind_failure', 'remove_data_directory_on_diverged_timelines'):
+-                    if self._postgresql.config.get(name):
+-                        logger.warning('%s is set. removing...', name)
+-                        self._postgresql.remove_data_directory()
+-                        self._state = REWIND_STATUS.INITIAL
+-                        break
++                self._remove_data_directory_on_failure()
+         return False
+ 
++    def _remove_data_directory_on_failure(self) -> None:
++        for name in ('remove_data_directory_on_rewind_failure', 'remove_data_directory_on_diverged_timelines'):
++            if self._postgresql.config.get(name):
++                logger.warning('%s is set. removing...', name)
++                self._postgresql.remove_data_directory()
++                self._state = REWIND_STATUS.INITIAL
++                break
++
++    @property
++    def crash_recovery_panicked(self) -> bool:
++        """Whether the last single-user crash recovery ended in a PANIC (``postgres`` aborted), not a FATAL."""
++        return self._crash_recovery_panicked
++
++    def fail_after_crash_recovery(self) -> None:
++        """Count a crash recovery that PANICked as a failed rewind: it is the first step of the rewind it precedes,
++        as ``pg_rewind`` runs it itself and exits with an error when it fails."""
++        logger.error('Crash recovery failed and the leader runs a newer timeline: a rewind cannot follow')
++        self._crash_recovery_panicked = False
++        self._state = REWIND_STATUS.FAILED
++        self._remove_data_directory_on_failure()
++
+     def reset_state(self) -> None:
+         self._state = REWIND_STATUS.INITIAL
++        self._crash_recovery_panicked = False
+         with self._checkpoint_task_lock:
+             self._checkpoint_task = None
+ 
+@@ -650,6 +668,8 @@ class Rewind(object):
+         self._postgresql.config.remove_recovery_conf()
+         output: Dict[str, bytes] = {}
+         ret = self.single_user_mode(communicate=output, options=opts)
++        # A PANIC aborts PostgreSQL; a FATAL exits with 1.
++        self._crash_recovery_panicked = ret == -signal.SIGABRT
+         if ret != 0:
+             logger.error('Crash recovery finished with code=%s', ret)
+             logger.info(' stdout=%s', output['stdout'].decode('utf-8'))
 diff --git a/patroni/validator.py b/patroni/validator.py
 index d4633dae..92749fc7 100644
 --- a/patroni/validator.py
