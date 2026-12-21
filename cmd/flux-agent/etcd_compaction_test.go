@@ -70,7 +70,19 @@ func startEtcd(t *testing.T, etcd string, retention string) string {
 			t.Logf("etcd output:\n%s", logs.String())
 		}
 	})
-	return fmt.Sprintf("http://127.0.0.1:%d", client)
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d", client)
+	// Every caller starts with etcd serving: wait for its health, not a guess.
+	etcdctl, _ := exec.LookPath("etcdctl")
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := etcdctlRun(etcdctl, endpoint, "endpoint", "health"); err == nil {
+			return endpoint
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("etcd at %s did not become healthy within 30 s", endpoint)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 func etcdctlRun(etcdctl, endpoint string, args ...string) (string, error) {
