@@ -25,6 +25,10 @@ restapi:
   certfile: /etc/ssl/cluster/patroni/server.crt
   keyfile: /etc/ssl/cluster/patroni/server.key
   cafile: /etc/ssl/cluster/ca/ca.crt
+  # At least as long as the primary's try of POST /failsafe (TRY_TIME in
+  # patches/patroni): each is a new connection, and on a long link a lost
+  # packet in its handshake costs a second or two.
+  handshake_timeout: 4
 
 etcd3:
   hosts: __PATRONI_ETCD_HOSTS__
