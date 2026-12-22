@@ -460,6 +460,15 @@ moved off the Patroni primary` in `updater.out.log`). A member that does not
 answer is never offered it: etcd would accept the transfer and refuse every
 write until it timed out.
 
+### Which etcd Patroni uses
+
+Patroni asks its own member's etcd first, over loopback, then up to two other
+members'. While the link between a member and etcd's leader is cut, that
+member's own etcd has no leader, because the others still hear it and elect no
+other; through another member's etcd the primary keeps its leader key and goes on
+serving. The agent rewrites the list when a member is replaced. A member's own
+public address is never in it: a router without hairpin NAT refuses it.
+
 ### Timeline IDs
 
 Each promotion starts a new PostgreSQL timeline, and PostgreSQL takes the first ID whose history
@@ -594,6 +603,8 @@ tests. They apply in order, exactly, or the build fails:
    PostgreSQL at.
 3. *Failsafe: ask a member again until the watchdog deadline*: with a watchdog
    that takes no deadlines, Patroni's own behaviour is unchanged.
+4. *etcd: apply a changed hosts list on reload when use_proxies is set*: a replaced
+   member's address reaches Patroni without a restart.
 
 `patroni-drivers/flux_fence.py` is the fence's driver, outside the patches.
 `scripts/test-patroni.sh` runs Patroni's unit tests on the patched release and the

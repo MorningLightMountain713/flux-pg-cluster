@@ -43,6 +43,7 @@ of the two returns.
 | Planned switchover | the named replica takes over | ~3 s | none |
 | Primary partitioned from its peers, clients still reach it | it cannot confirm writes, so it acknowledges none; the others promote one of them | ~32 s | none |
 | One replica lost | writes continue on the other; the lost member clones or catches up on return | none | none |
+| One link between two members cut, the third reaching both | the primary stays: if its own etcd lost its leader to the cut, its Patroni uses another member's | none | none |
 | Slow or lossy links between members (1–300 ms RTT, up to 5 % loss) | no false failovers; a commit waits one round trip to the nearest replica | 33–46 s on failover | none |
 | etcd loses quorum while every member still runs (etcd links cut, every member up) | the primary keeps taking writes as long as every member answers it each loop (Patroni failsafe); a member whose answer is lost is asked again until the members' last acknowledgement could expire, and the primary stops before any replica could take over; a member whose Patroni is not running demotes the primary at once; failover is impossible until etcd returns | none (300 ms RTT and 5 % loss included) | restore etcd |
 | etcd out of space (`NOSPACE`) | PostgreSQL keeps taking writes; leader changes are impossible until etcd is recovered | none | recover etcd ([cluster safety](CLUSTER_SAFETY.md)) |

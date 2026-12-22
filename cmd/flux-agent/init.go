@@ -386,10 +386,11 @@ func buildEtcdConfig(cfg *config.Config) {
 	sort.Strings(ips)
 	cfg.ClusterIPs = ips
 
-	cfg.EtcdHosts, cfg.PatroniEtcdHosts, cfg.EtcdInitialCluster = buildEtcdTopology(cfg, ips)
+	cfg.EtcdHosts, cfg.EtcdInitialCluster = buildEtcdTopology(cfg, ips)
+	cfg.PatroniEtcdHosts = patroniEtcdHosts(cfg, ips)
 }
 
-func buildEtcdTopology(cfg *config.Config, ips []string) (string, string, string) {
+func buildEtcdTopology(cfg *config.Config, ips []string) (string, string) {
 	var hostsParts, initialParts []string
 	for _, ip := range ips {
 		name := nodeNameFromIP(ip)
@@ -398,8 +399,36 @@ func buildEtcdTopology(cfg *config.Config, ips []string) (string, string, string
 		hostsParts = append(hostsParts, clientURL)
 		initialParts = append(initialParts, name+"="+peerURL)
 	}
-	patroniHosts := fmt.Sprintf("127.0.0.1:%d", cfg.EtcdClientPort)
-	return strings.Join(hostsParts, ","), patroniHosts, strings.Join(initialParts, ",")
+	return strings.Join(hostsParts, ","), strings.Join(initialParts, ",")
+}
+
+// patroniOtherEtcds is how many other members' etcds Patroni may use. Patroni
+// divides a request's time between its endpoints, so more would leave each too
+// little on a long link.
+const patroniOtherEtcds = 2
+
+// patroniEtcdHosts are Patroni's etcd endpoints: this member's own over
+// loopback, then the next members' in address order. While the link to the
+// member leading etcd is cut, this member's etcd has no leader and the
+// others' have. Its own public address is left out: a router without hairpin
+// NAT refuses it.
+func patroniEtcdHosts(cfg *config.Config, ips []string) string {
+	var after, before []string
+	for _, ip := range ips {
+		if ip > cfg.MyIP {
+			after = append(after, ip)
+		} else if ip < cfg.MyIP {
+			before = append(before, ip)
+		}
+	}
+	sort.Strings(after)
+	sort.Strings(before)
+	others := append(after, before...)
+	hosts := []string{fmt.Sprintf("127.0.0.1:%d", cfg.EtcdClientPort)}
+	for _, ip := range others[:min(len(others), patroniOtherEtcds)] {
+		hosts = append(hosts, fmt.Sprintf("%s:%d", ip, cfg.HostEtcdClientPort))
+	}
+	return strings.Join(hosts, ",")
 }
 
 const (

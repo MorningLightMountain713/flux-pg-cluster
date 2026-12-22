@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David White <david@runonflux.io>
+Date: Tue, 22 Dec 2026 10:13:34 +0000
+Subject: [PATCH] etcd: apply a changed hosts list on reload when use_proxies
+ is set
+
+Without topology discovery the configured hosts are the only endpoints Patroni
+knows. When their addresses change, the next request loads the new list; an
+endpoint that is still listed stays selected.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/yaml_configuration.rst |  2 +-
+ patroni/dcs/etcd.py         | 29 +++++++++++++++++------------
+ tests/test_etcd.py          | 30 ++++++++++++++++++++++++++++++
+ 3 files changed, 48 insertions(+), 13 deletions(-)
+
+diff --git a/docs/yaml_configuration.rst b/docs/yaml_configuration.rst
+index f062c2dd..e25b2117 100644
+--- a/docs/yaml_configuration.rst
++++ b/docs/yaml_configuration.rst
+@@ -136,7 +136,7 @@ Most of the parameters are optional, but you have to specify one of the **host**
+ 
+ -  **host**: the host:port for the etcd endpoint.
+ -  **hosts**: list of etcd endpoint in format host1:port1,host2:port2,etc... Could be a comma separated string or an actual yaml list.
+--  **use\_proxies**: If this parameter is set to true, Patroni will consider **hosts** as a list of proxies and will not perform a topology discovery of etcd cluster.
++-  **use\_proxies**: If this parameter is set to true, Patroni will consider **hosts** as a list of proxies and will not perform a topology discovery of etcd cluster. A changed **hosts** list is then applied on reload.
+ -  **url**: url for the etcd.
+ -  **proxy**: proxy url for the etcd. If you are connecting to the etcd using proxy, use this parameter instead of **url**.
+ -  **srv**: Domain to search the SRV record(s) for cluster autodiscovery. Patroni will try to query these SRV service names for specified domain (in that order until first success): ``_etcd-client-ssl``, ``_etcd-client``, ``_etcd-ssl``, ``_etcd``, ``_etcd-server-ssl``, ``_etcd-server``. If SRV records for ``_etcd-server-ssl`` or ``_etcd-server`` are retrieved then ETCD peer protocol is used do query ETCD for available members. Otherwise hosts from SRV records will be used.
+diff --git a/patroni/dcs/etcd.py b/patroni/dcs/etcd.py
+index 02698519..3cad64b4 100644
+--- a/patroni/dcs/etcd.py
++++ b/patroni/dcs/etcd.py
+@@ -149,6 +149,15 @@ class EtcdHTTPSConnectionPool(InterruptibleHTTPSConnectionPool):
+                            'Common Name fallback is disabled')
+ 
+ 
++def hosts_from_config(config: Dict[str, Any]) -> List[str]:
++    """Base urls of the endpoints in the ``hosts`` setting, a comma-separated string or a list."""
++    hosts = config['hosts']
++    if isinstance(hosts, str):
++        hosts = hosts.split(',')
++    return [uri(config.get('protocol', 'http'), split_host_port(value.strip(), config.get('port', 2379)))
++            for value in hosts if isinstance(value, str)]
++
++
+ class AbstractEtcdClientWithFailover(abc.ABC, etcd.Client, StaleEtcdNodeGuard):
+ 
+     ERROR_CLS: Type[Exception]
+@@ -288,6 +297,12 @@ class AbstractEtcdClientWithFailover(abc.ABC, etcd.Client, StaleEtcdNodeGuard):
+     def reload_config(self, config: Dict[str, Any]) -> None:
+         self.username = config.get('username')
+         self.password = config.get('password')
++        # With discovery the configured hosts are only a seed; without it they are the only endpoints.
++        if self._use_proxies and 'hosts' in self._config and config.get('hosts'):
++            hosts = hosts_from_config(config)
++            if hosts != self._config['hosts']:
++                self._config['hosts'] = hosts
++                self._update_machines_cache = True
+ 
+     def _get_headers(self) -> Dict[str, str]:
+         basic_auth = ':'.join((self.username, self.password)) if self.username and self.password else None
+@@ -723,18 +738,8 @@ class AbstractEtcd(AbstractDCS):
+             config.update({'protocol': r.scheme, 'host': r.hostname, 'port': r.port or 2379,
+                            'username': r.username, 'password': r.password})
+         elif 'hosts' in config:
+-            hosts = config.pop('hosts')
+-            default_port = config.pop('port', 2379)
+-            protocol = config.get('protocol', 'http')
+-
+-            if isinstance(hosts, str):
+-                hosts = hosts.split(',')
+-
+-            config_hosts: List[str] = []
+-            for value in hosts:
+-                if isinstance(value, str):
+-                    config_hosts.append(uri(protocol, split_host_port(value.strip(), default_port)))
+-            config['hosts'] = config_hosts
++            config['hosts'] = hosts_from_config(config)
++            config.pop('port', None)
+         elif 'host' in config:
+             host, port = split_host_port(config['host'], 2379)
+             config['host'] = host
+diff --git a/tests/test_etcd.py b/tests/test_etcd.py
+index 6ad63dd3..87d30cf7 100644
+--- a/tests/test_etcd.py
++++ b/tests/test_etcd.py
+@@ -235,6 +235,36 @@ class TestClient(unittest.TestCase):
+         self.assertRaises(etcd.EtcdWatchTimedOut, self.client.api_execute, '/timeout', 'POST', params={'wait': 'true'})
+         self.etcd.request_failed.assert_not_called()
+ 
++    @patch.object(EtcdClient, '_get_machines_list', Mock(return_value=['http://a:2379', 'http://b:2379']))
++    def test_reload_config_hosts(self):
++        def client(**kwargs):
++            config = {'hosts': 'a,b:2380', 'retry_timeout': 10, **kwargs}
++            return self.etcd.get_etcd_client(config, EtcdClient)
++
++        proxies = client(use_proxies=True)
++        self.assertEqual(proxies.machines_cache, ['http://a:2379', 'http://b:2380'])
++        proxies.set_base_uri('http://b:2380')
++
++        # the same endpoints written differently
++        proxies.reload_config({'hosts': ['a:2379', 'b:2380'], 'use_proxies': True})
++        self.assertFalse(proxies._update_machines_cache)
++        proxies.reload_config({'use_proxies': True})
++        self.assertFalse(proxies._update_machines_cache)
++
++        # an endpoint that stays is kept, one that went is left
++        proxies.reload_config({'hosts': 'a,b:2380,c', 'use_proxies': True})
++        self.assertTrue(proxies._update_machines_cache)
++        self.assertTrue(proxies._load_machines_cache())
++        self.assertEqual(proxies.machines_cache, ['http://b:2380', 'http://a:2379', 'http://c:2379'])
++        proxies.reload_config({'hosts': 'a,c', 'use_proxies': True})
++        proxies._load_machines_cache()
++        self.assertEqual(proxies.machines_cache, ['http://a:2379', 'http://c:2379'])
++
++        # with discovery the hosts are only a seed
++        discovery = client()
++        discovery.reload_config({'hosts': 'c'})
++        self.assertFalse(discovery._update_machines_cache)
++
+     def test_get_srv_record(self):
+         self.assertEqual(self.client.get_srv_record('_etcd-server._tcp.blabla'), [])
+         self.assertEqual(self.client.get_srv_record('_etcd-server._tcp.exception'), [])

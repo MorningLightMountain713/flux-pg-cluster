@@ -165,9 +165,9 @@ func (w *proxyWatch) ask(ctx context.Context) {
 		pkglog.Warnf("proxy blocked: %v", err)
 		return
 	}
-	// The majority is of the current members (the daemon keeps EtcdHosts to
-	// them); ips also holds every member this one remembers.
-	w.view.members = candidateIPs(&cfg)
+	// The majority is of the present members; ips also holds every member this
+	// one remembers.
+	w.view.members = presentMembers(&cfg)
 	for ip := range w.view.answers {
 		if !containsString(ips, ip) {
 			delete(w.view.answers, ip)

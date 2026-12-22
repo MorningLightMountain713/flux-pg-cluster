@@ -49,7 +49,8 @@ type Config struct {
 	EtcdElectionTimeoutMS   int
 
 	EtcdHosts          string // comma-separated IP:port pairs (no scheme)
-	PatroniEtcdHosts   string // node-local Patroni endpoints; self uses loopback
+	PatroniEtcdHosts   string // Patroni's etcd endpoints: its own over loopback, then other members'
+	EtcdVoters         string // the present members' addresses: etcd's started voters when it last had write quorum
 	EtcdInitialCluster string // comma-separated name=URL pairs
 	ClusterIPs         []string
 	ExpectedSystemID   string
@@ -285,6 +286,8 @@ func (c *Config) applyKV(key, val string) {
 		c.EtcdHosts = val
 	case "PATRONI_ETCD_HOSTS":
 		c.PatroniEtcdHosts = val
+	case "ETCD_VOTERS":
+		c.EtcdVoters = val
 	case "ETCD_INITIAL_CLUSTER":
 		c.EtcdInitialCluster = val
 	case "SSL_ENABLED":
@@ -379,6 +382,7 @@ func (c *Config) WriteClusterEnv() error {
 		"MY_IP=" + c.MyIP,
 		"ETCD_HOSTS=" + c.EtcdHosts,
 		"PATRONI_ETCD_HOSTS=" + c.PatroniEtcdHosts,
+		"ETCD_VOTERS=" + c.EtcdVoters,
 		"ETCD_INITIAL_CLUSTER=" + c.EtcdInitialCluster,
 		fmt.Sprintf("HOST_POSTGRES_PORT=%d", c.HostPostgresPort),
 		fmt.Sprintf("HOST_PROXY_PORT=%d", c.HostProxyPort),

@@ -28,9 +28,10 @@ restapi:
 
 etcd3:
   hosts: __PATRONI_ETCD_HOSTS__
-  # Flux host-port mappings may not support hairpin connections. Treat this
-  # node-specific list as fixed so Patroni does not replace its loopback entry
-  # with etcd's externally advertised URL during topology discovery.
+  # This member's own etcd over loopback, then two other members'. Flux host-port
+  # mappings may not support hairpin connections: without discovery Patroni does
+  # not replace the loopback entry with etcd's externally advertised URL. The
+  # agent rewrites the list when the membership changes.
   use_proxies: true
   protocol: __ETCD_PROTOCOL__
   cacert: /etc/ssl/cluster/ca/ca.crt

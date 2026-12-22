@@ -9,14 +9,17 @@ These tests verify that:
   1. Writes via the proxy succeed regardless of which node we connect to.
   2. When the current primary is killed, the proxy starts routing to the
      newly-elected primary within a reasonable time.
+  3. The members the cluster had before do not count towards the majority
+     the proxy routes by.
 """
 
+import json
 import time
 
 import psycopg2
 import pytest
 
-from tests.helpers.cluster import BASE_NODES
+from tests.helpers.cluster import BASE_NODES, NET
 
 
 PROXY_PORT = 5433
@@ -125,3 +128,39 @@ def test_proxy_reroutes_after_primary_kill(cluster, mock_api, pg_password):
 
     cluster.start_node(leader_container_key)
     pytest.fail("proxy did not reroute writes within 60s after primary kill")
+
+
+def test_proxy_routes_in_a_cluster_whose_members_were_all_replaced_once(cluster, mock_api, pg_password):
+    """A member remembers every address its cluster ever had, so that a lost one's data can be found again. After three
+    replacements those are twice the present members: counted, they would leave the proxies without a majority for good."""
+    cluster.wait_for_healthy(expected_members=3, timeout=300)
+    former = [f"{NET}.0.{host}" for host in (201, 202, 203)]
+    remember = ("import glob, json, sys\n"
+                "path, = glob.glob('/var/lib/postgresql/data/**/.flux-agent/cluster.json', recursive=True)\n"
+                "history = json.load(open(path))\n"
+                "history['members'] = sorted({*history['members'], *json.loads(sys.argv[1])})\n"
+                "open(path, 'w').write(json.dumps(history))\n")
+    def remembered(name: str) -> str:
+        return cluster._container(name).exec_run(["grep", "^ETCD_HOSTS=", "/etc/cluster_env"]).output.decode()
+
+    # Again until it holds: the agent writes the same file at every reconcile.
+    deadline = time.time() + 180
+    while missing := [n for n in BASE_NODES if not all(ip in remembered(n) for ip in former)]:
+        assert time.time() < deadline, f"{missing} never remembered the former members"
+        for name in missing:
+            out = cluster._container(name).exec_run(["/opt/patroni/bin/python", "-c", remember, json.dumps(former)])
+            assert out.exit_code == 0, out.output.decode()
+        time.sleep(3)
+
+    # Longer than an answer counts, so no answer from before keeps a route.
+    failed, tried, until = [], 0, time.time() + 45
+    while time.time() < until:
+        for cfg in BASE_NODES.values():
+            tried += 1
+            try:
+                conn = _connect_via_proxy(cfg.ip, pg_password)
+                conn.close()
+            except psycopg2.OperationalError as exc:
+                failed.append(f"{cfg.ip}: {str(exc).strip()[-90:]}")
+        time.sleep(1)
+    assert not failed, f"{len(failed)} of {tried} connections through the proxies failed: {failed[:3]}"

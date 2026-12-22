@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -198,6 +199,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 
 	if hasQuorum {
 		rememberPlacementCohort(cfg, ec, members)
+		recordVoters(cfg, members)
 	}
 
 	// Preserve committed peers even when the initial Flux view was incomplete
@@ -943,19 +945,61 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 	if err != nil {
 		return err
 	}
-	newHosts, newPatroniHosts, newInitial := buildEtcdTopology(cfg, ips)
-	if newInitial == cfg.EtcdInitialCluster && newHosts == cfg.EtcdHosts && newPatroniHosts == cfg.PatroniEtcdHosts && cfg.ExpectedSystemID == previousIdentity {
+	newHosts, newInitial := buildEtcdTopology(cfg, ips)
+	if newInitial == cfg.EtcdInitialCluster && newHosts == cfg.EtcdHosts && cfg.ExpectedSystemID == previousIdentity {
 		return nil
 	}
 	cfg.EtcdHosts = newHosts
-	cfg.PatroniEtcdHosts = newPatroniHosts
 	cfg.EtcdInitialCluster = newInitial
 	if err := cfg.WriteClusterEnv(); err != nil {
 		return err
 	}
-	updatePatroniYAMLMembers("/etc/patroni/patroni.yml", newPatroniHosts,
+	updatePatroniYAMLMembers("/etc/patroni/patroni.yml", cfg.PatroniEtcdHosts,
 		patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), newHosts))
 	return nil
+}
+
+// recordVoters keeps the present members' addresses for the proxy's majority
+// and Patroni's etcd endpoints. The remembered membership serves neither: it
+// names every member the cluster ever had.
+func recordVoters(cfg *config.Config, members []etcdmgr.Member) {
+	ips := voterIPs(members)
+	voters, hosts := strings.Join(ips, ","), patroniEtcdHosts(cfg, ips)
+	if voters == cfg.EtcdVoters && hosts == cfg.PatroniEtcdHosts {
+		return
+	}
+	pkglog.Infof("present members: %s; Patroni's etcd endpoints: %s", voters, hosts)
+	reload := hosts != cfg.PatroniEtcdHosts
+	cfg.EtcdVoters, cfg.PatroniEtcdHosts = voters, hosts
+	if err := cfg.WriteClusterEnv(); err != nil {
+		pkglog.Warnf("present members: %v", err)
+	}
+	if reload {
+		updatePatroniYAMLMembers("/etc/patroni/patroni.yml", hosts,
+			patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts))
+	}
+}
+
+// presentMembers are the members a majority is counted of: etcd's voters, or
+// every remembered one until the agent has seen etcd with write quorum.
+func presentMembers(cfg *config.Config) []string {
+	if voters := splitCSV(cfg.EtcdVoters); len(voters) > 0 {
+		return voters
+	}
+	return candidateIPs(cfg)
+}
+
+// voterIPs are the addresses of the started voting members: a learner serves
+// neither linearizable reads nor leases.
+func voterIPs(members []etcdmgr.Member) []string {
+	var ips []string
+	for _, m := range members {
+		if ip := extractHostFromURL(m.ClientURLs); ip != "" && !m.IsLearner && !m.Unstarted {
+			ips = append(ips, ip)
+		}
+	}
+	sort.Strings(ips)
+	return ips
 }
 
 // patroniAPIAllowlist is the REST API allowlist: this member's agent and every

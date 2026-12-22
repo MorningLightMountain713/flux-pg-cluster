@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
 func TestEmptyDCSRecoveryHintBypassesPeerDiscoveryAfterRevalidation(t *testing.T) {
@@ -373,16 +375,74 @@ func (errTestUnreachable) Error() string { return "unreachable" }
 func TestEtcdTopologyUsesLoopbackOnlyForPatroniSelf(t *testing.T) {
 	cfg := recoveryTestConfig()
 	ips := []string{"192.0.2.10", "192.0.2.11", "192.0.2.12"}
-	publicHosts, patroniHosts, initial := buildEtcdTopology(cfg, ips)
+	publicHosts, initial := buildEtcdTopology(cfg, ips)
+	patroniHosts := patroniEtcdHosts(cfg, ips)
 
 	if publicHosts != "192.0.2.10:12379,192.0.2.11:12379,192.0.2.12:12379" {
 		t.Fatalf("unexpected public hosts: %s", publicHosts)
 	}
-	if patroniHosts != "127.0.0.1:2379" {
+	if patroniHosts != "127.0.0.1:2379,192.0.2.12:12379,192.0.2.10:12379" {
 		t.Fatalf("unexpected Patroni hosts: %s", patroniHosts)
 	}
 	if !strings.Contains(initial, "node-192-0-2-11=https://192.0.2.11:12380") {
 		t.Fatalf("etcd peer advertisement must remain public: %s", initial)
+	}
+}
+
+func TestPatroniEtcdHostsAreItsOwnAndTwoOthers(t *testing.T) {
+	cfg := recoveryTestConfig()
+	for _, c := range []struct {
+		me   string
+		ips  []string
+		want string
+	}{
+		{"192.0.2.11", []string{"192.0.2.11"}, "127.0.0.1:2379"},
+		{"192.0.2.11", []string{"192.0.2.10", "192.0.2.11"}, "127.0.0.1:2379,192.0.2.10:12379"},
+		{"192.0.2.12", []string{"192.0.2.12", "192.0.2.10", "192.0.2.11"}, "127.0.0.1:2379,192.0.2.10:12379,192.0.2.11:12379"},
+		{"192.0.2.13", []string{"192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.14"},
+			"127.0.0.1:2379,192.0.2.14:12379,192.0.2.10:12379"},
+		{"192.0.2.99", []string{"192.0.2.10", "192.0.2.11"}, "127.0.0.1:2379,192.0.2.10:12379,192.0.2.11:12379"},
+	} {
+		cfg.MyIP = c.me
+		if got := patroniEtcdHosts(cfg, c.ips); got != c.want {
+			t.Errorf("%s of %v: got %s, want %s", c.me, c.ips, got, c.want)
+		}
+	}
+}
+
+func TestPatroniEtcdHostsComeFromStartedVoters(t *testing.T) {
+	url := func(ip string) string { return "https://" + ip + ":12379" }
+	members := []etcdmgr.Member{
+		{ID: "1", Name: "node-192-0-2-11", ClientURLs: url("192.0.2.11")},
+		{ID: "2", Name: "node-192-0-2-12", ClientURLs: url("192.0.2.12"), IsLearner: true},
+		{ID: "3", Unstarted: true},
+		{ID: "4", Name: "node-192-0-2-13", ClientURLs: url("192.0.2.13")},
+		{ID: "5", Name: "node-192-0-2-14", ClientURLs: url("192.0.2.14"), Unstarted: true},
+	}
+	want := "127.0.0.1:2379,192.0.2.13:12379"
+	if got := patroniEtcdHosts(recoveryTestConfig(), voterIPs(members)); got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+// After three replacements a cluster of three remembers six members.
+func TestAMajorityIsCountedOfThePresentMembers(t *testing.T) {
+	cfg := recoveryTestConfig()
+	cfg.EtcdHosts = "192.0.2.10:12379,192.0.2.11:12379,192.0.2.12:12379,192.0.2.13:12379,192.0.2.14:12379,192.0.2.15:12379"
+	if got := presentMembers(cfg); len(got) != 6 {
+		t.Fatalf("before etcd was seen with quorum every remembered member counts, got %v", got)
+	}
+	cfg.EtcdVoters = "192.0.2.13,192.0.2.14,192.0.2.15"
+	if got := strings.Join(presentMembers(cfg), ","); got != cfg.EtcdVoters {
+		t.Fatalf("got %s, want the voters %s", got, cfg.EtcdVoters)
+	}
+	now := time.Now()
+	view := proxyView{id: "db", members: presentMembers(cfg), limit: silence, answers: map[string]answer{
+		"192.0.2.13": {at: now, leads: true, info: &patroni.NodeInfo{State: "running", DatabaseSystemIdentifier: "db", Timeline: 4}},
+		"192.0.2.14": {at: now, info: &patroni.NodeInfo{State: "running", DatabaseSystemIdentifier: "db", Timeline: 4}},
+	}}
+	if got := view.primary(now); got != "192.0.2.13" {
+		t.Fatalf("two of three present members answer, the proxy routes to %q", got)
 	}
 }
 

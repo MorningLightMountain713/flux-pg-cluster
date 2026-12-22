@@ -30,7 +30,7 @@ func TestPlacementTransitionRequiresRecordedCutoff(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{MyIP: original[0], MyName: nodeNameFromIP(original[0]), EtcdPeerPort: 2380,
 				HostEtcdPeerPort: 2380, RetiredClusterIPs: tc.retired}
-			_, _, cfg.EtcdInitialCluster = buildEtcdTopology(cfg, original)
+			_, cfg.EtcdInitialCluster = buildEtcdTopology(cfg, original)
 			err := verifyPlacementTransition(cfg, placementCohort{Voters: original, Covered: tc.covered}, tc.current)
 			if (err == nil) != tc.ok {
 				t.Fatalf("unexpected result: %v", err)

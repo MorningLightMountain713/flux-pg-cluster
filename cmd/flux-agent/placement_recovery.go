@@ -190,7 +190,7 @@ func discoverPlacementRecovery(cfg *config.Config) (recoveryAuthority, bool, str
 
 	filtered := *cfg
 	filtered.ExpectedSystemID = id
-	_, _, filtered.EtcdInitialCluster = buildEtcdTopology(&filtered, view.IPs)
+	_, filtered.EtcdInitialCluster = buildEtcdTopology(&filtered, view.IPs)
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	peers := otherIPsFromInitialCluster(filtered.EtcdInitialCluster, filtered.MyName)
