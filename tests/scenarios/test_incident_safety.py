@@ -65,6 +65,39 @@ def test_registered_member_with_lost_etcd_state_is_replaced_as_learner(cluster):
     assert cluster.get_pg_system_id(victim) == original_id
 
 
+def test_another_databases_files_are_kept_although_the_wipe_switch_is_set(cluster):
+    """ALLOW_PG_DATA_WIPE=true, which every member here runs with, no longer deletes anything."""
+    leader = cluster.get_leader()
+    victim = next(name for name, cfg in BASE_NODES.items() if "node-" + cfg.ip.replace(".", "-") != leader)
+    container = cluster._container(victim)
+    assert container.exec_run(["printenv", "ALLOW_PG_DATA_WIPE"]).output.strip() == b"true"
+
+    def sh(script: str) -> str:
+        done = container.exec_run(["sh", "-ec", script])
+        assert done.exit_code == 0, done.output.decode()
+        return done.output.decode().strip()
+
+    data = sh("dirname $(ls -d /var/lib/postgresql/data/pg*/global)")
+    bin_dir = sh("ls -d /usr/lib/postgresql/$(cat " + data + "/PG_VERSION)/bin")
+    identity = f"{bin_dir}/pg_controldata {data} | sed -n 's/^Database system identifier: *//p'"
+    own = sh(identity)
+    sh(f"supervisorctl stop patroni; mv {data} {data}.own; "
+       f"runuser -u postgres -- {bin_dir}/initdb -D {data} >/dev/null; echo foreign > {data}/foreign_sentinel")
+    foreign = sh(identity)
+    assert foreign != own
+    try:
+        container.restart(timeout=10)
+        time.sleep(150)  # the wait before Patroni starts, then several of the agent's cycles
+        container.reload()
+        assert sh(identity) == foreign and sh(f"cat {data}/foreign_sentinel") == "foreign"
+        assert (cluster.patroni_status(victim) or {}).get("database_system_identifier") != foreign, "the foreign database joined"
+    finally:
+        container.exec_run(["sh", "-c", f"supervisorctl stop patroni; rm -rf {data}; mv {data}.own {data}"])
+        container.restart(timeout=10)
+    cluster.wait_for_healthy(timeout=300)
+    assert cluster.wait_for_pg_system_id(victim) == own
+
+
 def test_all_originals_unavailable_does_not_create_empty_database(cluster, mock_api):
     cluster.exec_sql("CREATE TABLE total_loss_sentinel (value text)")
     cluster.exec_sql("INSERT INTO total_loss_sentinel VALUES ('survives')")

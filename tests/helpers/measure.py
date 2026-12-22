@@ -8,10 +8,11 @@
     run.results   # per-writer RTO / RPO
     run.path      # the JSON report
 
-Two writers run for the whole run: ``proxy`` connects through every member's
+Two writers run for the whole run: ``proxy`` connects through every base member's
 primary-routing proxy (port 5433) and ``direct`` to every member's PostgreSQL
 (port 5432); each takes the first host, in order, that accepts writes. ``first``
-puts one member at the head of both lists.
+puts one member at the head of both lists; ``also`` adds the addresses of members
+beyond the base three.
 """
 from __future__ import annotations
 
@@ -38,10 +39,10 @@ def node_for_member(member: str) -> str:
 
 class MeasuredRun:
     def __init__(self, cluster: ClusterManager, password: str, name: str, *, interval: float = 0.1,
-                 first: Optional[str] = None) -> None:
+                 first: Optional[str] = None, also: tuple[str, ...] = ()) -> None:
         self.cluster = cluster
         self.name = name
-        ips = [cfg.ip for cfg in BASE_NODES.values()]
+        ips = [*(cfg.ip for cfg in BASE_NODES.values()), *also]
         if first is not None:
             ips = [first] + [ip for ip in ips if ip != first]
         self.direct = dsn(ips, PG_PORT, password)

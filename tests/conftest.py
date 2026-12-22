@@ -22,6 +22,8 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
+    if "unit" in item.path.parts:
+        return  # no members, and maybe no Docker
     keep = item.config.getoption("--keep-logs")
     if not ((report.when == "call" and (report.failed or keep)) or (report.when == "setup" and report.failed)):
         return

@@ -8,6 +8,7 @@ no acknowledged write, make commits faster, and stay there.
 Run with --timers production and
 --etcd-env PRIMARY_PLACEMENT_HOLD_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_INTERVAL_SECONDS=60
 (the interval so short that only the rule itself can keep it from moving on).
+With --etcd-env PRIMARY_PLACEMENT=off as well, the primary must stay where it is.
 """
 from __future__ import annotations
 
@@ -68,8 +69,32 @@ def _commit_ms(cluster, node: str) -> float:
     return times[len(times) // 2]
 
 
+def _off(request) -> bool:
+    return "PRIMARY_PLACEMENT=off" in request.config.getoption("--etcd-env")
+
+
+@pytest.mark.timeout(1800)
+def test_off_keeps_a_far_primary(request, cluster, faults):
+    if not _off(request):
+        pytest.skip("needs --etcd-env PRIMARY_PLACEMENT=off")
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    far = node_for_member(cluster.get_leader())
+    near = [n for n in BASE_NODES if n != far]
+    try:
+        _shape(faults, {"a": near[0], "b": near[1], "c": far}, TOPOLOGIES["near-and-overseas"])
+        assert _commit_ms(cluster, far) > 100, "the primary is not far from the others: the case proves nothing"
+        time.sleep(2 * SETTLE_SECONDS + 60)
+        assert cluster.get_leader() == member_name(BASE_NODES[far].ip), "the primary handed over with PRIMARY_PLACEMENT=off"
+        assert _hand_overs(cluster) == 0
+    finally:
+        for name in BASE_NODES:
+            faults.heal(BASE_NODES[name].container_name)
+
+
 @pytest.mark.timeout(2700)
-def test_a_far_primary_hands_over_once_and_not_away_from_its_clients(cluster, faults, pg_password):
+def test_a_far_primary_hands_over_once_and_not_away_from_its_clients(request, cluster, faults, pg_password):
+    if _off(request):
+        pytest.skip("PRIMARY_PLACEMENT=off")
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     far = node_for_member(cluster.get_leader())
     near = [n for n in BASE_NODES if n != far]

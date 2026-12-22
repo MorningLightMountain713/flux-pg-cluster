@@ -98,7 +98,9 @@ def test_unpinned_empty_nodes_do_not_initialize_after_total_outage(cluster, mock
             cluster.kill_node(name)
         mock_api.set_nodes([ip(13), ip(14)])
         for name in ("test-node4", "test-node5"):
-            cluster.spawn_fresh_node(name, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref=NODE_IMAGE)
+            # The deprecated switch authorizes nothing.
+            cluster.spawn_fresh_node(name, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref=NODE_IMAGE,
+                                     env_overrides={"ALLOW_ANY_NODE_BOOTSTRAP": "true"})
         time.sleep(75)
         for name in ("test-node4", "test-node5"):
             result = cluster._container(name).exec_run(["sh", "-ec", NO_CLUSTER + "; test ! -e /var/lib/etcd/.flux-pg-identity.json"])

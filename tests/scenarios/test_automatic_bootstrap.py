@@ -82,3 +82,17 @@ def test_all_placement_volumes_lost_can_bootstrap_a_new_database(cluster, projec
     assert all(recovered.get_pg_system_id(name) == new_id for name in BASE_NODES)
     assert recovered.exec_sql("SELECT to_regclass('public.automatic_bootstrap_sentinel')") == [(None,)]
     assert recovered.exec_sql("SELECT count(*) FROM pg_database WHERE datname = 'automatic_bootstrap_app'") == [(1,)]
+
+
+def test_the_older_name_of_the_switch_bootstraps_too(cluster, project_dir, compose_cmd, docker_client):
+    """ALLOW_NEW_CLUSTER_BOOTSTRAP=true alone creates a cluster on empty volumes."""
+    override = project_dir / ".pytest_cache" / "automatic-bootstrap.json"
+    spec = json.loads(override.read_text())
+    for service in spec["services"].values():
+        service["environment"] |= {"AUTO_BOOTSTRAP_IF_FRESH": "false", "ALLOW_NEW_CLUSTER_BOOTSTRAP": "true"}
+    override.write_text(json.dumps(spec))
+    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
+    subprocess.run(compose_cmd + ["up", "-d", "--no-build"], cwd=project_dir, check=True)
+    created = ClusterManager(docker_client)
+    created.wait_for_healthy(timeout=360)
+    assert created.exec_sql("SELECT count(*) FROM pg_database WHERE datname = 'automatic_bootstrap_app'") == [(1,)]

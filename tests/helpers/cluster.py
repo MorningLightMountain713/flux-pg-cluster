@@ -51,6 +51,7 @@ EXTRA_NODES = {
     "test-node5": NodeConfig(f"{PROJECT}-test-node5", ip(14)),
     "test-node6": NodeConfig(f"{PROJECT}-test-node6", ip(15)),
     "test-node7": NodeConfig(f"{PROJECT}-test-node7", ip(16)),
+    "test-node8": NodeConfig(f"{PROJECT}-test-node8", ip(17)),
 }
 
 NETWORK_NAME = f"{PROJECT}_cluster_network"
