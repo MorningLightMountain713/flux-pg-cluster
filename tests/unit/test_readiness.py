@@ -57,3 +57,25 @@ def test_readiness_requires_writable_primary_and_direct_live_members(monkeypatch
     else:
         with pytest.raises(TimeoutError):
             manager.wait_for_healthy(timeout=1)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [0]
+    monkeypatch.setattr(helpers.time, "time", lambda: now[0])
+    monkeypatch.setattr(helpers.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    return now
+
+
+def test_system_id_waits_for_a_member_whose_patroni_is_stopped(monkeypatch, clock):
+    manager = helpers.ClusterManager(None)
+    monkeypatch.setattr(manager, "patroni_status", lambda node: (
+        {"database_system_identifier": "7"} if clock[0] >= 40 else None))
+    assert manager.wait_for_pg_system_id("postgres-node2") == "7"
+
+
+def test_system_id_fails_for_a_member_that_never_answers(monkeypatch, clock):
+    manager = helpers.ClusterManager(None)
+    monkeypatch.setattr(manager, "patroni_status", lambda node: None)
+    with pytest.raises(TimeoutError, match="postgres-node2"):
+        manager.wait_for_pg_system_id("postgres-node2", timeout=30)

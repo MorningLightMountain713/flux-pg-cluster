@@ -431,6 +431,16 @@ class ClusterManager:
             return status.get("database_system_identifier")
         return None
 
+    def wait_for_pg_system_id(self, node_name: str, timeout: int = 180) -> str:
+        """The member's system identifier, once its Patroni answers: a member
+        moving into the versioned layout stops Patroni while it moves."""
+        deadline = time.time() + timeout
+        while not (found := self.get_pg_system_id(node_name)):
+            if time.time() > deadline:
+                raise TimeoutError(f"{node_name}'s Patroni did not answer within {timeout}s")
+            time.sleep(2)
+        return found
+
     def exec_sql(self, query: str, dbname: str = "postgres") -> list:
         deadline = time.time() + 120
         last_error: Exception | None = None

@@ -84,7 +84,7 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
         subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build",
                                       "--force-recreate", name], cwd=project_dir, check=True)
         cluster.wait_for_healthy(timeout=240)
-        assert cluster.get_pg_system_id(name) == system_id
+        assert cluster.wait_for_pg_system_id(name) == system_id
         assert cluster.exec_sql("SELECT value FROM placement_sentinel") == [("retained",)]
         if i < len(names) - 1:
             # Mixed images keep the recorded membership.

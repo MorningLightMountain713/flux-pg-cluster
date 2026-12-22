@@ -151,7 +151,7 @@ def _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images,
         for name in sequence:
             # A replica a fast rollout leaves stranded on another branch rejoins through the agent's stuck rule.
             _wait_docker_healthy(cluster._container(name), timeout=REJOIN_SECONDS)
-            assert cluster.get_pg_system_id(name) == system_id
+            assert cluster.wait_for_pg_system_id(name) == system_id
         run.wait_for_writes_after(time.time(), timeout=600)
         run.settle(20)
         versions = {name: cluster._container(name).exec_run(["etcd", "--version"]).output.decode().split("\n")[0] for name in BASE_NODES}
@@ -215,15 +215,6 @@ def _sh(cluster, node: str, script: str) -> str:
         return ""
 
 
-def _system_id(cluster, node: str, timeout: int = 180) -> str:
-    """The member's PostgreSQL system identifier, once its Patroni answers."""
-    deadline = time.time() + timeout
-    while not (found := cluster.get_pg_system_id(node)):
-        assert time.time() < deadline, f"{node}'s Patroni did not answer"
-        time.sleep(2)
-    return found
-
-
 @pytest.mark.timeout(3600)
 def test_rollout_converts_the_layout(request, cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password):
     """Production's clusters hold their data at the volume's root. Once every
@@ -264,7 +255,7 @@ def test_rollout_converts_the_layout(request, cluster, project_dir, compose_cmd,
     for n in BASE_NODES:
         assert "LAYOUT CONVERSION" in _sh(cluster, n, "cat /var/log/supervisor/updater.out.log"), \
             f"{n} never converted: the case proves nothing for it"
-    _assert_converted(cluster, run, major, _system_id(cluster, "postgres-node1"))
+    _assert_converted(cluster, run, major, cluster.wait_for_pg_system_id("postgres-node1"))
 
 
 def _wait_until_none_at_root(cluster, timeout: int) -> None:
@@ -282,7 +273,7 @@ def _assert_converted(cluster, run, major: str, system_id: str) -> None:
     cluster.exec_sql("SELECT pg_switch_wal()")
     for n in BASE_NODES:
         assert _sh(cluster, n, f"test -f {ROOT}/pg{major}/PG_VERSION && echo yes") == "yes", f"{n} is not in pg{major}/"
-        assert _system_id(cluster, n) == system_id, f"{n} changed identity"
+        assert cluster.wait_for_pg_system_id(n) == system_id, f"{n} changed identity"
         assert _sh(cluster, n, "runuser -u postgres -- psql -XAt -h /var/run/postgresql -c 'SHOW archive_mode'") == "always", n
     deadline = time.time() + 180
     while not all(_sh(cluster, n, f"ls {ROOT}/wal-archive/*/ 2>/dev/null | grep -c '^[0-9A-F]\\{{24\\}}$'") not in ("", "0")
@@ -317,7 +308,7 @@ def test_rollout_finishes_an_interrupted_move(request, cluster, docker_client, p
     replaced = RESULTS_DIR / f"replaced-{request.node.name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
     _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images, pg_password,
              "replicas-first", "healthy", replaced)
-    system_id = _system_id(cluster, "postgres-node1")
+    system_id = cluster.wait_for_pg_system_id("postgres-node1")
     major = _sh(cluster, "postgres-node1", f"cat {ROOT}/PG_VERSION {ROOT}/pg*/PG_VERSION 2>/dev/null | head -1")
     assert major.isdigit(), major
 
@@ -398,7 +389,7 @@ def test_rollback_after_conversion_keeps_the_data(request, cluster, docker_clien
              "replicas-first", "healthy", replaced)
     _wait_until_none_at_root(cluster, 1500)
     cluster.wait_for_healthy(expected_members=3, timeout=600)
-    system_id = _system_id(cluster, "postgres-node1")
+    system_id = cluster.wait_for_pg_system_id("postgres-node1")
     major = _sh(cluster, "postgres-node1", f"cat {ROOT}/pg*/PG_VERSION 2>/dev/null | head -1")
     assert major.isdigit(), major
     old_image, new_image = rollout_images
@@ -432,7 +423,7 @@ def test_rollback_after_conversion_keeps_the_data(request, cluster, docker_clien
         run.settle(20)
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
-    assert _system_id(cluster, replica) == system_id
+    assert cluster.wait_for_pg_system_id(replica) == system_id
 
     with MeasuredRun(cluster, pg_password, "rollback-all") as run:
         run.settle(10)
@@ -467,7 +458,7 @@ def test_rollback_before_every_member_runs_the_release(cluster, project_dir, com
     own data, the cluster serving throughout, no acknowledged write lost."""
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     cluster.switch_to_quorum_commit()
-    system_id = _system_id(cluster, "postgres-node1")
+    system_id = cluster.wait_for_pg_system_id("postgres-node1")
     old_image, new_image = rollout_images
     primary = node_for_member(cluster.get_leader())
     replicas = [n for n in BASE_NODES if n != primary]
@@ -486,4 +477,4 @@ def test_rollback_before_every_member_runs_the_release(cluster, project_dir, com
         run.settle(20)
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
-    assert {n: _system_id(cluster, n) for n in BASE_NODES} == {n: system_id for n in BASE_NODES}
+    assert {n: cluster.wait_for_pg_system_id(n) for n in BASE_NODES} == {n: system_id for n in BASE_NODES}
