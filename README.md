@@ -224,6 +224,8 @@ Key Points:
 | `ETCD_AUTO_COMPACTION_RETENTION` | Keyspace history etcd keeps before compacting (a duration) | `1h` |
 | `ETCD_HEARTBEAT_INTERVAL`, `ETCD_ELECTION_TIMEOUT` | etcd's raft timers in milliseconds, the same on every member; an election timeout under five heartbeats or over 50 s falls back to the defaults. A member whose round trip to another is over a tenth of the election timeout logs so once, with values that fit | `200`, `2000` |
 | `ETCD_*` | Any other etcd setting by its environment name, e.g. `ETCD_QUOTA_BACKEND_BYTES` (the same on every member) | etcd's |
+| `PRIMARY_PLACEMENT` | `off` keeps a primary where it is; by default one far from the other members hands over ([below](#a-primary-far-from-the-others)) | `auto` |
+| `PRIMARY_PLACEMENT_HOLD_SECONDS`, `PRIMARY_PLACEMENT_INTERVAL_SECONDS` | How long a primary must have been worse placed before it hands over, and the least time between two hand-overs | `3600`, `86400` |
 | `CLUSTER_SEED_IPS` | Optional comma-separated known peer IPs, probed in addition to discovery and persisted membership. | empty |
 | `RETIRED_CLUSTER_IPS` | Operator-confirmed fenced former peers excluded from active discovery/recovery. Never use merely because Flux omitted a node. | empty |
 | `ALLOW_NEW_CLUSTER_BOOTSTRAP` | Opt in to automatic creation after the full deployment confirms empty data and no identity. Same checks as `AUTO_BOOTSTRAP_IF_FRESH`. | `false` |
@@ -396,20 +398,56 @@ key expires, and relies on a watchdog when Patroni itself cannot run (stalled,
 killed, or blocked on etcd). A Linux watchdog resets the whole host, which on a
 Flux node runs other apps, so each member runs a fence instead: `flux-agent
 fence`, a process outside Patroni that Patroni drives as a required watchdog
-(`watchdog: {mode: required, driver: fence}`; no member becomes leader without
+(`watchdog: {mode: required, driver: flux_fence.FenceWatchdog}`; no member becomes leader without
 one). Patroni arms it on promotion and renews it after each leader key update;
-if a renewal does not come within `PATRONI_TTL` − 5 s, or, while etcd has no
-quorum, by `PATRONI_TTL` − 2 s from the last round every member accepted, the
-fence stops every PostgreSQL process of the container (all stopped, then
+`PATRONI_TTL` − 2 s after the last leader key update was sent or, while etcd has
+no quorum, the last round began that every member accepted, the fence stops every PostgreSQL process of the container (all stopped, then
 killed; the next start replays WAL). Patroni disarms it on demotion. A Patroni
 that disappears without disarming leaves it armed, so it fires on schedule.
 The fence logs each kill to `fence.out.log` with the time to the millisecond.
 A fence that has fired refuses the next renewal (`error fired`), and Patroni
 arms it again before it keeps the leader role, or demotes. Once the deadline
 Patroni last gave the fence has passed, Patroni neither renews nor takes back
-the leader key, even one that is absent: a member frozen past its TTL (a stalled
-host, a paused VM) cannot take the cluster back from the member promoted
-meanwhile when it wakes.
+the leader key, even one that is absent: a member frozen past its TTL (its
+processes or container stopped, a stalled host) cannot take the cluster back from
+the member promoted meanwhile when it wakes.
+
+A hypervisor that pauses the machine stops its system clocks, and the deadline
+with them. The fence therefore compares them every 20 ms with two clocks of the
+hardware, the processor's cycle counter and the real-time clock, and brings the
+deadline forward by the time the machine stood still: a primary whose VM was
+paused past its deadline is stopped within milliseconds of waking. Where no such
+clock runs on (arm64, some hypervisors), and as a second line everywhere, a
+member that runs as primary and finds another holding the leader key on a newer
+timeline of the same database stops its PostgreSQL (`flux-agent proxy`, every
+`PROXY_HEALTH_INTERVAL_SECONDS`, 3 by default). A member that does not answer never causes it.
+Between waking and the stop, a client connected to PostgreSQL directly can still
+be answered.
+
+### A primary far from the others
+
+A commit waits for the nearest replica (the nearest
+`PATRONI_SYNCHRONOUS_NODE_COUNT`). With two members 20 ms apart and a third
+165 ms away, it waits 20 ms on either of the two and 165 ms on the third. A
+primary that ends up on such a third member hands over by a planned switchover
+when, for an hour, every check finds that:
+
+- a commit there waits at least 50 ms more, and at least twice as long, as on
+  every other member;
+- the members its clients connect through would on average not be further from
+  the new primary, and most clients come from known members;
+- every member runs this image, streams and is in the quorum, and no upgrade,
+  move, layout conversion or maintenance pause is under way.
+
+A check that cannot tell, because a replica is not streaming at that moment, does
+not restart the hour. Before the switchover the primary fills its current 16 MB WAL
+segment in small pieces, at the replicas' pace: PostgreSQL sends what is unused of
+it to every replica while it shuts down, which would leave the cluster without a
+primary for that long.
+
+It happens at most once a day per cluster, and moving back would need the links
+to change fourfold. `updater.out.log` names the reason (`primary placement:`).
+Which member takes over when a primary fails does not depend on distance.
 
 ### etcd's leader and the Patroni primary
 
@@ -477,7 +515,7 @@ Each node runs a lightweight TCP proxy on **port 5433** that automatically route
 App → any-node:5433 (proxy) → discovers primary via Patroni API → forwards to primary:5432
 ```
 
-After a failover, the proxy detects the new primary within `PROXY_HEALTH_INTERVAL_SECONDS` (default 3 s) and routes new connections there automatically. In-flight connections are not interrupted.
+The proxy asks every member's Patroni every `PROXY_HEALTH_INTERVAL_SECONDS` (default 3 s) whether it leads, each on its own, and routes on their latest answers. An answer counts at once: after a failover new connections go to the new primary, and connections to the old one are closed. A member that does not answer in time keeps its last answer for 10 seconds, so a slow or lossy link does not interrupt connections. With no answer from most members the proxy routes nowhere.
 
 #### Connection Strings
 
@@ -538,17 +576,44 @@ certificate on these calls.
 
 While etcd has no quorum the primary keeps running as long as every member
 accepts its `POST /failsafe` (Patroni failsafe mode, on by default). The image
-patches Patroni (`patches/patroni/`): each HA cycle asks the members beside its
+patches Patroni ([below](#patroni-patches-and-driver)): each HA cycle asks the members beside its
 etcd calls, a request lost on a slow or lossy link is asked again, and once every
 member has accepted, the fence (below) is set to stop PostgreSQL before any
 replica may take over. A member that accepts stays out of the leader race for
 `PATRONI_TTL` from then, so the primary always stops first.
+
+### Patroni patches and driver
+
+`patches/patroni/` holds the changes to the pinned Patroni as commits, with their
+tests. They apply in order, exactly, or the build fails:
+
+1. *A crash recovery that PANICs behind a newer leader fails the rewind*: the
+   member is cloned again.
+2. *Watchdogs from external drivers, with deadlines*: `watchdog.driver` can name a
+   class outside Patroni, and a watchdog can be given the moment to stop
+   PostgreSQL at.
+3. *Failsafe: ask a member again until the watchdog deadline*: with a watchdog
+   that takes no deadlines, Patroni's own behaviour is unchanged.
+
+`patroni-drivers/flux_fence.py` is the fence's driver, outside the patches.
+`scripts/test-patroni.sh` runs Patroni's unit tests on the patched release and the
+driver's check.
+
+To move to a new Patroni release: in a Patroni clone, `git am` the patches on the
+current release's tag and rebase that branch onto the new tag; compare the two
+with `git range-diff`; read upstream's changes to `update_lock`, `_run_cycle`,
+`_handle_dcs_error`, `check_failsafe_topology` and `patroni/watchdog/`, which can
+change what a patch means without a conflict; write the patches back with `git
+format-patch -N --zero-commit --no-signature`; change the pin in
+`requirements-runtime.*`; then run `scripts/test-patroni.sh` and the failsafe, fence
+and frozen-primary scenarios.
 
 ## Files Overview
 
 - **Dockerfile**: Multi-stage build — Go binary compiled inside Docker, no local Go toolchain needed
 - **docker-compose.yml**: Service definition with networking and volumes
 - **patroni.yml.tpl**: Template for Patroni configuration
+- **patches/patroni/**, **patroni-drivers/**: Changes to Patroni, and the fence's watchdog driver
 - **supervisord.conf**: Process management configuration (etcd, fence, wal-peers, patroni, updater, proxy, backup)
 - **cmd/flux-agent/**: Go source for the agent binary (init, daemon, etcd bootstrap, proxy)
 
