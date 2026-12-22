@@ -30,6 +30,7 @@ TOPOLOGIES = {
     "two-near-one-far": {("a", "b"): (15, 0), ("a", "c"): (110, 0), ("b", "c"): (110, 0)},
     "triangle": {("a", "b"): (20, 0), ("a", "c"): (80, 0), ("b", "c"): (150, 0)},
     "far-and-lossy": {("a", "b"): (15, 0), ("a", "c"): (150, 2), ("b", "c"): (150, 2)},
+    "near-and-overseas": {("a", "b"): (20, 0), ("a", "c"): (165, 1), ("b", "c"): (180, 1)},
     "intercontinental": {("a", "b"): (90, 0), ("a", "c"): (180, 0), ("b", "c"): (250, 0)},
 }
 CASES = [pytest.param(t, where, id=f"{t}-primary-{where}") for t in TOPOLOGIES for where in ("near", "far")]

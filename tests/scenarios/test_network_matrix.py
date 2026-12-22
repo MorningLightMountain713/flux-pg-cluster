@@ -26,7 +26,12 @@ RTT_MS = [1, 20, 50, 100, 200, 300]
 LOSS_PCT = [0, 0.5, 1, 2, 5]
 STEADY_SECONDS = 120
 
-CELLS = [pytest.param(rtt, loss, id=f"rtt{rtt}ms-loss{loss}pct") for rtt, loss in itertools.product(RTT_MS, LOSS_PCT)]
+# Links longer than etcd's default election timeout is meant for.
+FAR_RTT_MS = [400, 500, 700]
+FAR_LOSS_PCT = [0, 2, 5]
+
+CELLS = [pytest.param(rtt, loss, id=f"rtt{rtt}ms-loss{loss}pct")
+         for rtt, loss in [*itertools.product(RTT_MS, LOSS_PCT), *itertools.product(FAR_RTT_MS, FAR_LOSS_PCT)]]
 
 
 @pytest.fixture(autouse=True)
