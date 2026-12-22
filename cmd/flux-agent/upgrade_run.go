@@ -191,8 +191,6 @@ func runUpgradeAction(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw
 		return finishUpgrade(cfg, ec, v, raw)
 	case actStartOld:
 		if !patroniRunning() {
-			// The data may have moved into the versioned layout before the abort.
-			resetDataDirCache()
 			dir, err := newClusterDataDir()
 			if err != nil {
 				return err
@@ -468,7 +466,6 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	if err := atomicWrite(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(oldDir)+"\n")); err != nil {
 		return err
 	}
-	resetDataDirCache()
 	newDir := newDataDir(postgresMount, r.To)
 	oldBin := filepath.Join(postgresRoot, r.From, "bin")
 	newBin := filepath.Join(postgresRoot, r.To, "bin")
@@ -520,7 +517,6 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	if err := atomicWrite(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(newDir)+"\n")); err != nil {
 		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
 	}
-	resetDataDirCache()
 	r2.ToSystemID = newSID
 	return setStepRecord(cfg, ec, raw, r2, stepStarting, "")
 }
@@ -529,7 +525,6 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 // refreshes planner statistics and lets the replicas reclone.
 func startNewMajor(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
 	r := *v.Record
-	resetDataDirCache()
 	newDir := newDataDir(postgresMount, r.To)
 	newBin := filepath.Join(postgresRoot, r.To, "bin")
 	if !patroniRunning() {
@@ -581,7 +576,6 @@ func recloneSelf(cfg *config.Config, ec *etcdmgr.Client, v upgradeView) error {
 	if err := dropOldData(postgresMount); err != nil {
 		return err
 	}
-	resetDataDirCache()
 	if err := saveReplacementIdentity(cfg, postgresMount, replacementIdentityFile, r.ToSystemID, candidateIPs(cfg), []string{r.FromSystemID}); err != nil {
 		return err
 	}

@@ -7,7 +7,7 @@ import psycopg2
 import pytest
 import requests
 
-from tests.helpers.layout import DATA_DIR, NO_CLUSTER
+from tests.helpers.layout import DATA_DIR, MOUNT, NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.waiting import wait_until
@@ -53,7 +53,7 @@ def client_view(mock_api, ip, ips):
         requests.put(path, json={"nodes": [{"ip": entry} for entry in ips]}, timeout=10).raise_for_status()
 
 
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(1800)
 def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_dir, compose_cmd,
                                                       rollout_images, rolling_spec, pg_password, request):
     _, new_image = rollout_images
@@ -89,6 +89,11 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
     client_view(mock_api, initial_ips[0], None)
     wait_until("survivor did not record the fully upgraded voting membership",
                lambda: cluster._container(names[0]).exec_run(["test", "-s", COHORT]).exit_code == 0)
+
+    # The members move their data off the volume's root while everything else on them goes on running.
+    wait_until("not every member moved its data into the versioned layout",
+               lambda: all(cluster.data_dir(name) != MOUNT for name in names), timeout=600)
+    cluster.wait_for_healthy(timeout=240)
 
     # Retire the current primary so both sessions can write before delisting.
     # Keep the same sessions open to detect stale pooled connections.

@@ -69,38 +69,46 @@ func newDataDir(mount, major string) string {
 	return filepath.Join(mount, "pg"+major)
 }
 
-var (
-	dataDirMu    sync.Mutex
-	dataDirFound string
-)
+// dataDirFinder answers where the cluster under mount is now. The updater moves
+// it while other processes of this member run, into the versioned layout and at a
+// major upgrade, so none of them may keep an answer.
+type dataDirFinder struct {
+	mount string
+	mu    sync.Mutex
+	last  string
+}
 
-// pgDataDir is this member's PostgreSQL data directory: the one holding its
-// cluster or, on a volume that holds none, the mount itself, where every reader
-// finds no data. Once a cluster is found the answer is kept for the process.
-// init refuses to start a member whose mount cannot be read this way.
-func pgDataDir() string {
-	dataDirMu.Lock()
-	defer dataDirMu.Unlock()
-	if dataDirFound != "" {
-		return dataDirFound
+// current is the data directory holding the cluster or, where there is none, the
+// mount itself, where every reader finds no data. While files are being moved it
+// is the last one found.
+func (f *dataDirFinder) current() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dir, found, err := locateDataDir(f.mount)
+	if err != nil {
+		if f.last != "" {
+			return f.last, nil
+		}
+		return "", err
 	}
-	dir, found, err := locateDataDir(postgresMount)
+	if !found {
+		f.last = ""
+		return f.mount, nil
+	}
+	f.last = dir
+	return dir, nil
+}
+
+var memberDataDir = dataDirFinder{mount: postgresMount}
+
+// pgDataDir is this member's PostgreSQL data directory. init refuses to start a
+// member whose mount cannot be read this way.
+func pgDataDir() string {
+	dir, err := memberDataDir.current()
 	if err != nil {
 		panic(fmt.Sprintf("PostgreSQL data directory: %v", err))
 	}
-	if !found {
-		return postgresMount
-	}
-	dataDirFound = dir
 	return dir
-}
-
-// resetDataDirCache forgets the located data directory, after this process
-// has moved or replaced it.
-func resetDataDirCache() {
-	dataDirMu.Lock()
-	defer dataDirMu.Unlock()
-	dataDirFound = ""
 }
 
 // newClusterDataDir is where this member's cluster lives once it exists: the

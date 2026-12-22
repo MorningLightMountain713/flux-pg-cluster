@@ -77,3 +77,51 @@ func TestLocateDataDir(t *testing.T) {
 		}
 	})
 }
+
+func TestTheDataDirectoryIsFoundWhereItIsNow(t *testing.T) {
+	mount := t.TempDir()
+	put := func(name, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(mount, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(mount, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drop := func(name string) {
+		t.Helper()
+		if err := os.RemoveAll(filepath.Join(mount, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	member := dataDirFinder{mount: mount}
+	is := func(when, want string) {
+		t.Helper()
+		if got, err := member.current(); err != nil || got != filepath.Join(mount, want) {
+			t.Fatalf("%s: %q, %v; want %q", when, got, err, want)
+		}
+	}
+	is("an empty volume", "")
+	put("PG_VERSION", "15\n")
+	is("a cluster at the volume's root", "")
+	put(layoutJournal, "{}")
+	drop("PG_VERSION")
+	is("part-way through its move", "")
+	put("pg15/PG_VERSION", "15\n")
+	drop(layoutJournal)
+	is("moved into the versioned layout", "pg15")
+	put(activeDataFile, "pg15\n")
+	put("pg18/PG_VERSION", "18\n")
+	is("while the new major is linked", "pg15")
+	put(activeDataFile, "pg18\n")
+	is("upgraded", "pg18")
+	drop("pg15")
+	drop("pg18")
+	drop(activeDataFile)
+	is("dropped to be cloned again", "")
+	put(layoutJournal, "{}")
+	if _, err := member.current(); err == nil {
+		t.Fatal("a volume that never held a cluster cannot be part-way through a move")
+	}
+}

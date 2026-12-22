@@ -225,7 +225,6 @@ func convertToVersionedLayout(cfg *config.Config) error {
 		supervisorctl("start", "patroni")
 		return err
 	}
-	resetDataDirCache()
 	pkglog.Infof("layout: moved PostgreSQL %s into %s", major, dir)
 	if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg,
 		filepath.Join(postgresRoot, major, "bin"), dir); err != nil {
