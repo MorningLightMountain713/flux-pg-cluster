@@ -133,4 +133,7 @@ A major upgrade begins only once every member has moved.
   trips on links up to 200 ms. An app whose members sit further apart sets
   `ETCD_HEARTBEAT_INTERVAL` and `ETCD_ELECTION_TIMEOUT` (milliseconds, the same
   on every member) in its spec; etcd reads them when it starts, so they apply
-  as the spec update redeploys each member.
+  as the spec update redeploys each member. Each member measures its round
+  trip to the others and logs `link to <member>: round trip … is over a tenth of
+  etcd's election timeout`, with values that fit, once when a link becomes that
+  slow and once when it no longer is.

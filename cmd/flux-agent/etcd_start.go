@@ -620,18 +620,28 @@ func etcdCompactionArgs(retention string) []string {
 	}
 }
 
-// etcdTimerArgs are etcd's raft timers. Values etcd would refuse (not
+// maxEtcdElectionTimeoutMS is the longest election timeout etcd accepts.
+const maxEtcdElectionTimeoutMS = 50000
+
+// etcdTimers are the raft timers etcd runs with. Values etcd would refuse (not
 // positive, an election timeout under five heartbeats or over 50 s) fall back
 // to the defaults rather than stop etcd from starting.
+func etcdTimers(heartbeatMS, electionMS int) (heartbeat, election int) {
+	if heartbeatMS <= 0 || electionMS < 5*heartbeatMS || electionMS > maxEtcdElectionTimeoutMS {
+		return config.DefaultEtcdHeartbeatIntervalMS, config.DefaultEtcdElectionTimeoutMS
+	}
+	return heartbeatMS, electionMS
+}
+
 func etcdTimerArgs(heartbeatMS, electionMS int) []string {
-	if heartbeatMS <= 0 || electionMS < 5*heartbeatMS || electionMS > 50000 {
+	heartbeat, election := etcdTimers(heartbeatMS, electionMS)
+	if heartbeat != heartbeatMS || election != electionMS {
 		pkglog.Warnf("etcd heartbeat %d ms / election timeout %d ms is not valid; using %d / %d",
-			heartbeatMS, electionMS, config.DefaultEtcdHeartbeatIntervalMS, config.DefaultEtcdElectionTimeoutMS)
-		heartbeatMS, electionMS = config.DefaultEtcdHeartbeatIntervalMS, config.DefaultEtcdElectionTimeoutMS
+			heartbeatMS, electionMS, heartbeat, election)
 	}
 	return []string{
-		fmt.Sprintf("--heartbeat-interval=%d", heartbeatMS),
-		fmt.Sprintf("--election-timeout=%d", electionMS),
+		fmt.Sprintf("--heartbeat-interval=%d", heartbeat),
+		fmt.Sprintf("--election-timeout=%d", election),
 	}
 }
 

@@ -53,6 +53,8 @@ func runDaemon(args []string) {
 	sslOpts := etcdSSLOpts(cfg)
 	fc := fluxapi.New(cfg.FluxAPIURL)
 
+	go watchMemberLinks(cfg, sslOpts)
+
 	for {
 		pkglog.Section(fmt.Sprintf("CLUSTER UPDATE CYCLE - %s", time.Now().Format(time.RFC3339)))
 		runReconcile(cfg, fc, sslOpts, *stateTrackFile, *noQuorumFile, *unavailFile, *fnfCooldownFile, *fnfFlagFile, fnfCooldownSecs, *pgWipeCooldownFile, pgWipeCooldownSecs)
@@ -287,6 +289,15 @@ func etcdHealthReachable(endpoint string, cfg *config.Config) bool {
 	// (EtcdClientPort for local, HostEtcdClientPort for external peers).
 	url := strings.TrimRight(endpoint, "/") + "/health"
 
+	code, err := httpStatus(url, etcdClientTLS(cfg), 5*time.Second)
+	if err != nil {
+		return false
+	}
+	return code == 200 || code == 503
+}
+
+// etcdClientTLS is the TLS configuration for this member's requests to etcd.
+func etcdClientTLS(cfg *config.Config) *tls.Config {
 	tlsCfg := &tls.Config{InsecureSkipVerify: true} //nolint:gosec
 	if cfg.SSLEnabled {
 		// etcd has --client-cert-auth; we must present a client certificate or
@@ -298,12 +309,7 @@ func etcdHealthReachable(endpoint string, cfg *config.Config) bool {
 			tlsCfg.Certificates = []tls.Certificate{cert}
 		}
 	}
-
-	code, err := httpStatus(url, tlsCfg, 5*time.Second)
-	if err != nil {
-		return false
-	}
-	return code == 200 || code == 503
+	return tlsCfg
 }
 
 // httpStatus does a minimal GET and returns HTTP status code.
