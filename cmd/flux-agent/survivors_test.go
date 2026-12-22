@@ -1,0 +1,109 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Five members, .10 to .14; .12 to .14 are lost and .20 to .22 replace them.
+var fiveVoters = []string{"192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13", "192.0.2.14"}
+
+func survivorCase(t *testing.T, active []string, edit func(map[string]*nodeIdentity)) (recoveryAuthority, bool, string) {
+	t.Helper()
+	cfg := recoveryTestConfig()
+	cfg.ExpectedSystemID = "id"
+	_, cfg.EtcdInitialCluster = buildEtcdTopology(cfg, active)
+	nodes := map[string]*nodeIdentity{}
+	for _, ip := range active {
+		n := recoveryIdentity(cfg, ip, true, "")
+		if containsString(fiveVoters, ip) {
+			n = recoveryIdentity(cfg, ip, false, "id")
+			n.EtcdVoters, n.PostgresDurableRole = fiveVoters, "replica"
+			n.PostgresTimeline, n.PostgresWALPosition = 3, "0/5000000"
+		}
+		nodes[ip] = &n
+	}
+	if edit != nil {
+		edit(nodes)
+	}
+	var results []peerIdentityResult
+	for _, ip := range active {
+		if ip != cfg.MyIP {
+			results = append(results, peerIdentityResult{IP: ip, Identity: *nodes[ip]})
+		}
+	}
+	return evaluateRecoveryAuthority(cfg, *nodes[cfg.MyIP], results)
+}
+
+func TestSurvivorsOfALostMajorityAgreeOnTheNewestData(t *testing.T) {
+	active := []string{"192.0.2.10", "192.0.2.11", "192.0.2.20", "192.0.2.21", "192.0.2.22"}
+	const a, b = "192.0.2.10", "192.0.2.11"
+	for _, c := range []struct {
+		name string
+		edit func(map[string]*nodeIdentity)
+		want string // "" when recovery must be refused
+	}{
+		{"the same position: by name", nil, a},
+		{"further on the same timeline", func(n map[string]*nodeIdentity) { n[b].PostgresWALPosition = "0/5000001" }, b},
+		{"a newer timeline before a longer log", func(n map[string]*nodeIdentity) {
+			n[a].PostgresWALPosition, n[a].PostgresDurableRole = "0/9000000", "primary"
+			n[b].PostgresTimeline = 4
+		}, b},
+		{"the old primary, furthest", func(n map[string]*nodeIdentity) {
+			n[b].PostgresWALPosition, n[b].PostgresDurableRole = "0/6000000", "primary"
+		}, b},
+		{"two primaries on one timeline", func(n map[string]*nodeIdentity) {
+			n[a].PostgresDurableRole, n[b].PostgresDurableRole = "primary", "primary"
+		}, ""},
+		{"an unreadable position", func(n map[string]*nodeIdentity) { n[b].PostgresWALPosition = "" }, ""},
+		{"no record of the last quorum", func(n map[string]*nodeIdentity) { n[b].EtcdVoters = nil }, ""},
+		{"records that differ", func(n map[string]*nodeIdentity) { n[b].EtcdVoters = fiveVoters[:4] }, ""},
+		{"another database", func(n map[string]*nodeIdentity) { n[b].PostgresSystemIdentifier = "other" }, ""},
+	} {
+		got, ok, why := survivorCase(t, active, c.edit)
+		if ok != (c.want != "") || got.IP != c.want {
+			t.Errorf("%s: %q %v (%s), want %q", c.name, got.IP, ok, why, c.want)
+		}
+	}
+}
+
+// Three of five voters are a majority: their etcd can regain its quorum, and a
+// rebuilt one beside it would be a second control plane.
+func TestSurvivorsThatAreAMajorityRebuildNothing(t *testing.T) {
+	_, ok, why := survivorCase(t, []string{"192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.21", "192.0.2.22"}, nil)
+	if ok || !strings.Contains(why, "3 of its 5 voters remain") {
+		t.Fatalf("ok=%v: %s", ok, why)
+	}
+}
+
+func TestThisMembersOwnRecordsAreNoEtcdState(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{ttlRecordFile, voterRecordFile} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.Base(name)), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !etcdRecoveryDataEmpty(dir) {
+		t.Fatal("the agent's own records block the recovery of a cluster that lost its etcd")
+	}
+	if err := os.Mkdir(filepath.Join(dir, "member"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := archiveEtcdData(dir); err != nil {
+		t.Fatal(err)
+	}
+	if !fileExists(filepath.Join(dir, filepath.Base(ttlRecordFile))) {
+		t.Fatal("the longest promise was archived with etcd's state")
+	}
+}
+
+func TestTheVotersOfTheLastQuorumAreKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "voters.json")
+	writeVoterRecord(path, fiveVoters)
+	writeVoterRecord(path, nil) // no quorum seen: nothing to record
+	if got := readVoterRecord(path); !equalStrings(got, fiveVoters) {
+		t.Fatalf("got %v", got)
+	}
+}

@@ -50,6 +50,7 @@ type nodeIdentity struct {
 	PostgresTimeline         uint64            `json:"postgres_timeline,omitempty"`
 	PostgresWALPosition      string            `json:"postgres_wal_position,omitempty"`
 	EtcdDataEmpty            bool              `json:"etcd_data_empty"`
+	EtcdVoters               []string          `json:"etcd_voters,omitempty"` // when this member's etcd last had write quorum
 	MembershipView           []string          `json:"membership_view"`
 	IdentityError            string            `json:"identity_error,omitempty"`
 	Join                     *replacementProof `json:"join,omitempty"`
@@ -76,6 +77,7 @@ func localNodeIdentity(cfg *config.Config) nodeIdentity {
 		NodeName:           cfg.MyName,
 		PGDataEmpty:        directoryIsEmpty(postgresMount),
 		EtcdDataEmpty:      etcdRecoveryDataEmpty("/var/lib/etcd"),
+		EtcdVoters:         readVoterRecord(voterRecordFile),
 		MembershipView:     membershipNames(cfg.EtcdInitialCluster),
 	}
 	if view, ok := readPlacementView(); ok && containsString(view.IPs, cfg.MyIP) {
@@ -434,8 +436,13 @@ func evaluateRecoveryAuthority(cfg *config.Config, local nodeIdentity, results [
 	}
 
 	if !allEtcdEmpty {
-		return recoveryAuthority{}, false, fmt.Sprintf(
-			"%d PostgreSQL copies exist but at least one node retains etcd state", len(dataNodes))
+		// Members with etcd state are one cluster whose quorum may return. It
+		// cannot once a majority of its voters is gone for good.
+		if reason := majorityGone(dataNodes, all); reason != "" {
+			return recoveryAuthority{}, false, fmt.Sprintf(
+				"%d PostgreSQL copies exist but at least one node retains etcd state: %s", len(dataNodes), reason)
+		}
+		return selectSurvivor(dataNodes)
 	}
 
 	systemID := dataNodes[0].Identity.PostgresSystemIdentifier

@@ -58,7 +58,7 @@ def deploy(cluster, project_dir, compose_cmd, mock_api):
     yield Deploy()
     for name in EXTRA_NODES:
         cluster.remove_fresh_node(name)
-    down()
+    # The cluster stays for the next test's setup, which resets the mock API, and for the module's own teardown.
     compose_cmd[:] = previous
 
 

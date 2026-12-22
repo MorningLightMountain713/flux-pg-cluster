@@ -183,6 +183,14 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 	// PGDATA: during an ordinary quorum loss every replica has PGDATA. Automatic
 	// recovery requires authenticated agreement on either a sole data copy or,
 	// after total DCS loss, one durable primary among matching replicas.
+	if !hasQuorum && noQuorumCount >= cfg.DesiredStateStabilityCycles && etcdRestartCooldownExpired() {
+		if peer := rebuiltWithoutUs(cfg); peer != "" {
+			pkglog.Warnf("the cluster was rebuilt from %s without this member; restarting etcd for an identity-checked rejoin", peer)
+			markEtcdRestart()
+			supervisorctl("restart", "etcd")
+			return
+		}
+	}
 	if cfg.DeadClusterRecovery && !hasQuorum && noQuorumCount >= cfg.DesiredStateStabilityCycles && stable && dirExists(filepath.Join(pgDataDir(), "global")) {
 		authority, safe, reason := confirmRecoveryAuthorityWithPeers(cfg)
 		if !safe {
@@ -1003,6 +1011,7 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 func recordVoters(cfg *config.Config, members []etcdmgr.Member) {
 	ips := voterIPs(members)
 	voters, hosts := strings.Join(ips, ","), patroniEtcdHosts(cfg, ips)
+	writeVoterRecord(voterRecordFile, ips)
 	if voters == cfg.EtcdVoters && hosts == cfg.PatroniEtcdHosts {
 		return
 	}

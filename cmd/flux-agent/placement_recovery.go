@@ -130,8 +130,9 @@ func verifyPlacementTransition(cfg *config.Config, cohort placementCohort, curre
 			survivors++
 		}
 	}
-	if survivors != 1 {
-		return fmt.Errorf("automatic retirement requires one survivor of the enrolled cohort")
+	if survivors == 0 || 2*survivors > len(cohort.Voters) {
+		return fmt.Errorf("automatic retirement requires that a majority of the enrolled cohort was replaced and not all of it: %d of %d remain",
+			survivors, len(cohort.Voters))
 	}
 	manualRetirements := splitCSV(cfg.RetiredClusterIPs)
 	for _, ip := range manualRetirements {
@@ -198,6 +199,14 @@ func discoverPlacementRecovery(cfg *config.Config) (recoveryAuthority, bool, str
 	for i := range results {
 		result := &results[i]
 		p := &result.Identity
+		if result.Err == nil && matchesPlacementView(cfg, *p, view.IPs) && containsString(cohort.Voters, result.IP) {
+			// Another survivor: which one holds the newest data is decided below.
+			if p.PGDataEmpty || p.PostgresSystemIdentifier != id {
+				return recoveryAuthority{}, false, fmt.Sprintf("survivor %s no longer holds the database", result.IP)
+			}
+			p.MembershipView = membershipNames(filtered.EtcdInitialCluster)
+			continue
+		}
 		if result.Err != nil || !matchesPlacementView(cfg, *p, view.IPs) ||
 			!p.PGDataEmpty || !p.BootstrapEtcdEmpty || p.PostgresListening ||
 			(p.RememberedSystemID != "" && p.RememberedSystemID != id) {

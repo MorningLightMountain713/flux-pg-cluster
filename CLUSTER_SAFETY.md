@@ -133,6 +133,10 @@ If former placements really are lost:
 3. Keep `EXPECTED_POSTGRES_SYSTEM_ID` unchanged. All active peers must agree on
    a safe preserved data authority. A live identity response from a retired
    address contradicts fencing and blocks recovery.
+   Several survivors (two of five) agree on the one with the newest data, the
+   highest timeline and then the furthest WAL: it rebuilds etcd, and the others
+   rejoin it with their data. They do so only when at most half of the members
+   that voted last are left, so that the old etcd cannot regain its quorum.
 4. If no data copy survives, restore a verified physical backup to one node and
    recover that identity. Logical restores belong in an explicitly created new
    cluster and need a deliberately updated deployment pin.
@@ -167,10 +171,10 @@ volumes.
 Recovery requires a stable, complete replacement list from the configured Flux
 API, independently confirmed by the new instances for the same app. The agent
 waits out the former members' leases, refuses if a former placement still
-responds, and requires one surviving member of the recorded cohort with the
-original PostgreSQL identity and readable WAL position. The new placements
-must report empty storage. The existing recovery path then rebuilds etcd and
-replicas clone the surviving database. No new PostgreSQL database is initialized.
+responds, and requires at least one and at most half of the recorded cohort to
+survive with the original PostgreSQL identity and readable WAL positions. The new placements
+must report empty storage. The survivor with the newest data then rebuilds
+etcd, any other rejoins it, and the replacements clone the database. No new PostgreSQL database is initialized.
 
 Enable this policy only where the configured Flux API reliably stops listing
 retired placements for all participants. A partitioned old member that keeps

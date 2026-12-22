@@ -362,7 +362,7 @@ func etcdRecoveryDataEmpty(dataDir string) bool {
 	}
 	for _, entry := range entries {
 		switch entry.Name() {
-		case ".etcd3_api", ".flux-pg-identity.json", filepath.Base(placementCohortFile):
+		case ".etcd3_api", ".flux-pg-identity.json", filepath.Base(placementCohortFile), filepath.Base(ttlRecordFile), filepath.Base(voterRecordFile):
 			if !entry.Type().IsRegular() {
 				return false
 			}
@@ -387,8 +387,9 @@ func archiveEtcdData(dataDir string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() == ".flux-etcd-archives" || entry.Name() == ".flux-pg-identity.json" {
-			continue
+		switch entry.Name() {
+		case ".flux-etcd-archives", ".flux-pg-identity.json", filepath.Base(ttlRecordFile):
+			continue // this member's own, not etcd's
 		}
 		if err := os.Rename(filepath.Join(dataDir, entry.Name()), filepath.Join(dest, entry.Name())); err != nil {
 			return err

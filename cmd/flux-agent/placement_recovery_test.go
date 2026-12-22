@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
@@ -36,6 +37,22 @@ func TestPlacementTransitionRequiresRecordedCutoff(t *testing.T) {
 				t.Fatalf("unexpected result: %v", err)
 			}
 		})
+	}
+}
+
+func TestPlacementTransitionTakesAnyMinorityOfSurvivors(t *testing.T) {
+	voters := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5"}
+	cfg := &config.Config{MyIP: voters[0], MyName: nodeNameFromIP(voters[0]), EtcdPeerPort: 2380, HostEtcdPeerPort: 2380}
+	_, cfg.EtcdInitialCluster = buildEtcdTopology(cfg, voters)
+	for survivors, ok := range map[int]bool{1: true, 2: true, 3: false, 4: false, 5: false} {
+		current := append([]string{}, voters[:survivors]...)
+		for i := survivors; i < len(voters); i++ {
+			current = append(current, "10.0.1."+strconv.Itoa(i))
+		}
+		err := verifyPlacementTransition(cfg, placementCohort{Voters: voters, Covered: voters}, current)
+		if (err == nil) != ok {
+			t.Errorf("%d of 5 survive: %v", survivors, err)
+		}
 	}
 }
 
