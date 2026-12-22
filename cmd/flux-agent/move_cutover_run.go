@@ -44,7 +44,14 @@ type moveCutover struct {
 	targets  []string
 }
 
-func (m *moveCutover) record(rec moveRecord) error {
+// moveStore is where a target keeps its move record, beside Patroni's config.
+type moveStore interface {
+	patroniConfigStore
+	Get(ctx context.Context, key string) (string, error)
+	Set(ctx context.Context, key, value string) error
+}
+
+func writeMoveRecord(st moveStore, scope string, rec moveRecord) error {
 	rec.At = time.Now().UTC().Format(time.RFC3339)
 	b, err := json.Marshal(rec)
 	if err != nil {
@@ -52,18 +59,46 @@ func (m *moveCutover) record(rec moveRecord) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return m.local.Set(ctx, moveRecordKey(m.cfg.PatroniScope), string(b))
+	return st.Set(ctx, moveRecordKey(scope), string(b))
 }
 
-func (m *moveCutover) readRecord() (moveRecord, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	raw, err := m.local.Get(ctx, moveRecordKey(m.cfg.PatroniScope))
+func readMoveRecord(ctx context.Context, st moveStore, scope string) (moveRecord, error) {
+	raw, err := st.Get(ctx, moveRecordKey(scope))
 	var rec moveRecord
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return rec, err
 	}
 	return rec, json.Unmarshal([]byte(raw), &rec)
+}
+
+func (m *moveCutover) record(rec moveRecord) error {
+	return writeMoveRecord(m.local, m.cfg.PatroniScope, rec)
+}
+
+func (m *moveCutover) readRecord() (moveRecord, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return readMoveRecord(ctx, m.local, m.cfg.PatroniScope)
+}
+
+// pinToSourcePrimary has the target follow rec.SourcePrimary alone. The record
+// comes first: refreshSourceHosts, which every member's agent runs, reads it
+// after the config and then leaves the host.
+func pinToSourcePrimary(st moveStore, cfg *config.Config, rec moveRecord) error {
+	rec.Step = moveStepPinning
+	if err := writeMoveRecord(st, cfg.PatroniScope, rec); err != nil {
+		return err
+	}
+	return editConfig(st, cfg.PatroniScope, func(raw string) (string, bool, error) { return withStandbyHost(raw, rec.SourcePrimary) })
+}
+
+// unpin has the target follow any of the source's members again and records
+// the cutover as aborted.
+func unpin(st moveStore, cfg *config.Config, rec moveRecord) {
+	hosts := strings.Join(cfg.MoveFromIPs, ",")
+	_ = editConfig(st, cfg.PatroniScope, func(raw string) (string, bool, error) { return withStandbyHost(raw, hosts) })
+	rec.Step = moveStepAborted
+	_ = writeMoveRecord(st, cfg.PatroniScope, rec)
 }
 
 // editConfig applies edit to a cluster's Patroni config, revision compared.
@@ -167,10 +202,11 @@ func (m *moveCutover) run() error {
 			return fmt.Errorf("the source has no primary to take over from")
 		}
 		host := rec.SourcePrimary
-		if err := editConfig(m.local, m.cfg.PatroniScope, func(raw string) (string, bool, error) { return withStandbyHost(raw, host) }); err != nil {
+		if err := pinToSourcePrimary(m.local, m.cfg, rec); err != nil {
 			return fmt.Errorf("pin the standby leader to %s: %w", host, err)
 		}
 		if err := waitFor(movePinBudget, "the standby leader streaming from "+host, func() bool { return m.standbyLeader(host) != "" }); err != nil {
+			unpin(m.local, m.cfg, rec)
 			return err
 		}
 		rec.Step = moveStepPinned
@@ -258,10 +294,7 @@ func (m *moveCutover) abort(rec moveRecord, cause error) error {
 	if err := editConfig(m.source, m.srcScope, withoutStandbyCluster); err != nil {
 		return fmt.Errorf("%v; and the source could not be made writable again: %w", cause, err)
 	}
-	hosts := strings.Join(m.cfg.MoveFromIPs, ",")
-	_ = editConfig(m.local, m.cfg.PatroniScope, func(raw string) (string, bool, error) { return withStandbyHost(raw, hosts) })
-	rec.Step = moveStepAborted
-	_ = m.record(rec)
+	unpin(m.local, m.cfg, rec)
 	return fmt.Errorf("aborted, the source takes writes again: %w", cause)
 }
 

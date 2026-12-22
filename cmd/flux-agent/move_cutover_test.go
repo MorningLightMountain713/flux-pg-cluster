@@ -77,6 +77,9 @@ func TestACutoverResumesAfterItsLastRecordedStep(t *testing.T) {
 	if moveStepReached(moveRecord{}, moveStepPinned) {
 		t.Error("a cutover never started has reached nothing")
 	}
+	if moveStepReached(moveRecord{Step: moveStepPinning}, moveStepPinned) {
+		t.Error("a cutover that stopped before the pin was followed pins again")
+	}
 	if moveStepReached(moveRecord{Step: moveStepAborted}, moveStepPinned) {
 		t.Error("an aborted cutover starts again from the beginning")
 	}

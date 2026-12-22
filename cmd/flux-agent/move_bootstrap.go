@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
@@ -108,10 +106,8 @@ func reconcileMoveSourceHosts(cfg *config.Config, ec *etcdmgr.Client) {
 	if err != nil || len(ips) == 0 {
 		return
 	}
-	var rec moveRecord
-	if raw, err := ec.Get(ctx, moveRecordKey(cfg.PatroniScope)); err != nil {
-		return
-	} else if strings.TrimSpace(raw) != "" && json.Unmarshal([]byte(raw), &rec) != nil {
+	rec, err := readMoveRecord(ctx, ec, cfg.PatroniScope)
+	if err != nil {
 		return
 	}
 	following := ips
@@ -121,11 +117,23 @@ func reconcileMoveSourceHosts(cfg *config.Config, ec *etcdmgr.Client) {
 	if err := recordMoveSourceIPs(following); err != nil {
 		pkglog.Warnf("record the source's members for WAL restores: %v", err)
 	}
-	if _, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
-		return followSourceHosts(raw, ips, rec)
-	}); err != nil {
+	if err := refreshSourceHosts(ctx, ec, cfg, ips); err != nil {
 		pkglog.Warnf("follow the source's members: %v", err)
 	}
+}
+
+// refreshSourceHosts points a following target at ips. It reads the move record
+// after the config it edits: a cutover that starts in between has changed the
+// config by the time this writes, and the write is refused.
+func refreshSourceHosts(ctx context.Context, st moveStore, cfg *config.Config, ips []string) error {
+	_, err := updatePatroniConfig(ctx, st, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+		rec, err := readMoveRecord(ctx, st, cfg.PatroniScope)
+		if err != nil {
+			return "", false, err
+		}
+		return followSourceHosts(raw, ips, rec)
+	})
+	return err
 }
 
 // reconcileMovedTo makes a source that moved away follow its target: it

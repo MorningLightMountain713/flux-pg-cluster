@@ -81,6 +81,7 @@ type moveRecord struct {
 
 // The cutover's steps, in order.
 const (
+	moveStepPinning  = "pinning" // recorded before the pin: no agent changes the host from here on
 	moveStepPinned   = "pinned"
 	moveStepClaimed  = "claimed"
 	moveStepDemoted  = "demoted"
@@ -89,7 +90,7 @@ const (
 	moveStepAborted  = "aborted"
 )
 
-var moveStepOrder = []string{"", moveStepPinned, moveStepClaimed, moveStepDemoted, moveStepCaughtUp, moveStepDone}
+var moveStepOrder = []string{"", moveStepPinning, moveStepPinned, moveStepClaimed, moveStepDemoted, moveStepCaughtUp, moveStepDone}
 
 // moveStepReached reports whether the record has passed step.
 func moveStepReached(rec moveRecord, step string) bool {
@@ -143,7 +144,7 @@ func withStandbyHosts(raw string, ips []string) (string, bool, error) {
 }
 
 // followSourceHosts keeps a following target's standby_cluster.host on the
-// source's current members, until the cutover pins it to one.
+// source's current members, until a cutover is about to pin it to one.
 func followSourceHosts(raw string, sourceIPs []string, rec moveRecord) (string, bool, error) {
 	if rec.Step != "" && rec.Step != moveStepAborted {
 		return "", false, nil
