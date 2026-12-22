@@ -3,11 +3,12 @@
 Each run repeats the one-sided etcd outage of ``test_failsafe_one_sided`` (the
 primary cut from etcd while its replicas keep etcd's quorum, every link shaped)
 ``--failsafe-outages`` times on one cluster, healing in between. Each outage is
-one sample: the primary held through it, or was demoted after some seconds; when
-a replica promoted, the time from the old primary's stop to that promotion; and
-whether the primary stopped after the DCS came back (a restart on recovery).
+one sample: the primary held while etcd was cut, or was demoted after some
+seconds; when a replica promoted, the time from the old primary's stop to that
+promotion; when the primary stopped after the DCS came back; and whether it was
+kept, stopping neither during the cut nor after it.
 Every outage must lose no acknowledged write and never overlap two primaries;
-how often the primary is held is the measurement, written to
+how often the primary is kept is the measurement, written to
 ``test-results/failsafe-evidence-<cell>-<time>.json`` with the Patroni the
 members run (``patroni_patched``: the image's failsafe patch, or Patroni as
 released).
@@ -40,8 +41,8 @@ CELLS = {
 
 def _patroni_patched(cluster) -> bool:
     out = cluster._container(next(iter(BASE_NODES))).exec_run(
-        ["sh", "-c", "grep -lE 'start_failsafe_round|PromiseKeeper' /opt/patroni/lib/python3*/site-packages/patroni/ha.py "
-                     "|| true"]).output.decode(errors="replace")
+        ["sh", "-c", "grep -lE 'start_failsafe_round|PromiseKeeper' "
+                     "/opt/patroni/lib/python3*/site-packages/patroni/ha.py || true"]).output.decode(errors="replace")
     return bool(out.strip())
 
 
@@ -54,6 +55,7 @@ def _sample(run, primary: str, stopped: list[datetime], promoted: dict[str, list
     outage_s = (restored_at - cut_at).total_seconds()
     return {
         "primary": primary,
+        "kept": not stopped,
         "held": first_stop is None,
         "demoted_after_s": None if first_stop is None else round((first_stop - cut_at).total_seconds(), 1),
         "outage_minutes": round((outage_s if first_stop is None else (first_stop - cut_at).total_seconds()) / 60, 3),
