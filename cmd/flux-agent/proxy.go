@@ -144,7 +144,7 @@ func indexByte(s string, b byte) int {
 // port to avoid hairpin NAT failures on the public IP.
 func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, hostPostgresPort int, registries ...*proxySessions) {
 	defer client.Close()
-	reader := bufio.NewReader(client)
+	reader := bufio.NewReaderSize(client, pgMaxStartupLength)
 	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
 	prefix, err := reader.Peek(4)
 	_ = client.SetReadDeadline(time.Time{})
@@ -182,18 +182,44 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 	if _, _, err := net.SplitHostPort(primaryIP); err == nil {
 		target = primaryIP // the primary of the app this cluster moved to, on its own port
 	}
+	// What leaves this node is encrypted: by the client, or else by the proxy.
+	encrypt := false
+	if cfg.SSLEnabled && dialHost != "127.0.0.1" {
+		clientTLS, err := clientStartsTLS(client, reader)
+		if err != nil {
+			return
+		}
+		encrypt = !clientTLS
+	}
 	upstream, err := net.DialTimeout("tcp", target, 5*time.Second)
 	if err != nil {
 		pkglog.Warnf("proxy: dial %s: %v", target, err)
 		return
 	}
 	defer upstream.Close()
+	if encrypt {
+		secured, err := startUpstreamTLS(upstream, peerCAFile)
+		if err != nil {
+			pkglog.Warnf("proxy: TLS to the primary at %s: %v", target, err)
+			_ = refuseClient(client, reader, "this member has no encrypted connection to the primary; try another")
+			return
+		}
+		upstream = secured
+	}
 
 	done := make(chan struct{}, 2)
 	go func() { _, _ = io.Copy(upstream, reader); done <- struct{}{} }()
-	go func() { _, _ = io.Copy(client, upstream); done <- struct{}{} }()
+	go func() {
+		if !encrypt || relayAuthenticationOffer(client, upstream) == nil {
+			_, _ = io.Copy(client, upstream)
+		}
+		done <- struct{}{}
+	}()
 	<-done
 }
+
+// peerCAFile holds the CAs whose certificate a primary may show the proxy.
+var peerCAFile = peerCABundle
 
 // writeCurrentIdentityResponse reloads the configuration snapshot used for
 // authentication and membership reporting. The daemon can update cluster_env
