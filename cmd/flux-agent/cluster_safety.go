@@ -617,6 +617,13 @@ func runPatroniStart() {
 	if err := os.WriteFile(patroniDCSIdentityFile, []byte(id+"\n"), 0600); err != nil {
 		pkglog.Fatalf("record Patroni control-plane identity: %v", err)
 	}
+	// The others take a member seen running without an advert for an earlier
+	// image, so the advert comes before Patroni.
+	if plan, err := currentPostgresPlan(); err != nil {
+		pkglog.Warnf("advertise image: %v", err)
+	} else {
+		advertiseImage(cfg, ec, plan)
+	}
 	// PostgreSQL inherits Patroni's stdin. A backend whose synchronous-commit
 	// wait ends with the postmaster's death reads its next command from stdin
 	// and exits at end of file, as it does under pg_ctl; supervisord's stdin

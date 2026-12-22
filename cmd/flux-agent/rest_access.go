@@ -80,6 +80,18 @@ func reconcileRESTAccess(cfg *config.Config, ec *etcdmgr.Client) {
 	if err != nil {
 		return
 	}
+	// Who runs is read before the adverts: a member writes its advert before its
+	// Patroni starts, so one seen running has written it by now.
+	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	defer pc.Close()
+	c, err := pc.Cluster(ctx, "127.0.0.1")
+	if err != nil {
+		return
+	}
+	running := map[string]bool{}
+	for _, m := range c.Members {
+		running[m.Name] = true
+	}
 	var members []string
 	adverts := map[string]memberAdvert{}
 	for _, m := range list {
@@ -95,16 +107,6 @@ func reconcileRESTAccess(cfg *config.Config, ec *etcdmgr.Client) {
 		if raw != "" && decodeEtcdJSON(raw, &adv) == nil {
 			adverts[m.Name] = adv
 		}
-	}
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
-	defer pc.Close()
-	c, err := pc.Cluster(ctx, "127.0.0.1")
-	if err != nil {
-		return
-	}
-	running := map[string]bool{}
-	for _, m := range c.Members {
-		running[m.Name] = true
 	}
 	want, known := everyMemberPresentsClientCert(members, running, adverts)
 	if !known {
