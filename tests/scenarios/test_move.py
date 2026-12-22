@@ -36,6 +36,11 @@ def _local_sql(cluster, node: str, query: str) -> str:
     return out.output.decode(errors="replace").strip() if out.exit_code == 0 else ""
 
 
+def _writing_timeline(cluster, primary: str) -> int:
+    """The timeline the primary writes on; pg_control names it only from its next completed checkpoint."""
+    return int(_local_sql(cluster, primary, "SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)"), 16)
+
+
 def remove_target(cluster, test_name: str) -> None:
     """Remove the target's members, keeping their logs."""
     target = RESULTS_DIR / f"target-{test_name}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
@@ -239,7 +244,9 @@ def test_a_copy_stopped_with_its_copier_is_made_by_another_member(cluster, mock_
         voters = 0
         while time.time() < deadline and voters < 3:
             try:
-                voters = cluster.etcd_cmd(copier, "member", "list", retries=1).count(", started,")
+                # The last field names a learner, which has no vote.
+                voters = sum(", started," in line and line.endswith(", false")
+                             for line in cluster.etcd_cmd(copier, "member", "list", retries=1).splitlines())
             except RuntimeError:
                 pass
             time.sleep(2)
@@ -324,15 +331,16 @@ def test_the_target_promotes_above_every_timeline_the_source_used(cut_over_sourc
         wait_following(cluster)
         source_primary = node_for_member(cluster.get_leader())
         sysid = cluster.get_pg_system_id(source_primary)
-        timeline = int(_local_sql(cluster, source_primary, "SELECT timeline_id FROM pg_control_checkpoint()"))
+        timeline = _writing_timeline(cluster, source_primary)
         scope = _env(cluster, "postgres-node1").get("PATRONI_SCOPE", "postgres-cluster")
         claimed = timeline + 3  # as a source member that promoted and vanished would leave it
         cluster.etcd_cmd(source_primary, "put", f"/flux-pg/{scope}/timeline/{sysid}/{claimed}", "node-vanished")
         leader = _standby_leader(cluster)
         r = cluster._container(leader).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])
         assert r.exit_code == 0, r.output.decode(errors="replace")[-2000:]
-        primary = next(n for n in TARGET_NODES if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master"))
-        got = int(_local_sql(cluster, primary, "SELECT timeline_id FROM pg_control_checkpoint()"))
+        # The cutover returns once a target member is out of recovery.
+        primary = next(n for n in TARGET_NODES if _local_sql(cluster, n, "SELECT pg_is_in_recovery()") == "f")
+        got = _writing_timeline(cluster, primary)
         assert got > claimed, f"the target promoted onto timeline {got}, not above the source's claimed {claimed}"
     finally:
         remove_target(cluster, "claims")

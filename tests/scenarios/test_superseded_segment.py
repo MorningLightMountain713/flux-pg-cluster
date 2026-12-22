@@ -81,16 +81,23 @@ def test_replica_never_replays_a_former_primary_past_the_switch(cluster, faults,
     faults.partition(BASE_NODES[successor].container_name, [BASE_NODES[first].ip])
     def insert():
         try:
-            with psycopg2.connect(host=BASE_NODES[first].ip, port=5432, dbname="postgres", user="postgres",
-                                  password=pg_password, sslmode="require", connect_timeout=5) as conn:
-                conn.autocommit = True
-                conn.cursor().execute("INSERT INTO superseded_probe VALUES (1)")
+            # Not in a with block, which opens a transaction: the wait would be its COMMIT's.
+            conn = psycopg2.connect(host=BASE_NODES[first].ip, port=5432, dbname="postgres", user="postgres",
+                                    password=pg_password, sslmode="require", connect_timeout=5)
+            conn.autocommit = True
+            conn.cursor().execute("INSERT INTO superseded_probe VALUES (1)")
         except psycopg2.Error:
             pass  # A is killed while the commit waits: never acknowledged
     writer = threading.Thread(target=insert, daemon=True)
     writer.start()
-    time.sleep(5)
-    assert writer.is_alive(), "the insert was acknowledged with no standby: the case proves nothing"
+    # A commit that waits for a standby is written and flushed on A.
+    waiting = ["psql", "-XAt", "-h", "/var/run/postgresql", "-U", "postgres", "-c",
+               "SELECT state, wait_event, left(query, 60) FROM pg_stat_activity WHERE query ILIKE 'insert into superseded%'"]
+    deadline = time.time() + 30
+    while "|SyncRep|" not in (seen := cluster._container(first).exec_run(waiting, user="postgres").output.decode()):
+        assert writer.is_alive(), f"the insert did not wait for a standby ({seen!r}): the case proves nothing"
+        assert time.time() < deadline, f"the insert never reached its commit on {first}: {seen!r}"
+        time.sleep(0.5)
     cluster._container(first).kill()
     faults.heal(BASE_NODES[successor].container_name)
 
