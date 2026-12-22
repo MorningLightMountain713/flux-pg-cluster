@@ -148,6 +148,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		noQuorumCount++
 		_ = os.WriteFile(noQuorumFile, []byte(strconv.Itoa(noQuorumCount)), 0o644)
 		pkglog.Infof("no-quorum count: %d/%d", noQuorumCount, cfg.DesiredStateStabilityCycles)
+		primaryHold = placementHold{}
 	} else {
 		_ = os.WriteFile(noQuorumFile, []byte("0"), 0o644)
 		reconcilePatroniDCSConfig(cfg, ec)
@@ -160,6 +161,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		reconcileRESTAccess(cfg, ec)
 		reconcileLayout(cfg, ec, stable)
 		reconcilePostgresCredentials(cfg)
+		reconcilePrimaryPlacement(cfg, ec, stable)
 		if err := reconcilePatroniDCSEpoch(cfg, ec, patroniDCSIdentityFile, func() error {
 			pkglog.Warnf("verified control-plane identity changed — restarting Patroni to reset its cached Raft term")
 			return exec.Command("supervisorctl", "restart", "patroni").Run()

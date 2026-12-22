@@ -71,7 +71,7 @@ def pytest_addoption(parser):
                      help="PostgreSQL major the major upgrade tests upgrade to")
     parser.addoption("--network-matrix", action="store_true", help="Run the shaped-link matrix (tests/scenarios/test_network_matrix.py)")
     parser.addoption("--etcd-env", action="append", default=[], metavar="NAME=VALUE",
-                     help="An ETCD_* setting for every member's etcd, e.g. ETCD_QUOTA_BACKEND_BYTES=67108864 (repeatable)")
+                     help="A setting for every member, above all an ETCD_* one, e.g. ETCD_QUOTA_BACKEND_BYTES=67108864 (repeatable)")
     parser.addoption("--elle-seconds", default="300", help="How long test_consistency injects faults")
     parser.addoption("--replication", choices=("quorum", "on", "off"), default=None,
                      help="PATRONI_SYNCHRONOUS_MODE for the cluster (the image's default is quorum)")

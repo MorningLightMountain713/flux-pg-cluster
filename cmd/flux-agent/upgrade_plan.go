@@ -80,6 +80,8 @@ type memberAdvert struct {
 	// (layout_convert.go); RootLayout: its data is still at the root.
 	LayoutConvert bool `json:"layout_convert,omitempty"`
 	RootLayout    bool `json:"root_layout,omitempty"`
+	// Links is this member's round trip to each other member, in ms.
+	Links map[string]int `json:"links,omitempty"`
 }
 
 // upgradeView is one member's observation of the cluster for one cycle.

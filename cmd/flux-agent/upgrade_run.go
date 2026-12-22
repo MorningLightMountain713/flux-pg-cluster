@@ -77,7 +77,7 @@ func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client) bool {
 func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) {
 	v, err := encodeEtcdJSON(memberAdvert{Version: version, Majors: availablePostgresMajors(postgresRoot),
 		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.SSLEnabled,
-		LayoutConvert: true, RootLayout: rootLayout()})
+		LayoutConvert: true, RootLayout: rootLayout(), Links: memberLinks.roundTrips()})
 	if err != nil {
 		return
 	}

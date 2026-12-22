@@ -187,8 +187,10 @@ func reconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 		}
 	case layoutSwitchover:
 		pkglog.Infof("layout: every replica runs the versioned layout; handing over to %s before converting", candidate)
-		if err := pc.Switchover(ctx, "127.0.0.1", v.Me, candidate); err != nil {
-			pkglog.Warnf("layout: switchover to %s: %v", candidate, err)
+		// No named candidate: Patroni promotes a named one without comparing WAL,
+		// and every replica runs the versioned layout.
+		if err := pc.Switchover(ctx, "127.0.0.1", v.Me, ""); err != nil {
+			pkglog.Warnf("layout: switchover: %v", err)
 		}
 	case layoutConvert:
 		lease := encodeLease(v.Me, time.Now())

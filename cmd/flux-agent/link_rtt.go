@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptrace"
@@ -31,11 +32,53 @@ const (
 
 type linkState struct {
 	samples []time.Duration
+	missed  int // rounds without an answer since the last one
 	slow    bool
+}
+
+// median is the link's round trip, once it has linkSamples of them.
+func (st *linkState) median() (time.Duration, bool) {
+	if len(st.samples) < linkSamples {
+		return 0, false
+	}
+	return slices.Sorted(slices.Values(st.samples))[linkSamples/2], true
 }
 
 // linkWatch holds what this member saw of its link to each peer, by peer name.
 type linkWatch map[string]*linkState
+
+// sharedLinks is the watch's result, read by the reconcile loop.
+type sharedLinks struct {
+	mu sync.Mutex
+	ms map[string]int
+}
+
+var memberLinks sharedLinks
+
+func (s *sharedLinks) set(ms map[string]int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ms = ms
+}
+
+// roundTrips is this member's round trip to each peer in ms, at least 1.
+func (s *sharedLinks) roundTrips() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.ms)
+}
+
+// roundTrips are the links measured lately: one that did not answer for
+// linkSamples rounds is unknown.
+func (w linkWatch) roundTrips() map[string]int {
+	ms := map[string]int{}
+	for peer, st := range w {
+		if rtt, ok := st.median(); ok && st.missed < linkSamples {
+			ms[peer] = max(1, int(rtt.Round(time.Millisecond).Milliseconds()))
+		}
+	}
+	return ms
+}
 
 // linkEdge is a link that crossed the limit.
 type linkEdge struct {
@@ -52,6 +95,11 @@ func (w linkWatch) observe(members []string, rtts map[string]time.Duration, limi
 			delete(w, peer)
 		}
 	}
+	for peer, st := range w {
+		if _, ok := rtts[peer]; !ok {
+			st.missed++
+		}
+	}
 	var edges []linkEdge
 	for peer, rtt := range rtts {
 		st := w[peer]
@@ -59,13 +107,12 @@ func (w linkWatch) observe(members []string, rtts map[string]time.Duration, limi
 			st = &linkState{}
 			w[peer] = st
 		}
-		st.samples = append(st.samples, rtt)
-		if len(st.samples) < linkSamples {
+		st.samples, st.missed = append(st.samples, rtt), 0
+		st.samples = st.samples[max(0, len(st.samples)-linkSamples):]
+		median, ok := st.median()
+		if !ok {
 			continue
 		}
-		st.samples = st.samples[len(st.samples)-linkSamples:]
-		sorted := slices.Sorted(slices.Values(st.samples))
-		median := sorted[linkSamples/2]
 		if (!st.slow && median > limit) || (st.slow && float64(median) <= linkClear*float64(limit)) {
 			st.slow = !st.slow
 			edges = append(edges, linkEdge{peer: peer, rtt: median, slow: st.slow})
@@ -121,6 +168,7 @@ func watchMemberLinks(cfg *config.Config, sslOpts []string) {
 				pkglog.Infof("%s", e.message(electionMS))
 			}
 		}
+		memberLinks.set(links.roundTrips())
 		cancel()
 	}
 }

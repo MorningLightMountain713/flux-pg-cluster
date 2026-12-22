@@ -136,8 +136,13 @@ func peerConnString(cfg *config.Config, peer string) string {
 // user's HOME, where libpq looks for a default client certificate
 // (supervisord hands every program root's HOME, which another user cannot read).
 func peerSQLEnv(cfg *config.Config) []string {
-	return []string{"PGPASSWORD=" + cfg.PostgresSuperuserPassword, "HOME=" + runningUserHome()}
+	return []string{"PGPASSWORD=" + cfg.PostgresSuperuserPassword, "HOME=" + runningUserHome(),
+		"PGAPPNAME=" + agentApplicationName}
 }
+
+// agentApplicationName is the application_name of the agent's own connections
+// to a peer.
+const agentApplicationName = "flux-agent"
 
 func listRemoteDumps(cfg *config.Config, peer, dir string) ([]remoteDump, error) {
 	out, err := peerSQL(cfg, peer, fmt.Sprintf(

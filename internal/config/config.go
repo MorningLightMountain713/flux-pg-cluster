@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const ClusterEnvFile = "/etc/cluster_env"
@@ -90,6 +91,13 @@ type Config struct {
 	PatroniSynchronousModeStrict bool
 	PatroniSynchronousNodeCount  int
 	PatroniFailsafeMode          bool
+
+	// PrimaryPlacement: a primary far from the other members hands over to one
+	// that is not, once that held for PrimaryPlacementHold, at most once in
+	// PrimaryPlacementInterval.
+	PrimaryPlacement         bool
+	PrimaryPlacementHold     time.Duration
+	PrimaryPlacementInterval time.Duration
 
 	FluxAPIURL string
 
@@ -189,6 +197,9 @@ func FromEnv() *Config {
 		PatroniSynchronousModeStrict:  envBool("PATRONI_SYNCHRONOUS_MODE_STRICT", false),
 		PatroniSynchronousNodeCount:   envInt("PATRONI_SYNCHRONOUS_NODE_COUNT", 1),
 		PatroniFailsafeMode:           envBool("PATRONI_FAILSAFE_MODE", true),
+		PrimaryPlacement:              env("PRIMARY_PLACEMENT", "auto") != "off",
+		PrimaryPlacementHold:          time.Duration(max(envInt("PRIMARY_PLACEMENT_HOLD_SECONDS", 3600), 1)) * time.Second,
+		PrimaryPlacementInterval:      time.Duration(max(envInt("PRIMARY_PLACEMENT_INTERVAL_SECONDS", 86400), 1)) * time.Second,
 		FluxAPIURL:                    env("FLUX_API_URL", "https://api.runonflux.io"),
 		ExpectedSystemID:              env("EXPECTED_POSTGRES_SYSTEM_ID", ""),
 		MoveFrom:                      env("MOVE_FROM", ""),
