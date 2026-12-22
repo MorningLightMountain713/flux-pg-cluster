@@ -36,6 +36,17 @@ func New(useSSL bool, port int) *Client { return newClient(useSSL, port, memberC
 // cannot verify, and its read endpoints need none.
 func NewForeign(useSSL bool, port int) *Client { return newClient(useSSL, port, nil) }
 
+// NewPatient is a client whose connection setup may take the whole budget: over
+// a long lossy link the usual limits cut off a member that would answer.
+func NewPatient(useSSL bool, port int, budget time.Duration) *Client {
+	c := New(useSSL, port)
+	tr := c.HTTP.Transport.(*http.Transport)
+	tr.DialContext = (&net.Dialer{Timeout: budget}).DialContext
+	tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout = budget, budget
+	c.HTTP.Timeout = budget
+	return c
+}
+
 func newClient(useSSL bool, port int, clientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)) *Client {
 	tr := &http.Transport{
 		// Patroni REST API uses self-signed certs from our internal CA; skipping
@@ -149,6 +160,7 @@ type ClusterMember struct {
 type NodeInfo struct {
 	Role                     string `json:"role"`
 	State                    string `json:"state"`
+	Timeline                 int    `json:"timeline"`
 	DatabaseSystemIdentifier string `json:"database_system_identifier"`
 	Pause                    bool   `json:"pause"` // the cluster is in maintenance mode
 	// ReplicationState is a replica's WAL receiver state ("streaming" while
@@ -183,6 +195,30 @@ func (c *Client) GetInfo(ctx context.Context, ip string) (*NodeInfo, error) {
 		return nil, err
 	}
 	return &info, nil
+}
+
+// Primary asks a member whether it runs as primary holding the leader key, and
+// what it is otherwise: /primary answers 200 or 503, both with the member's
+// information.
+func (c *Client) Primary(ctx context.Context, ip string) (info *NodeInfo, leads bool, err error) {
+	url := fmt.Sprintf("%s://%s:%d/primary", c.Scheme, ip, c.Port)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
+		return nil, false, fmt.Errorf("patroni /primary: status %d", resp.StatusCode)
+	}
+	info = &NodeInfo{}
+	if err := json.NewDecoder(resp.Body).Decode(info); err != nil {
+		return nil, false, err
+	}
+	return info, resp.StatusCode == http.StatusOK, nil
 }
 
 // Cluster fetches /cluster from the given Patroni endpoint.

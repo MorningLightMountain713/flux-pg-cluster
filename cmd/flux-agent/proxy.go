@@ -18,14 +18,12 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
 // runProxy starts a TCP proxy listener that forwards every connection to the
-// IP of the current Patroni primary. A background goroutine polls all known
-// nodes' Patroni REST API to keep the target IP current. When the primary
-// changes, in-flight connections are NOT killed (we don't want to disrupt
-// transactions) but new connections route to the new primary.
+// IP of the current Patroni primary, which proxyWatch keeps current from the
+// members' Patroni REST APIs. When the primary changes, connections to the old
+// one are closed.
 func runProxy(args []string) {
 	fs := flag.NewFlagSet("proxy", flag.ExitOnError)
 	listenAddr := fs.String("listen", "", "listen address (default :PROXY_LISTEN_PORT)")
@@ -61,23 +59,7 @@ func runProxy(args []string) {
 	primaryIP.Store("") // empty until first probe finds one
 	sessions := &proxySessions{connections: make(map[net.Conn]string)}
 
-	// Health-check goroutine: probes all known IPs to find primary.
-	go func() {
-		ticker := time.NewTicker(time.Duration(cfg.ProxyHealthInterval) * time.Second)
-		defer ticker.Stop()
-		// Initial probe immediately
-		probePrimary(ctx, cfg, &primaryIP)
-		sessions.apply(primaryIP.Load().(string))
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				probePrimary(ctx, cfg, &primaryIP)
-				sessions.apply(primaryIP.Load().(string))
-			}
-		}
-	}()
+	go newProxyWatch(cfg, &primaryIP, sessions).run(ctx)
 
 	// TCP listener
 	listener, err := net.Listen("tcp", *listenAddr)
@@ -109,134 +91,6 @@ func runProxy(args []string) {
 		}
 		go handleProxyConn(conn, primaryIP.Load().(string), cfg, *targetPort, sessions)
 	}
-}
-
-// probePrimary contacts every candidate IP and updates primaryIP atomically.
-// Membership is refreshed from ETCD_HOSTS in /etc/cluster_env each cycle via a
-// local config copy so the shared startup cfg used by the accept loop is never
-// mutated concurrently.
-func probePrimary(ctx context.Context, cfg *config.Config, primaryIP *atomic.Value) {
-	probeCfg := *cfg
-	if err := config.LoadClusterEnv(&probeCfg); err != nil {
-		pkglog.Warnf("proxy: could not reload %s: %v", config.ClusterEnvFile, err)
-	}
-	ips, err := discoveryIPsAt(&probeCfg, pgDataDir(), candidateIPs(&probeCfg))
-	if err != nil {
-		primaryIP.Store("")
-		return
-	}
-	id, err := expectedSystemID(&probeCfg)
-	if err != nil {
-		pkglog.Warnf("proxy blocked: %v", err)
-		primaryIP.Store("")
-		return
-	}
-	// An unreachable member costs the whole timeout, and until the probe ends a
-	// cut-off proxy still routes to its old primary.
-	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	clients := newPatroniProbeClients(&probeCfg)
-	defer clients.close()
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	primaries := map[string]string{}
-	// The majority is of the current members (the daemon keeps EtcdHosts to
-	// them); ips also holds every member this one remembers.
-	members := candidateIPs(&probeCfg)
-	answering := 0
-	for _, ip := range ips {
-		wg.Add(1)
-		go func(ip string) {
-			defer wg.Done()
-			host, port := patroniProbeTarget(&probeCfg, ip)
-			pc := clients.remote
-			if port == probeCfg.PatroniAPIPort {
-				pc = clients.local
-			}
-			// /patroni supplies identity and shows the member answers; /primary
-			// checks the leader lock.
-			info, err := pc.GetInfo(pctx, host)
-			if err != nil {
-				return
-			}
-			if containsString(members, ip) {
-				mu.Lock()
-				answering++
-				mu.Unlock()
-			}
-			if info.State != "running" {
-				return
-			}
-			if role, err := pc.CheckRole(pctx, host); err != nil || role != patroni.RolePrimary {
-				return
-			}
-			mu.Lock()
-			primaries[ip] = info.DatabaseSystemIdentifier
-			mu.Unlock()
-		}(ip)
-	}
-	wg.Wait()
-	if !seesMajority(answering, len(members)) {
-		// A proxy cut off from most members could be beside a primary that
-		// the rest of the cluster has already replaced; its writes would be lost.
-		if prev, _ := primaryIP.Load().(string); prev != "" {
-			pkglog.Warnf("proxy: %d of %d members answer, no majority; not routing", answering, len(members))
-		}
-		primaryIP.Store("")
-		return
-	}
-	found := selectPinnedPrimary(id, primaries)
-	if found == "" {
-		// Its own budget: the probe's is spent on this cluster's members.
-		mctx, mcancel := context.WithTimeout(ctx, movedToLookupBudget)
-		found = movedToPrimary(mctx, &probeCfg, id)
-		mcancel()
-	}
-	prev, _ := primaryIP.Load().(string)
-	primaryIP.Store(found)
-	if found != prev {
-		pkglog.Infof("proxy: verified primary changed: %q -> %q", prev, found)
-	}
-
-}
-
-// patroniProbeClients holds reusable Patroni HTTP clients for one probe cycle.
-// Local probes use the container Patroni port; remote probes use the host-mapped
-// port. http.Client is safe for concurrent use by the per-IP probe goroutines.
-type patroniProbeClients struct {
-	local  *patroni.Client
-	remote *patroni.Client
-}
-
-func (clients patroniProbeClients) close() {
-	clients.local.Close()
-	if clients.remote != clients.local {
-		clients.remote.Close()
-	}
-}
-
-func newPatroniProbeClients(cfg *config.Config) patroniProbeClients {
-	local := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
-	if cfg.HostPatroniAPIPort == cfg.PatroniAPIPort {
-		return patroniProbeClients{local: local, remote: local}
-	}
-	return patroniProbeClients{
-		local:  local,
-		remote: patroni.New(cfg.SSLEnabled, cfg.HostPatroniAPIPort),
-	}
-}
-
-// checkPatroniRole queries the Patroni REST API for the node at ip. When ip is
-// this node's public address, the probe uses localhost and the container
-// Patroni port to avoid hairpin NAT failures on the public IP.
-func checkPatroniRole(ctx context.Context, cfg *config.Config, ip string, clients patroniProbeClients) patroni.Role {
-	host, port := patroniProbeTarget(cfg, ip)
-	pc := clients.remote
-	if port == cfg.PatroniAPIPort {
-		pc = clients.local
-	}
-	role, _ := pc.CheckRole(ctx, host)
-	return role
 }
 
 // patroniProbeTarget returns the host and port to use when polling Patroni.
