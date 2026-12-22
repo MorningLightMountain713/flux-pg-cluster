@@ -8,8 +8,8 @@ quorum); "outage" is the longest gap between two acknowledged writes.
 
 ## The guarantee
 
-With quorum commit a write is acknowledged only once the primary and at least
-one replica hold it. A failover promotes only a member that holds every
+With quorum commit a write is acknowledged only once a majority of the members
+hold it, the primary among them. A failover promotes only a member that holds every
 acknowledged write. So **no acknowledged write is lost** in any failure below
 that leaves the cluster a majority of its members; the price is that writes
 pause when no replica can confirm them.
@@ -23,7 +23,7 @@ etcd and the quorum both need a majority of members.
 | 1 | none | no availability; data only on one volume |
 | 2 | none | either member's loss stops writes ([two-node analysis](TWO_NODE_ANALYSIS.md)) |
 | **3 (default)** | **one member** | a second concurrent loss makes the cluster read-only until a member returns; nothing acknowledged is lost |
-| 5 | two members | a third concurrent loss makes the cluster read-only |
+| 5 | any two members, the primary among them or not | a third concurrent loss makes the cluster read-only |
 
 Three members is the default. Five costs two more members and two more clones
 per rolling replacement, and is for an app that must keep taking writes while

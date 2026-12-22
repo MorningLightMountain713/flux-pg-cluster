@@ -44,6 +44,8 @@ func main() {
 		runCreateCluster(os.Args[2:])
 	case "refuse-initdb":
 		runRefuseInitDB()
+	case "promise-seconds":
+		cmdPromiseSeconds()
 	case "patroni-start":
 		runPatroniStart()
 	case "move-cutover":

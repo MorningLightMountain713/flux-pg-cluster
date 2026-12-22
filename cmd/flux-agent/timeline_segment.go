@@ -50,7 +50,9 @@ func timelineStillInFirstSegment(insert, began, segmentSize uint64) bool {
 
 // localSQL runs one statement on this member's PostgreSQL over its socket.
 func localSQL(cfg *config.Config, query string) (string, error) {
-	out, err := runAsPostgres([]string{"psql", "-X", "-At", "-v", "ON_ERROR_STOP=1",
+	ctx, cancel := context.WithTimeout(context.Background(), agentSQLTimeout)
+	defer cancel()
+	out, err := runAsPostgresContext(ctx, []string{"psql", "-X", "-At", "-v", "ON_ERROR_STOP=1",
 		"-h", "/var/run/postgresql", "-p", strconv.Itoa(cfg.PostgresPort), "-d", "postgres", "-c", query})
 	if err != nil {
 		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))

@@ -200,6 +200,7 @@ Key Points:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
+| `APP_NAME` | The app's name on Flux. Found through the Flux API; set it only where that is not possible. | found |
 | `HOST_POSTGRES_PORT` | Host PostgreSQL port mapping | `5432` |
 | `HOST_PROXY_PORT` | Host mapping for proxy port 5433. Also carries the authenticated pre-bootstrap identity probe. Defaults to the port offset implied by `HOST_POSTGRES_PORT` and `PROXY_LISTEN_PORT` (for example, `15433` when PostgreSQL is `15432`). Set it explicitly for non-consecutive mappings. | derived |
 | `HOST_PATRONI_API_PORT` | Host Patroni REST API port mapping | `8008` |
@@ -211,7 +212,6 @@ Key Points:
 | `ETCD_PEER_PORT` | Internal etcd peer communication port | `2380` |
 | `POSTGRES_SUPERUSER_PASSWORD` | PostgreSQL superuser password | Required |
 | `POSTGRES_REPLICATION_PASSWORD` | PostgreSQL replication user password | Required |
-| `POSTGRES_USER` | PostgreSQL username | `postgres` |
 | `POSTGRES_DB` | Application database created on first bootstrap, owned by the `admin` role. Use `postgres` to skip creation of a separate database. | `postgres` |
 | `SSL_ENABLED` | Enable SSL/TLS encryption for all services | `false` |
 | `SSL_PASSPHRASE` | Deterministic passphrase for certificate generation | Required if SSL_ENABLED=true |
@@ -220,12 +220,13 @@ Key Points:
 | `POSTGRES_MAJOR` | The major a new cluster is created at; set above the data's major to upgrade in place ([PostgreSQL majors and upgrades](#postgresql-majors-and-upgrades)) | image default (18) |
 | `PATRONI_SYNCHRONOUS_MODE` | `quorum`, `on` or `off` ([Synchronous Replication](#synchronous-replication)) | `quorum` |
 | `PATRONI_SYNCHRONOUS_MODE_STRICT` | With no replica reachable, block writes rather than continue asynchronously | `false` |
-| `PATRONI_SYNCHRONOUS_NODE_COUNT` | Replicas a commit waits for | `1` |
+| `PATRONI_SYNCHRONOUS_NODE_COUNT` | Replicas a commit waits for | enough for a majority with the primary: `1` up to three members, `2` for four or five |
 | `ETCD_AUTO_COMPACTION_RETENTION` | Keyspace history etcd keeps before compacting (a duration) | `1h` |
 | `ETCD_HEARTBEAT_INTERVAL`, `ETCD_ELECTION_TIMEOUT` | etcd's raft timers in milliseconds, the same on every member; an election timeout under five heartbeats or over 50 s falls back to the defaults. A member whose round trip to another is over a tenth of the election timeout logs so once, with values that fit | `200`, `2000` |
 | `ETCD_*` | Any other etcd setting by its environment name, e.g. `ETCD_QUOTA_BACKEND_BYTES` (the same on every member) | etcd's |
 | `PRIMARY_PLACEMENT` | `off` keeps a primary where it is; by default one far from the other members hands over ([below](#a-primary-far-from-the-others)) | `auto` |
 | `PRIMARY_PLACEMENT_HOLD_SECONDS`, `PRIMARY_PLACEMENT_INTERVAL_SECONDS` | How long a primary must have been worse placed before it hands over, and the least time between two hand-overs | `3600`, `86400` |
+| `MOVE_FROM`, `MOVE_FROM_PORTS` | The app this one copies and follows until it takes over, and that app's published PostgreSQL, Patroni API and etcd client ports ([below](#moving-a-cluster-to-a-new-deployment)) | empty |
 | `CLUSTER_SEED_IPS` | Optional comma-separated known peer IPs, probed in addition to discovery and persisted membership. | empty |
 | `RETIRED_CLUSTER_IPS` | Operator-confirmed fenced former peers excluded from active discovery/recovery. Never use merely because Flux omitted a node. | empty |
 | `ALLOW_NEW_CLUSTER_BOOTSTRAP` | Opt in to automatic creation after the full deployment confirms empty data and no identity. Same checks as `AUTO_BOOTSTRAP_IF_FRESH`. | `false` |
@@ -242,24 +243,32 @@ Key Points:
 | `UPDATE_INTERVAL_SECONDS` | Update daemon reconciliation interval | `60` |
 | `DESIRED_STATE_STABILITY_CYCLES` | API desired-state cycles required before membership removal/rewrite | `3` |
 | `ETCD_UNAVAILABLE_RECOVERY_CYCLES` | Consecutive updater cycles with local etcd unavailable before peer-evidence recovery kicks in | `2` |
-| `ETCD_UNAVAILABLE_COUNT_FILE` | Internal counter file used by updater for unavailable-etcd recovery state | `/tmp/etcd-unavailable-count` |
 | `PATRONI_TTL` | Patroni DCS TTL (seconds) — how long a leader key is valid before another node may start an election | `30` |
+| `PATRONI_FAILSAFE_MODE` | While etcd is unreachable the primary keeps serving as long as every other member answers it | `true` |
+| `PATRONI_LOG_LEVEL` | Patroni's log level | `INFO` |
 | `PATRONI_LOOP_WAIT` | Patroni main loop interval (seconds); `PATRONI_LOOP_WAIT + 2 × PATRONI_RETRY_TIMEOUT` must not exceed `PATRONI_TTL` | `5` |
 | `PATRONI_RETRY_TIMEOUT` | Patroni DCS operation retry timeout (seconds) | `12` |
 | `PATRONI_MAX_LAG` | Maximum replication lag (bytes) a replica may have and still be eligible for leader election. Default 32 MB is generous enough to tolerate WAN jitter without excluding healthy replicas. | `33554432` |
 | `PATRONI_MASTER_START_TIMEOUT` | Seconds Patroni lets a crashed primary's recovery run before failing over; applied to the cluster at every reconcile | `60` |
 | `PATRONI_MASTER_STOP_TIMEOUT` | Seconds Patroni waits for the primary to stop cleanly before forcibly terminating it | `300` |
 | `PATRONI_USE_SLOTS` | Whether the leader keeps a replication slot per member, so a member that restarts or rewinds finds the WAL it needs. A slot retains at most `max_slot_wal_keep_size` (2 GB) beyond `wal_keep_size` (1 GB), and Patroni drops the slot of a member gone from the cluster. | `true` |
-| `PATRONI_SYNCHRONOUS_MODE_STRICT` | When `true`, the primary **blocks all writes** if no synchronous replica is available instead of silently falling back to async. Only meaningful when `PATRONI_SYNCHRONOUS_MODE=true`. | `false` |
-| `PATRONI_SYNCHRONOUS_NODE_COUNT` | Number of synchronous replicas required to acknowledge a commit when `PATRONI_SYNCHRONOUS_MODE=true`. Maps to Patroni's `synchronous_node_count`. Has no effect when synchronous mode is disabled. | `1` |
-| `PROXY_ENABLED` | Enable the TCP primary-routing proxy on port 5433. Set to `false` to disable (port 5433 will not be opened). | `true` |
+| `PROXY_ENABLED` | Enable the TCP primary-routing proxy on port 5433. Set to `false` to disable (port 5433 will not be opened). The members also confirm each other's identity on this port, so without it neither automatic creation nor automatic recovery runs. | `true` |
 | `PROXY_LISTEN_PORT` | Port the primary-routing proxy listens on inside the container | `5433` |
 | `PROXY_HEALTH_INTERVAL_SECONDS` | How often (seconds) the proxy polls Patroni to discover the current primary | `3` |
+| `WAL_ARCHIVE_MAX_BYTES` | How much archived WAL each member keeps on its data volume, the oldest dropped first | `2147483648` (2 GB) |
 | `BACKUP_ENABLED` | Enable periodic `pg_dumpall` logical backups (taken only on the healthy primary). | `false` |
 | `BACKUP_INTERVAL_SECONDS` | How often a backup is attempted. Minimum 60. | `86400` (daily) |
 | `BACKUP_DIR` | Directory backups are written to. Map this to a persistent / off-node volume for real durability. | `/var/lib/postgresql/backups` |
 | `BACKUP_RETENTION_COUNT` | Number of most-recent backups to keep. Older ones are pruned after each successful backup. | `1` |
 | `BACKUP_MAX_TOTAL_BYTES` | Cap on total backup storage in bytes (`0` = unlimited). After retention pruning, oldest backups are dropped until the total is under this cap (the newest is always kept). | `0` |
+
+A changed spec changes a running cluster. Settings the cluster has one value of (the
+`PATRONI_*` timers, modes and counts above) are taken once every member runs the new
+spec, so members updated one after another never overwrite each other's; a value set
+with `patronictl edit-config` gives way to the spec's. Timers Patroni cannot run with
+are not applied, and `updater.err.log` says why.
+
+`tests/helpers/settings.py` names the test that proves each setting.
 
 ### Split-Brain & Data-Loss Prevention Controls
 
@@ -285,7 +294,8 @@ and a deliberately updated deployment identity.
 Replication is **quorum commit by default** (`PATRONI_SYNCHRONOUS_MODE=quorum`):
 every replica is a voter, a commit waits for any one of them, and whichever
 replica is furthest ahead may take over after a failure. A commit therefore
-costs one round trip to the nearest healthy replica.
+costs one round trip to the nearest healthy replica. From four members on it waits
+for two, so that a write is on a majority and any minority may be lost at once.
 
 | `PATRONI_SYNCHRONOUS_MODE` | Commit waits for | After the primary fails |
 |---|---|---|
@@ -301,9 +311,6 @@ primary, a fast rolling restart and back-to-back failovers. `on` lost none but
 could deadlock a failover: a standby that saw a non-synchronous replica slightly
 ahead of it stood down while that replica could not promote. Quorum commit has
 neither fault, and on uneven links its commits wait only for the nearest replica.
-
-The agent applies these settings to Patroni's configuration in etcd every
-cycle, so changing them in the spec changes a running cluster.
 
 ### Health check and rolling updates on Flux
 

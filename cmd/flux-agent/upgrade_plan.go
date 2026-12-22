@@ -82,6 +82,8 @@ type memberAdvert struct {
 	RootLayout    bool `json:"root_layout,omitempty"`
 	// Links is this member's round trip to each other member, in ms.
 	Links map[string]int `json:"links,omitempty"`
+	// ClusterSettings is what this member's spec sets for the whole cluster.
+	ClusterSettings string `json:"cluster_settings,omitempty"`
 }
 
 // upgradeView is one member's observation of the cluster for one cycle.

@@ -152,7 +152,15 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		primaryHold = placementHold{}
 	} else {
 		_ = os.WriteFile(noQuorumFile, []byte("0"), 0o644)
-		reconcilePatroniDCSConfig(cfg, ec)
+		recordClusterTTL(ttlRecordFile, pgDataDir(), time.Now())
+		sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
+		specs, err := memberSpecs(sctx, cfg, ec)
+		scancel()
+		if err != nil {
+			pkglog.Warnf("read the members' settings: %v", err)
+		} else {
+			reconcilePatroniDCSConfig(cfg, ec, specs)
+		}
 		reconcileMoveInitialize(cfg, ec)
 		reconcileMoveSourceHosts(cfg, ec)
 		reconcileMovedTo(cfg, ec)
@@ -462,7 +470,12 @@ func supersededPatroniHBA(sslEnabled bool) []string {
 // by Patroni's first bootstrap. A physical restore preserves PGDATA but may be
 // paired with an older or incomplete DCS snapshot, so these invariants must be
 // continuously reconciled.
-func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, error) {
+//
+// The settings a cluster has one value of are the spec's (cluster_settings.go).
+// specs is how the members' compare: where they differ nothing is written, and
+// what an earlier image left to the cluster's creation needs every member's
+// agreement.
+func mergePatroniRecoveryConfig(raw string, cfg *config.Config, specs agreement) (string, bool, error) {
 	root := map[string]interface{}{}
 	if strings.TrimSpace(raw) != "" {
 		if err := json.Unmarshal([]byte(raw), &root); err != nil {
@@ -479,25 +492,37 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 			root[key] = value
 		}
 	}
-	setDefault("ttl", cfg.PatroniTTL)
-	setDefault("loop_wait", cfg.PatroniLoopWait)
-	setDefault("retry_timeout", cfg.PatroniRetryTimeout)
+	set := func(key string, value interface{}) { root[key] = value }
+	agreed, undisputed := setDefault, setDefault
+	if specs == specsAgree {
+		agreed = set
+	}
+	if specs != specsDiffer {
+		undisputed = set
+	}
+	timers := agreed
+	if problem := timersProblem(cfg); problem != "" {
+		pkglog.Warnf("the spec's Patroni timers are not applied: %s", problem)
+		timers = setDefault
+	}
+	timers("ttl", cfg.PatroniTTL)
+	timers("loop_wait", cfg.PatroniLoopWait)
+	timers("retry_timeout", cfg.PatroniRetryTimeout)
 	// Patroni requires loop_wait + 2*retry_timeout <= ttl and otherwise cuts
 	// loop_wait to 1 s; timers that break the rule take the spec's.
-	if !patroniTimersValid(root["ttl"], root["loop_wait"], root["retry_timeout"]) &&
-		patroniTimersValid(cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout) {
+	if !patroniTimersValid(root["ttl"], root["loop_wait"], root["retry_timeout"]) && timersProblem(cfg) == "" {
 		root["ttl"], root["loop_wait"], root["retry_timeout"] = cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout
 	}
-	setDefault("maximum_lag_on_failover", cfg.PatroniMaxLag)
-	// Replication durability is the spec's (PATRONI_SYNCHRONOUS_MODE, default
-	// quorum): a cluster created under another mode is moved to it too.
-	root["synchronous_mode"] = cfg.PatroniSynchronousModeValue()
-	root["synchronous_mode_strict"] = cfg.PatroniSynchronousModeStrict
-	root["synchronous_node_count"] = cfg.PatroniSynchronousNodeCount
-	setDefault("failsafe_mode", cfg.PatroniFailsafeMode)
-	// How long a crash recovery may run before failover is the spec's too.
-	root["primary_start_timeout"] = cfg.PatroniMasterStartTimeout
-	setDefault("primary_stop_timeout", cfg.PatroniMasterStopTimeout)
+	agreed("maximum_lag_on_failover", cfg.PatroniMaxLag)
+	agreed("failsafe_mode", cfg.PatroniFailsafeMode)
+	agreed("primary_stop_timeout", cfg.PatroniMasterStopTimeout)
+	// A cluster created under another replication mode, or by an earlier image,
+	// is moved to the spec's by the first member that runs it.
+	undisputed("synchronous_mode", cfg.PatroniSynchronousModeValue())
+	undisputed("synchronous_mode_strict", cfg.PatroniSynchronousModeStrict)
+	undisputed("synchronous_node_count", synchronousNodeCount(cfg))
+	// How long a crash recovery may run before failover.
+	undisputed("primary_start_timeout", cfg.PatroniMasterStartTimeout)
 
 	postgresql, ok := root["postgresql"].(map[string]interface{})
 	if !ok {
@@ -505,9 +530,9 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 		root["postgresql"] = postgresql
 	}
 	postgresql["use_pg_rewind"] = true
-	// Slots are the spec's (PATRONI_USE_SLOTS, default on), as replication
-	// durability is: a cluster created without them is moved to them.
-	postgresql["use_slots"] = cfg.PatroniUseSlots
+	if _, ok := postgresql["use_slots"]; !ok || specs != specsDiffer {
+		postgresql["use_slots"] = cfg.PatroniUseSlots
+	}
 	params, ok := postgresql["parameters"].(map[string]interface{})
 	if !ok {
 		params = map[string]interface{}{}
@@ -560,7 +585,7 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config) (string, bool, e
 	return string(encoded), true, nil
 }
 
-func reconcilePatroniDCSConfig(cfg *config.Config, ec patroniConfigStore) {
+func reconcilePatroniDCSConfig(cfg *config.Config, ec patroniConfigStore, specs agreement) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	written, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
@@ -570,7 +595,7 @@ func reconcilePatroniDCSConfig(cfg *config.Config, ec patroniConfigStore) {
 			// apply its defaults to every member.
 			return "", false, nil
 		}
-		merged, changed, err := mergePatroniRecoveryConfig(raw, cfg)
+		merged, changed, err := mergePatroniRecoveryConfig(raw, cfg, specs)
 		if err != nil {
 			return "", false, fmt.Errorf("Patroni DCS recovery reconciliation blocked: %w", err)
 		}
@@ -581,7 +606,7 @@ func reconcilePatroniDCSConfig(cfg *config.Config, ec patroniConfigStore) {
 		return
 	}
 	if written {
-		pkglog.Infof("reconciled Patroni DCS pg_hba and pg_rewind settings")
+		pkglog.Infof("reconciled Patroni's configuration with the spec")
 	}
 }
 
@@ -605,9 +630,22 @@ ALTER ROLE postgres WITH LOGIN SUPERUSER REPLICATION PASSWORD %s;
 `, sqlLiteral(cfg.PostgresReplicationPassword), sqlLiteral(cfg.PostgresSuperuserPassword))
 }
 
+// agentSQLTimeout bounds the agent's own statements, as a limit on the client:
+// PostgreSQL's statement_timeout does not end a commit's wait for a replica.
+const agentSQLTimeout = 90 * time.Second
+
+// agentWriteOptions are for the agent's own writes. They wait for no replica:
+// under strict synchronous replication a primary whose replicas are away
+// commits nothing, and they return only once this agent goes on to admit them.
+// Each write is repeated on whichever member is the primary next.
+const agentWriteOptions = "-c synchronous_commit=local"
+
 func localPSQL(port int, sql string) ([]byte, error) {
-	cmd := exec.Command("su", "-s", "/bin/bash", "postgres", "-c",
-		fmt.Sprintf("exec psql -X -h /var/run/postgresql -p %d -d postgres -v ON_ERROR_STOP=1 -At", port))
+	ctx, cancel := context.WithTimeout(context.Background(), agentSQLTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "su", "-s", "/bin/bash", "postgres", "-c",
+		fmt.Sprintf("PGOPTIONS='%s' exec psql -X -h /var/run/postgresql -p %d -d postgres -v ON_ERROR_STOP=1 -At", agentWriteOptions, port))
+	cmd.WaitDelay = time.Second
 	cmd.Stdin = strings.NewReader(sql)
 	return cmd.CombinedOutput()
 }
@@ -1099,11 +1137,20 @@ func applyDCSConfigThroughPeers(cfg *config.Config) {
 		}
 		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), hostPort), etcdSSLOpts(cfg))
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		specs, err := memberSpecs(ctx, cfg, ec)
+		if err != nil {
+			cancel()
+			pkglog.Warnf("the members' settings through %s: %v", hostPort, err)
+			continue
+		}
+		if specs == specsAgree {
+			specs = specsUnknown // this member has not advertised its own: the others' reconcile decides
+		}
 		written, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
 			if strings.TrimSpace(raw) == "" {
 				return "", false, nil // no cluster config yet: Patroni writes it at bootstrap
 			}
-			return mergePatroniRecoveryConfig(raw, cfg)
+			return mergePatroniRecoveryConfig(raw, cfg, specs)
 		})
 		cancel()
 		if err != nil {

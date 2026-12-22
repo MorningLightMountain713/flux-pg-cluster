@@ -304,7 +304,7 @@ func fillSegment(ctx context.Context, sql func(string) (string, error), sleep fu
 // gatherPlacement reads the cluster, and reports false unless it could and this
 // member is the primary of a healthy cluster with nothing else under way.
 func gatherPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client, pc *patroni.Client) (primaryView, bool) {
-	v := primaryView{Me: cfg.MyName, NodeCount: cfg.PatroniSynchronousNodeCount, RTT: map[string]map[string]int{}}
+	v := primaryView{Me: cfg.MyName, NodeCount: synchronousNodeCount(cfg), RTT: map[string]map[string]int{}}
 	if cfg.PatroniSynchronousModeValue() == false { // commits wait for no replica
 		return v, false
 	}

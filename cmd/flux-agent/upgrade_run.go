@@ -77,7 +77,8 @@ func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client) bool {
 func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) {
 	v, err := encodeEtcdJSON(memberAdvert{Version: version, Majors: availablePostgresMajors(postgresRoot),
 		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.SSLEnabled,
-		LayoutConvert: true, RootLayout: rootLayout(), Links: memberLinks.roundTrips()})
+		LayoutConvert: true, RootLayout: rootLayout(), Links: memberLinks.roundTrips(),
+		ClusterSettings: clusterSettings(cfg)})
 	if err != nil {
 		return
 	}
@@ -92,7 +93,7 @@ func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPl
 // that stops leaves Patroni's member list before its advert expires, so a
 // member listed as running without an advert runs an image that writes none.
 func advertTTL(cfg *config.Config) int {
-	return cfg.PatroniTTL + 3*cfg.UpdateIntervalSeconds + 10
+	return promiseSeconds(cfg, pgDataDir(), ttlRecordFile) + 3*cfg.UpdateIntervalSeconds + 10
 }
 
 func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) (upgradeView, string, error) {
@@ -734,10 +735,15 @@ func isStreamingReplica(cfg *config.Config) bool {
 }
 
 func runAsPostgres(args []string) ([]byte, error) {
+	return runAsPostgresContext(context.Background(), args)
+}
+
+func runAsPostgresContext(ctx context.Context, args []string) ([]byte, error) {
 	if os.Geteuid() == 0 {
 		args = append([]string{"runuser", "-u", "postgres", "--"}, args...)
 	}
-	cmd := exec.Command(args[0], args[1:]...)
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.WaitDelay = time.Second // runuser's child can keep the output open
 	cmd.Dir = "/tmp"
 	return cmd.CombinedOutput()
 }

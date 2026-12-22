@@ -90,7 +90,7 @@ type Config struct {
 	PatroniLogLevel              string
 	PatroniSynchronousMode       string // quorum, on or off
 	PatroniSynchronousModeStrict bool
-	PatroniSynchronousNodeCount  int
+	PatroniSynchronousNodeCount  int // 0: by the number of members
 	PatroniFailsafeMode          bool
 
 	// PrimaryPlacement: a primary far from the other members hands over to one
@@ -196,7 +196,7 @@ func FromEnv() *Config {
 		PatroniLogLevel:               env("PATRONI_LOG_LEVEL", "INFO"),
 		PatroniSynchronousMode:        SynchronousMode(os.Getenv("PATRONI_SYNCHRONOUS_MODE")),
 		PatroniSynchronousModeStrict:  envBool("PATRONI_SYNCHRONOUS_MODE_STRICT", false),
-		PatroniSynchronousNodeCount:   envInt("PATRONI_SYNCHRONOUS_NODE_COUNT", 1),
+		PatroniSynchronousNodeCount:   envInt("PATRONI_SYNCHRONOUS_NODE_COUNT", 0),
 		PatroniFailsafeMode:           envBool("PATRONI_FAILSAFE_MODE", true),
 		PrimaryPlacement:              env("PRIMARY_PLACEMENT", "auto") != "off",
 		PrimaryPlacementHold:          time.Duration(max(envInt("PRIMARY_PLACEMENT_HOLD_SECONDS", 3600), 1)) * time.Second,

@@ -449,7 +449,7 @@ func TestAMajorityIsCountedOfThePresentMembers(t *testing.T) {
 func TestMergePatroniRecoveryConfigPreservesCustomSettings(t *testing.T) {
 	cfg := recoveryTestConfig()
 	raw := `{"ttl":45,"postgresql":{"parameters":{"max_connections":321},"pg_hba":["local all custom peer"]},"custom":{"keep":"me"}}`
-	merged, changed, err := mergePatroniRecoveryConfig(raw, cfg)
+	merged, changed, err := mergePatroniRecoveryConfig(raw, cfg, specsUnknown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func TestMergePatroniRecoveryConfigPreservesCustomSettings(t *testing.T) {
 		t.Fatal("custom HBA rules were overwritten")
 	}
 
-	again, changed, err := mergePatroniRecoveryConfig(merged, cfg)
+	again, changed, err := mergePatroniRecoveryConfig(merged, cfg, specsUnknown)
 	if err != nil || changed || again != merged {
 		t.Fatalf("merge must be idempotent: changed=%v err=%v", changed, err)
 	}
@@ -519,7 +519,7 @@ func TestEmptyDCSConfigurationKeepsConfiguredDurabilityPolicy(t *testing.T) {
 	cfg.PatroniSynchronousNodeCount = 2
 	cfg.PatroniFailsafeMode = true
 	cfg.PatroniUseSlots = true
-	raw, changed, err := mergePatroniRecoveryConfig("", cfg)
+	raw, changed, err := mergePatroniRecoveryConfig("", cfg, specsUnknown)
 	if err != nil || !changed {
 		t.Fatalf("create DCS configuration: %v %v", changed, err)
 	}
@@ -542,7 +542,7 @@ func TestEmptyDCSConfigurationKeepsConfiguredDurabilityPolicy(t *testing.T) {
 func TestSynchronousModeFollowsTheSpec(t *testing.T) {
 	cfg := recoveryTestConfig()
 	cfg.PatroniSynchronousMode = config.SynchronousMode("")
-	raw, changed, err := mergePatroniRecoveryConfig(`{"synchronous_mode": false}`, cfg)
+	raw, changed, err := mergePatroniRecoveryConfig(`{"synchronous_mode": false}`, cfg, specsUnknown)
 	if err != nil || !changed {
 		t.Fatalf("%v %v", changed, err)
 	}
@@ -563,7 +563,7 @@ func TestSynchronousModeFollowsTheSpec(t *testing.T) {
 func TestPrimaryStartTimeoutFollowsTheSpec(t *testing.T) {
 	cfg := recoveryTestConfig()
 	cfg.PatroniMasterStartTimeout = 60
-	raw, changed, err := mergePatroniRecoveryConfig(`{"primary_start_timeout": 300}`, cfg)
+	raw, changed, err := mergePatroniRecoveryConfig(`{"primary_start_timeout": 300}`, cfg, specsUnknown)
 	if err != nil || !changed {
 		t.Fatalf("%v %v", changed, err)
 	}
@@ -585,7 +585,7 @@ func TestReplicationIsAcceptedOnlyOverTLS(t *testing.T) {
 		`"hostssl replication replicator 0.0.0.0/0 cert clientcert=verify-full",` +
 		`"hostssl all all 0.0.0.0/0 md5","host replication replicator 0.0.0.0/0 md5",` +
 		`"host all all 0.0.0.0/0 md5","host app app 10.0.0.0/8 md5"]}}`
-	merged, changed, err := mergePatroniRecoveryConfig(raw, cfg)
+	merged, changed, err := mergePatroniRecoveryConfig(raw, cfg, specsUnknown)
 	if err != nil || !changed {
 		t.Fatalf("changed=%v err=%v", changed, err)
 	}
@@ -608,7 +608,7 @@ func TestReplicationIsAcceptedOnlyOverTLS(t *testing.T) {
 	}
 
 	cfg.SSLEnabled = false
-	plain, _, err := mergePatroniRecoveryConfig(raw, cfg)
+	plain, _, err := mergePatroniRecoveryConfig(raw, cfg, specsUnknown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +626,7 @@ func TestReplicationIsAcceptedOnlyOverTLS(t *testing.T) {
 func TestTimersBreakingPatronisRuleTakeTheSpecs(t *testing.T) {
 	cfg := recoveryTestConfig()
 	cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout = 30, 5, 12
-	merged, _, err := mergePatroniRecoveryConfig(`{"ttl":30,"loop_wait":10,"retry_timeout":30}`, cfg)
+	merged, _, err := mergePatroniRecoveryConfig(`{"ttl":30,"loop_wait":10,"retry_timeout":30}`, cfg, specsUnknown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +637,7 @@ func TestTimersBreakingPatronisRuleTakeTheSpecs(t *testing.T) {
 	if got["loop_wait"] != float64(5) || got["retry_timeout"] != float64(12) || got["ttl"] != float64(30) {
 		t.Fatalf("got %v", got)
 	}
-	merged, _, err = mergePatroniRecoveryConfig(`{"ttl":40,"loop_wait":10,"retry_timeout":15}`, cfg)
+	merged, _, err = mergePatroniRecoveryConfig(`{"ttl":40,"loop_wait":10,"retry_timeout":15}`, cfg, specsUnknown)
 	if err != nil {
 		t.Fatal(err)
 	}
