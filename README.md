@@ -606,10 +606,12 @@ tests. They apply in order, exactly, or the build fails:
 2. *Watchdogs from external drivers, with deadlines*: `watchdog.driver` can name a
    class outside Patroni, and a watchdog can be given the moment to stop
    PostgreSQL at.
-3. *Failsafe: ask a member again until the watchdog deadline*: with a watchdog
-   that takes no deadlines, Patroni's own behaviour is unchanged.
-4. *etcd: apply a changed hosts list on reload when use_proxies is set*: a replaced
+3. *etcd: apply a changed hosts list on reload when use_proxies is set*: a replaced
    member's address reaches Patroni without a restart.
+4. *Failsafe: keep asking the members beside the HA loop*: with a watchdog that
+   takes no deadlines, Patroni's own behaviour is unchanged.
+5. *Etcd3: a new list of keys does not hide this client's own writes*: a primary
+   always sees the leader key it has just written.
 
 `patroni-drivers/flux_fence.py` is the fence's driver, outside the patches.
 `scripts/test-patroni.sh` runs Patroni's unit tests on the patched release and the

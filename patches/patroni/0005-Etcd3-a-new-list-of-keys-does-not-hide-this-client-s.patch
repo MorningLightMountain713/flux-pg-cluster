@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David White <david@runonflux.io>
+Date: Tue, 22 Dec 2026 16:14:46 +0000
+Subject: [PATCH] Etcd3: a new list of keys does not hide this client's own
+ writes
+
+The cache lists the keys from any etcd member, which may be behind, and
+publishes the list when it arrives. A write that this client made in
+between was dropped from the cache until the watch delivered it. A primary
+that had just created its leader key found no leader, failed to create the
+key again and stopped PostgreSQL.
+
+The cache remembers the last write of this client to each key, and a new
+list takes over those with a higher revision than its own.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ patroni/dcs/etcd3.py | 60 +++++++++++++++++++++++++++++---
+ tests/test_etcd3.py  | 83 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 139 insertions(+), 4 deletions(-)
+
+diff --git a/patroni/dcs/etcd3.py b/patroni/dcs/etcd3.py
+index 23472b77..55263de6 100644
+--- a/patroni/dcs/etcd3.py
++++ b/patroni/dcs/etcd3.py
+@@ -10,7 +10,8 @@ import time
+ from collections import defaultdict
+ from enum import IntEnum
+ from threading import current_thread, Lock
+-from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Tuple, Type, TYPE_CHECKING, Union
++from typing import Any, Callable, Collection, Dict, Iterator, \
++    List, NamedTuple, Optional, Tuple, Type, TYPE_CHECKING, Union
+ 
+ import etcd
+ import urllib3
+@@ -522,7 +523,24 @@ class Etcd3Client(AbstractEtcdClientWithFailover):
+         return self.watchrange(key, prefix_range_end(key), start_revision, filters)
+ 
+ 
++class _OwnWrite(NamedTuple):
++    """The last write of this client to a key.
++
++    :ivar cluster_id: ID of the etcd cluster that applied it.
++    :ivar revision: revision it was applied at.
++    :ivar value: the key as it was put, ``None`` if it was deleted.
++    """
++
++    cluster_id: Optional[str]
++    revision: int
++    value: Optional[Dict[str, Any]]
++
++
+ class KVCache(StaleEtcdNodeGuard, WatchStreamThread):
++    """A copy of the keys of this Patroni cluster, listed once and then kept current by a watch.
++
++    It always has the writes of this client: the etcd member that answers a new list may be behind them.
++    """
+ 
+     def __init__(self, dcs: 'Etcd3', client: 'PatroniEtcd3Client') -> None:
+         WatchStreamThread.__init__(self)
+@@ -535,6 +553,7 @@ class KVCache(StaleEtcdNodeGuard, WatchStreamThread):
+         self._status_key = base64_encode(dcs.status_path)
+         self._name = base64_encode(getattr(dcs, '_name'))  # pyright
+         self._object_cache = {}
++        self._own_writes: Dict[str, _OwnWrite] = {}
+         self._object_cache_lock = Lock()
+ 
+     def set(self, value: Dict[str, Any], overwrite: bool = False) -> Tuple[bool, Optional[Dict[str, Any]]]:
+@@ -554,6 +573,38 @@ class KVCache(StaleEtcdNodeGuard, WatchStreamThread):
+                 del self._object_cache[name]
+         return bool(not old_value or ret), old_value
+ 
++    def apply_own_write(self, key: str, value: Optional[Dict[str, Any]], header: Dict[str, Any]) -> None:
++        """Apply a write of this client.
++
++        :param key: the key that was written.
++        :param value: the key as it was put, ``None`` if it was deleted.
++        :param header: header of etcd's response.
++        """
++        write = _OwnWrite(header.get('cluster_id'), int(header['revision']), value)
++        with self._object_cache_lock:
++            last = self._own_writes.get(key)
++            if not last or last.cluster_id != write.cluster_id or last.revision < write.revision:
++                self._own_writes[key] = write
++        if value:
++            self.set(value)
++        else:
++            self.delete(key, header['revision'])
++
++    def _with_own_writes(self, listed: Dict[str, Dict[str, Any]], header: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
++        """Add the writes of this client that a new list is too old to have, and forget the others.
++
++        Must be called only when holding :attr:`_object_cache_lock`.
++        """
++        cluster_id, revision = header.get('cluster_id'), int(header['revision'])
++        self._own_writes = {key: write for key, write in self._own_writes.items()
++                            if write.cluster_id == cluster_id and write.revision > revision}
++        for key, write in self._own_writes.items():
++            if write.value:
++                listed[key] = write.value
++            else:
++                listed.pop(key, None)
++        return listed
++
+     def copy(self) -> List[Dict[str, Any]]:
+         with self._object_cache_lock:
+             return [v.copy() for v in self._object_cache.values()]
+@@ -623,7 +674,8 @@ class KVCache(StaleEtcdNodeGuard, WatchStreamThread):
+             if self._watch_interrupter.is_set():
+                 return
+             self._reset_cluster_raft_term()
+-            self._object_cache = {node['key']: node for node in result.get('kvs', [])}
++            listed = {node['key']: node for node in result.get('kvs', [])}
++            self._object_cache = self._with_own_writes(listed, header)
+             self._check_cluster_raft_term(header.get('cluster_id'), header.get('raft_term'))
+             self._is_ready = True
+             self._condition.notify_all()
+@@ -721,9 +773,9 @@ class PatroniEtcd3Client(Etcd3Client):
+ 
+             if value:
+                 value['mod_revision'] = ret['header']['revision']
+-                self._kv_cache.set(value)
++                self._kv_cache.apply_own_write(value['key'], value, ret['header'])
+             elif delete and 'range_end' not in delete:
+-                self._kv_cache.delete(delete['key'], ret['header']['revision'])
++                self._kv_cache.apply_own_write(delete['key'], None, ret['header'])
+ 
+         return ret
+ 
+diff --git a/tests/test_etcd3.py b/tests/test_etcd3.py
+index f6bfdab2..00a714d8 100644
+--- a/tests/test_etcd3.py
++++ b/tests/test_etcd3.py
+@@ -224,6 +224,89 @@ class TestKVCache(BaseTestEtcd3):
+                 self.assertEqual([args[1] for args, _ in request.call_args_list],
+                                  [endpoint + self.client.version_prefix + '/kv/range' for endpoint in endpoints])
+ 
++    def list_read_before(self, write, revision='417', written_by='1'):
++        """Rebuild the cache from a list read at revision 416 by cluster ``1`` that arrives after *write*.
++
++        :param write: called with the client while the list is on its way.
++        :param revision: revision of the write.
++        :param written_by: ID of the etcd cluster that answered the write.
++        :returns: the leader name in the cluster view.
++        """
++        key = base64_encode(self.etcd3.leader_path)
++
++        def prefix(*args, **kwargs):
++            response = MockResponse()
++            response.content = json.dumps({'succeeded': True,
++                                           'header': {'cluster_id': written_by, 'revision': revision}})
++            with patch.object(self.client.http, 'urlopen', return_value=response):
++                write(self.client, key)
++            return {'header': {'cluster_id': '1', 'revision': '416'}, 'kvs': self.listed}
++
++        with patch.object(self.client, 'prefix', prefix), \
++                patch.object(self.client, 'watchprefix', side_effect=WatchInterrupted) as watch, \
++                patch.object(self.kv_cache, 'is_ready', return_value=True):
++            self.kv_cache._build_cache()
++            watch.assert_called_once_with(self.etcd3.cluster_prefix, '416')
++            return self.etcd3.get_cluster().leader_name
++
++    @staticmethod
++    def create(client, key):
++        client.txn({'key': key, 'target': 'CREATE', 'create_revision': '0'},
++                   {'request_put': {'key': key, 'value': base64_encode('foo'), 'lease': '123'}})
++
++    @staticmethod
++    def delete(client, key):
++        client.call_rpc('/kv/deleterange', {'key': key})
++
++    def test_a_list_read_before_an_own_write_does_not_hide_it(self):
++        self.listed = []
++        self.assertEqual(self.list_read_before(self.create), 'foo')
++
++    def test_a_list_read_before_an_own_delete_does_not_undo_it(self):
++        self.listed = [{'key': base64_encode(self.etcd3.leader_path), 'value': base64_encode('foo'),
++                        'mod_revision': '400'}]
++        self.assertIsNone(self.list_read_before(self.delete))
++
++    def test_a_list_that_has_the_own_write_or_what_followed_it_counts(self):
++        self.listed = []
++        self.assertIsNone(self.list_read_before(self.create, revision='416'))
++
++    def test_a_write_to_another_etcd_cluster_is_forgotten(self):
++        self.listed = []
++        self.assertIsNone(self.list_read_before(self.create, written_by='2'))
++
++    def test_the_last_own_write_counts_whatever_order_the_answers_arrive_in(self):
++        self.listed = []
++
++        def writes(client, key):
++            self.create(client, key)
++            client.http.urlopen.return_value.content = '{"succeeded":true,"header":{"cluster_id":"1","revision":"417"}}'
++            self.delete(client, key)
++
++        self.assertEqual(self.list_read_before(writes, revision='418'), 'foo')
++
++    def test_a_write_to_a_new_etcd_cluster_takes_the_place_of_one_to_the_old(self):
++        self.listed = []
++
++        def writes(client, key):
++            self.create(client, key)
++            client.http.urlopen.return_value.content = '{"succeeded":true,"header":{"cluster_id":"1","revision":"417"}}'
++            self.create(client, key)
++
++        self.assertEqual(self.list_read_before(writes, revision='900', written_by='2'), 'foo')
++
++    def test_an_own_write_is_seen_at_once(self):
++        key = base64_encode(self.etcd3.leader_path)
++        response = MockResponse()
++        with patch.object(self.client.http, 'urlopen', return_value=response), \
++                patch.object(self.kv_cache, 'is_ready', return_value=True):
++            response.content = '{"succeeded":true,"header":{"cluster_id":"1","revision":"417"}}'
++            self.create(self.client, key)
++            self.assertEqual(self.etcd3.get_cluster().leader_name, 'foo')
++            response.content = '{"header":{"cluster_id":"1","revision":"418"}}'
++            self.delete(self.client, key)
++            self.assertIsNone(self.etcd3.get_cluster().leader_name)
++
+     @patch.object(urllib3.PoolManager, 'urlopen', mock_urlopen)
+     def test_is_ready(self):
+         self.kv_cache._build_cache()
