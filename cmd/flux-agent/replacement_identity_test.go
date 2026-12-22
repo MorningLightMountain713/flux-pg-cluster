@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,6 +120,46 @@ esac
 				t.Fatal("a peer still cloning must not veto a healthy cluster's identity")
 			}
 		})
+	}
+}
+
+func TestTheSeedProvesItsDatabaseWhileSilentPeersAreAsked(t *testing.T) {
+	proof := replacementProof{SystemID: testSystemID, DCSID: "abcd", Leader: "node-a"}
+	silent := errors.New("no answer")
+	for _, c := range []struct {
+		name    string
+		answers map[string]error // nil proves the database
+		proofs  int              // 0 when joining is refused
+	}{
+		{"every peer proves it", map[string]error{"seed": nil, "b": nil, "c": nil}, 3},
+		{"only the seed", map[string]error{"seed": nil, "b": silent, "c": silent}, 1},
+		{"not the seed", map[string]error{"seed": silent, "b": nil, "c": nil}, 0},
+		{"another peer runs another database", map[string]error{"seed": nil, "b": silent, "c": errConflictingReplacement}, 0},
+	} {
+		var asked sync.WaitGroup
+		asked.Add(len(c.answers))
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		proofs, err := gatherReplacementProofs(ctx, "seed", []string{"b", "c"}, func(ctx context.Context, ip string) (replacementProof, error) {
+			asked.Done()
+			all := make(chan struct{})
+			go func() { asked.Wait(); close(all) }()
+			select {
+			case <-all: // every peer has been asked: each may answer
+				return proof, c.answers[ip]
+			case <-ctx.Done():
+				return proof, ctx.Err()
+			}
+		})
+		cancel()
+		if len(proofs) != c.proofs || (err == nil) != (c.proofs > 0) {
+			t.Errorf("%s: %d proofs, %v", c.name, len(proofs), err)
+		}
+	}
+	_, err := gatherReplacementProofs(context.Background(), "seed", nil, func(context.Context, string) (replacementProof, error) {
+		return replacementProof{}, silent
+	})
+	if !errors.Is(err, silent) {
+		t.Errorf("the refusal does not say why: %v", err)
 	}
 }
 

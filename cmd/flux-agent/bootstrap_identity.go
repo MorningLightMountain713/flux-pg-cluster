@@ -97,19 +97,31 @@ func localNodeIdentity(cfg *config.Config) nodeIdentity {
 	}
 	identity.RememberedSystemID = remembered.ExpectedSystemID
 	if !identity.PGDataEmpty {
-		if control, binDir, err := readLocalPGControlData(); err == nil {
+		if control, _, err := readLocalPGControlData(); err == nil {
 			identity.PostgresSystemIdentifier = control.SystemID
 			identity.PostgresControlState = control.State
-			if position, err := durablePosition(control, binDir, pgDataDir()); err == nil {
-				identity.PostgresTimeline = position.Timeline
-				identity.PostgresWALPosition = formatPostgresLSN(position.LSN)
-			}
 		}
 		identity.PostgresDurableRole = postgresDurableRole(pgDataDir())
 	}
 	if fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
 		if _, err := expectedSystemID(cfg); err != nil {
 			identity.IdentityError = err.Error()
+		}
+	}
+	return identity
+}
+
+// positionedIdentity is this member's identity with the position its data reaches,
+// which a recovery compares. It reads through a WAL segment to find it.
+func positionedIdentity(cfg *config.Config) nodeIdentity {
+	identity := localNodeIdentity(cfg)
+	if identity.PGDataEmpty {
+		return identity
+	}
+	if control, binDir, err := readLocalPGControlData(); err == nil {
+		if position, err := durablePosition(control, binDir, pgDataDir()); err == nil {
+			identity.PostgresTimeline = position.Timeline
+			identity.PostgresWALPosition = formatPostgresLSN(position.LSN)
 		}
 	}
 	return identity
@@ -220,14 +232,22 @@ func writeIdentityResponse(w http.ResponseWriter, cfg *config.Config, r *http.Re
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	identity := localNodeIdentity(cfg)
+	joining := r.Header.Get("X-Flux-Join-Probe") == "1"
+	identity := localNodeIdentity
+	if !joining {
+		identity = positionedIdentity
+	}
+	writeSignedIdentity(w, cfg, r, identity(cfg), joining)
+}
+
+func writeSignedIdentity(w http.ResponseWriter, cfg *config.Config, r *http.Request, identity nodeIdentity, joining bool) {
 	if identity.PlacementArmed && identity.IdentityError == "" && identity.PostgresSystemIdentifier != "" {
 		if cohort, ok := readPlacementCohort(cfg, identity.PostgresSystemIdentifier); ok {
 			identity.PlacementCovered = cohort.Covered
 		}
 	}
-	if r.Header.Get("X-Flux-Join-Probe") == "1" {
-		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	if joining {
+		ctx, cancel := context.WithTimeout(r.Context(), joinProofTimeout)
 		identity.Join = localReplacementProof(ctx, cfg, identity)
 		cancel()
 	}
@@ -261,6 +281,9 @@ func probePeerIdentityWithJoin(ctx context.Context, cfg *config.Config, ip strin
 	nonce := hex.EncodeToString(nonceBytes[:])
 	req.Header.Set("X-Flux-Probe-Nonce", nonce)
 	client := &http.Client{Timeout: time.Duration(cfg.BootstrapPeerProbeTimeout) * time.Second}
+	if join {
+		client.Timeout = joinProbeTimeout
+	}
 	resp, err := client.Do(req)
 	if err == nil {
 		defer resp.Body.Close()
@@ -484,7 +507,7 @@ func discoverRecoveryAuthority(cfg *config.Config) (recoveryAuthority, bool, str
 	ctx, cancel := context.WithTimeout(context.Background(), timeout+time.Second)
 	results := probeAllPeerIdentities(ctx, cfg, otherIPs)
 	cancel()
-	return evaluateRecoveryAuthority(cfg, localNodeIdentity(cfg), results)
+	return evaluateRecoveryAuthority(cfg, positionedIdentity(cfg), results)
 }
 
 // confirmRecoveryAuthorityWithPeers requires the same unique authority across

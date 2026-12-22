@@ -9,7 +9,13 @@ import psycopg2
 
 from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, NODE_IMAGE, ip
+from tests.helpers.faults import Link
 from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.measure import member_name
+from tests.helpers.waiting import wait_until
+
+
+FAR = Link(delay_ms=200, jitter_ms=20)
 
 
 @pytest.fixture(scope="module")
@@ -48,25 +54,30 @@ def replacement_rows(password):
             return cur.fetchall()
 
 
-def test_unpinned_replacement_clones_existing_data_and_remembers_identity(cluster, mock_api, pg_password):
+def test_unpinned_replacement_clones_existing_data_and_remembers_identity(cluster, faults, mock_api, pg_password):
     original_id = cluster.get_pg_system_id("postgres-node1")
     cluster.exec_sql("CREATE TABLE unpinned_replacement_sentinel (value text)")
     cluster.exec_sql("INSERT INTO unpinned_replacement_sentinel VALUES ('preserved')")
     leader = cluster.get_leader()
-    victim = next(name for name, node in BASE_NODES.items() if "node-" + node.ip.replace(".", "-") != leader)
+    victim = next(name for name, node in BASE_NODES.items() if member_name(node.ip) != leader)
     cluster.kill_node(victim)
     # Leave the failed node advertised to exercise a stale discovery entry.
     mock_api.set_nodes([node.ip for node in BASE_NODES.values()] + [ip(13)])
     cluster.spawn_fresh_node("test-node4", unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref=NODE_IMAGE)
-    deadline = time.time() + 120
-    while time.time() < deadline:
-        learned = cluster._container("test-node4").exec_run(["cat", "/var/lib/etcd/.flux-pg-identity.json"])
-        if learned.exit_code == 0:
-            assert json.loads(learned.output)["system_id"] == original_id
-            break
-        time.sleep(2)
-    else:
-        raise AssertionError("unreachable advertised peer blocked identity learning")
+    # It is far from the others: 400 ms there and back, several times for every request to an etcd.
+    others = [node for name, node in BASE_NODES.items() if name != victim]
+    faults.shape(cluster._container("test-node4").name, [node.ip for node in others], FAR)
+    for node in others:
+        faults.shape(node.container_name, [ip(13)], FAR)
+    try:
+        learned = wait_until(
+            "an unreachable advertised peer or the distance blocked identity learning",
+            lambda: (lambda r: r.output if r.exit_code == 0 else b"")(
+                cluster._container("test-node4").exec_run(["cat", "/var/lib/etcd/.flux-pg-identity.json"])), timeout=120)
+    finally:
+        for name in [cluster._container("test-node4").name, *(node.container_name for node in others)]:
+            faults.heal(name)
+    assert json.loads(learned)["system_id"] == original_id
     # etcd's strict reconfiguration check waits for the failed voter to be
     # removed before adding a learner. Model Flux's subsequent placement view.
     mock_api.set_nodes([node.ip for name, node in BASE_NODES.items() if name != victim] + [ip(13)])

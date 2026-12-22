@@ -48,7 +48,8 @@ func TestTheWALEndsInTheNewestSegmentThatHoldsARecord(t *testing.T) {
 }
 
 func TestTheLastRecordOfADump(t *testing.T) {
-	const dump = `rmgr: Heap        len (rec/tot):     59/  8187, tx:        757, lsn: 0/03FFFFA0, prev 0/03FFFF60, desc: INSERT off: 166, flags: 0x00, blkref #0: rel 1
+	const dump = `pg_waldump: first record is after 0/3FFFF00
+rmgr: Heap        len (rec/tot):     59/  8187, tx:        757, lsn: 0/03FFFFA0, prev 0/03FFFF60, desc: INSERT off: 166, flags: 0x00, blkref #0: rel 1
 rmgr: Transaction len (rec/tot):     34/    34, tx:        758, lsn: 1/0462C3C0, prev 1/0462C380, desc: COMMIT 2026-12-22 12:20:55.700959 UTC
 `
 	if end, ok := lastRecordEndIn(strings.NewReader(dump)); !ok || end != 1<<32|0x462C3E8 {

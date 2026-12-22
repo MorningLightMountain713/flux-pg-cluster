@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -94,23 +95,23 @@ func lastRecordEnd(dump *exec.Cmd) (uint64, bool) {
 }
 
 func lastRecordEndIn(dump io.Reader) (uint64, bool) {
-	var last string
-	lines := bufio.NewReader(dump)
+	var last []byte // of the hundreds of thousands a segment can hold
+	lines := bufio.NewReaderSize(dump, 1<<16)
 	for {
-		line, err := lines.ReadString('\n')
-		if walRecord.MatchString(line) {
-			last = line
+		line, err := lines.ReadSlice('\n')
+		if bytes.HasPrefix(line, []byte("rmgr: ")) {
+			last = append(last[:0], line...)
 		}
-		if err != nil {
+		if err != nil && err != bufio.ErrBufferFull {
 			break
 		}
 	}
-	m := walRecord.FindStringSubmatch(last)
+	m := walRecord.FindSubmatch(last)
 	if m == nil {
 		return 0, false
 	}
-	length, _ := strconv.ParseUint(m[1], 10, 32)
-	start, err := parsePostgresLSN(m[2])
+	length, _ := strconv.ParseUint(string(m[1]), 10, 32)
+	start, err := parsePostgresLSN(string(m[2]))
 	return start + (length+7)&^7, err == nil // a record starts at a multiple of 8
 }
 

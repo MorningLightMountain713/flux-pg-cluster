@@ -220,7 +220,7 @@ func discoverPlacementRecovery(cfg *config.Config) (recoveryAuthority, bool, str
 	if !ok || !latest.Armed || latest.Since != view.Since || !equalStrings(latest.IPs, view.IPs) {
 		return recoveryAuthority{}, false, "placement view changed during recovery confirmation"
 	}
-	local := localNodeIdentity(&filtered)
+	local := positionedIdentity(&filtered)
 	if local.PGDataEmpty || local.PostgresSystemIdentifier != id || local.PostgresTimeline == 0 || local.PostgresWALPosition == "" {
 		return recoveryAuthority{}, false, "survivor lacks readable PostgreSQL identity or WAL position"
 	}

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
@@ -86,29 +87,39 @@ func saveReplacementIdentity(cfg *config.Config, dataDir, path, id string, peers
 // cannot supply the initialization/leader proof even if member list is cached.
 func readReplacementDCS(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (replacementProof, error) {
 	var p replacementProof
+	var members []etcdmgr.Member
 	prefix := "/patroni/" + cfg.PatroniScope
-	var err error
-	if p.SystemID, err = ec.Get(ctx, prefix+"/initialize"); err != nil {
-		return p, err
-	}
-	if p.Leader, err = ec.Get(ctx, prefix+"/leader"); err != nil {
-		return p, err
-	}
-	if p.DCSID, err = ec.ClusterID(ctx); err != nil {
-		return p, err
+	// Together: each is several round trips on a new connection. Whoever uses
+	// the proof compares it with another reading, so a change between them only
+	// costs one more try.
+	err := together(
+		func() (err error) { p.SystemID, err = ec.Get(ctx, prefix+"/initialize"); return },
+		func() (err error) { p.Leader, err = ec.Get(ctx, prefix+"/leader"); return },
+		func() (err error) { p.DCSID, err = ec.ClusterID(ctx); return },
+		func() (err error) { members, err = ec.MemberList(ctx); return },
+	)
+	if err != nil {
+		return replacementProof{}, err
 	}
 	if !validSystemID(p.SystemID) || p.Leader == "" || p.DCSID == "" {
 		return p, errors.New("DCS has no initialized cluster with a leader")
-	}
-	members, err := ec.MemberList(ctx)
-	if err != nil {
-		return p, err
 	}
 	leader := etcdmgr.FindByName(members, p.Leader)
 	if leader == nil || leader.IsLearner || leader.Unstarted {
 		return p, errors.New("DCS leader is not a registered voting member")
 	}
 	return p, nil
+}
+
+// together runs the reads at once and returns what failed.
+func together(reads ...func() error) error {
+	errs := make([]error, len(reads))
+	var wg sync.WaitGroup
+	for i, read := range reads {
+		wg.Go(func() { errs[i] = read() })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func localReplacementProof(ctx context.Context, cfg *config.Config, identity nodeIdentity) *replacementProof {
@@ -226,6 +237,42 @@ func agreeReplacementEvidence(proofs []replacementProof) (replacementProof, erro
 	return first, nil
 }
 
+// A member proves the database it runs from its own etcd and Patroni, several
+// requests one after another, on a host that may be busy. The peer that asked
+// waits a little longer, and all peers are asked at once.
+const (
+	joinProofTimeout = 8 * time.Second
+	joinProbeTimeout = joinProofTimeout + 2*time.Second
+)
+
+// gatherReplacementProofs asks the seed and the other members at once. The seed
+// has to prove its database, any member can veto it, and one that does not
+// answer or has none yet says nothing.
+func gatherReplacementProofs(ctx context.Context, seed string, others []string,
+	evidence func(context.Context, string) (replacementProof, error)) ([]replacementProof, error) {
+	ctx, cancel := context.WithTimeout(ctx, joinProbeTimeout)
+	defer cancel()
+	ips := append([]string{seed}, others...)
+	proofs, errs := make([]replacementProof, len(ips)), make([]error, len(ips))
+	var wg sync.WaitGroup
+	for i, ip := range ips {
+		wg.Go(func() { proofs[i], errs[i] = evidence(ctx, ip) })
+	}
+	wg.Wait()
+	var proven []replacementProof
+	for i, err := range errs {
+		switch {
+		case errors.Is(err, errConflictingReplacement):
+			return nil, err
+		case err == nil:
+			proven = append(proven, proofs[i])
+		case i == 0:
+			return nil, fmt.Errorf("joining peer did not authenticate its initialized database: %w", err)
+		}
+	}
+	return proven, nil
+}
+
 func learnReplacementIdentity(ctx context.Context, cfg *config.Config, seed *etcdmgr.Client) (string, error) {
 	if cfg.PostgresReplicationPassword == "" || !directoryIsEmpty(postgresMount) {
 		return "", errors.New("identity learning requires cluster credentials and empty PGDATA")
@@ -236,33 +283,18 @@ func learnReplacementIdentity(ctx context.Context, cfg *config.Config, seed *etc
 	}
 	seedIP := u.Hostname()
 	ips := unionIPs(candidateIPs(cfg), []string{seedIP})
-	probeOrder := []string{seedIP}
+	var others []string
 	for _, ip := range ips {
-		if ip != seedIP {
-			probeOrder = append(probeOrder, ip)
+		if ip != seedIP && ip != cfg.MyIP {
+			others = append(others, ip)
 		}
 	}
-	var proofs []replacementProof
-	seedVerified := false
-	for _, ip := range probeOrder {
-		if ip == cfg.MyIP {
-			continue
-		}
+	proofs, err := gatherReplacementProofs(ctx, seedIP, others, func(ctx context.Context, ip string) (replacementProof, error) {
 		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), net.JoinHostPort(ip, fmt.Sprint(cfg.HostEtcdClientPort))), etcdSSLOpts(cfg))
-		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		p, err := replacementEvidence(probeCtx, cfg, ip, ec)
-		cancel()
-		if errors.Is(err, errConflictingReplacement) {
-			return "", err
-		}
-		if err != nil {
-			continue
-		}
-		proofs = append(proofs, p)
-		seedVerified = seedVerified || ip == seedIP
-	}
-	if !seedVerified {
-		return "", errors.New("joining peer did not authenticate its initialized database")
+		return replacementEvidence(ctx, cfg, ip, ec)
+	})
+	if err != nil {
+		return "", err
 	}
 	p, err := agreeReplacementEvidence(proofs)
 	if err != nil {
