@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -433,6 +434,14 @@ class ClusterManager:
         return self.docker_client.containers.run(
             container.image.id, ["-ec", script], entrypoint="sh", user="root",
             volumes_from=[container.id], network_mode="none", remove=True).decode().strip()
+
+    def control_position(self, node_name: str) -> int:
+        """How far pg_control says this replica's data reaches; what it has received can be far beyond."""
+        control = self._container(node_name).exec_run(["sh", "-c", f"d=$({DATA_DIR}); "
+                                                       "/usr/lib/postgresql/$(cat $d/PG_VERSION)/bin/pg_controldata $d"])
+        found = re.search(r"^Minimum recovery ending location: +([0-9A-F]+)/([0-9A-F]+)$", control.output.decode(), re.M)
+        assert found, f"{node_name}: no recovery position in {control.output!r}"
+        return int(found[1], 16) << 32 | int(found[2], 16)
 
     def former_members(self, node_name: str) -> list[str]:
         """The addresses this member's agent has recorded as replaced."""

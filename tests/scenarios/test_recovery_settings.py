@@ -123,8 +123,8 @@ def test_the_replica_that_holds_every_confirmed_write_is_chosen(deploy, faults, 
     cluster = deploy({})
     system_id = cluster.wait_for_pg_system_id("postgres-node1")
     primary = node_for_member(cluster.get_leader())
-    # The replica that is behind has the lower name, which decides between equals.
-    behind, holder = sorted((n for n in BASE_NODES if n != primary), key=lambda n: BASE_NODES[n].ip)
+    # pg_control is to speak for the wrong one: which looks newer there depends on when each was cloned.
+    holder, behind = sorted((n for n in BASE_NODES if n != primary), key=cluster.control_position)
     wait_until("not both replicas were named synchronous standbys", lambda: len(cluster.synchronous_standbys()) == 2)
     _write_sentinel(cluster)
     cluster.exec_sql("CREATE TABLE confirmed (v int)")
@@ -135,7 +135,9 @@ def test_the_replica_that_holds_every_confirmed_write_is_chosen(deploy, faults, 
     for v in range(CONFIRMED):
         writer.cursor().execute("INSERT INTO confirmed VALUES (%s)", (v,))
     received = {n: cluster.patroni_status(n)["xlog"]["received_location"] for n in (behind, holder)}
-    assert received[behind] < received[holder], f"both replicas hold the same, the case proves nothing: {received}"
+    control = {n: cluster.control_position(n) for n in (behind, holder)}
+    assert received[behind] < received[holder] and control[behind] > control[holder], \
+        f"pg_control does not mislead, the case proves nothing: received {received}, pg_control {control}"
 
     deploy.lose_etcd([behind, holder], {"RETIRED_CLUSTER_IPS": BASE_NODES[primary].ip})
     mock_api.set_nodes([BASE_NODES[behind].ip, BASE_NODES[holder].ip, EXTRA_NODES[NEW].ip])
