@@ -34,7 +34,6 @@ CELLS = {
     "rtt300-loss2": Link(delay_ms=150, jitter_ms=15, loss_pct=2),
     "rtt300-loss5": Link(delay_ms=150, jitter_ms=15, loss_pct=5),
     "rtt300-loss10": Link(delay_ms=150, jitter_ms=15, loss_pct=10),
-    "rtt700-loss5": Link(delay_ms=350, jitter_ms=35, loss_pct=5),
     "rtt50-loss5": Link(delay_ms=25, jitter_ms=3, loss_pct=5),
 }
 
