@@ -493,6 +493,57 @@ func TestPostgresCredentialSQLIsIdempotentAndEscapesPasswords(t *testing.T) {
 	}
 }
 
+func TestAClusterIsNotCreatedWithAPublishedPassword(t *testing.T) {
+	for _, c := range []struct {
+		superuser, replication string
+		named                  []string
+	}{
+		{"s", "r", nil},
+		{"postgres", "r", []string{"POSTGRES_SUPERUSER_PASSWORD"}},
+		{"s", "replication", []string{"POSTGRES_REPLICATION_PASSWORD"}},
+		{"", "", []string{"POSTGRES_SUPERUSER_PASSWORD", "POSTGRES_REPLICATION_PASSWORD"}},
+	} {
+		cfg := recoveryTestConfig()
+		cfg.PostgresSuperuserPassword, cfg.PostgresReplicationPassword = c.superuser, c.replication
+		err := defaultPasswordProblem(cfg)
+		if (err != nil) != (c.named != nil) {
+			t.Fatalf("%+v: %v", c, err)
+		}
+		mount := filepath.Join(t.TempDir(), "pgdata")
+		if err != nil && initializePostgresCluster(cfg, mount, filepath.Join(mount, "pg18")).Error() != err.Error() {
+			t.Errorf("%+v: the creation did not refuse for it", c)
+		}
+		for _, name := range c.named {
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("%+v: %v does not name %s", c, err, name)
+			}
+		}
+	}
+}
+
+func TestPasswordsAreStoredAsSCRAMUnlessTheClusterSaysOtherwise(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{}`: "scram-sha-256",
+		`{"postgresql":{"parameters":{"password_encryption":"md5"}}}`: "md5",
+	} {
+		merged, _, err := mergePatroniRecoveryConfig(raw, recoveryTestConfig(), specsAgree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var root struct {
+			PostgreSQL struct {
+				Parameters map[string]any `json:"parameters"`
+			} `json:"postgresql"`
+		}
+		if err := json.Unmarshal([]byte(merged), &root); err != nil {
+			t.Fatal(err)
+		}
+		if got := root.PostgreSQL.Parameters["password_encryption"]; got != want {
+			t.Errorf("%s: %v, want %s", raw, got, want)
+		}
+	}
+}
+
 func TestEmptyDCSConfigurationKeepsConfiguredDurabilityPolicy(t *testing.T) {
 	cfg := recoveryTestConfig()
 	cfg.PatroniSynchronousMode = "on"

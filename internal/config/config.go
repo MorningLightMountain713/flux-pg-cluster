@@ -13,6 +13,12 @@ import (
 
 const ClusterEnvFile = "/etc/cluster_env"
 
+// The passwords of a spec that sets none. They are published with the image.
+const (
+	DefaultSuperuserPassword   = "postgres"
+	DefaultReplicationPassword = "replication"
+)
+
 // Config aggregates all cluster-wide settings used by the agent subcommands.
 type Config struct {
 	AppName      string
@@ -154,8 +160,8 @@ func FromEnv() *Config {
 		AppName:                     env("APP_NAME", "postgres-cluster"),
 		PatroniScope:                env("PATRONI_SCOPE", "postgres-cluster"),
 		PostgresDB:                  env("POSTGRES_DB", "postgres"),
-		PostgresSuperuserPassword:   env("POSTGRES_SUPERUSER_PASSWORD", "postgres"),
-		PostgresReplicationPassword: env("POSTGRES_REPLICATION_PASSWORD", "replication"),
+		PostgresSuperuserPassword:   env("POSTGRES_SUPERUSER_PASSWORD", DefaultSuperuserPassword),
+		PostgresReplicationPassword: env("POSTGRES_REPLICATION_PASSWORD", DefaultReplicationPassword),
 		SSLEnabled:                  envBool("SSL_ENABLED", false),
 		SSLPassphrase:               env("SSL_PASSPHRASE", ""),
 		SSLCertValidityDays:         envInt("SSL_CERT_VALIDITY_DAYS", 3650),

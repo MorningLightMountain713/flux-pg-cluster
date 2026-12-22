@@ -208,8 +208,8 @@ Key Points:
 | `PATRONI_API_PORT` | Internal Patroni REST API port | `8008` |
 | `ETCD_CLIENT_PORT` | Internal etcd client port | `2379` |
 | `ETCD_PEER_PORT` | Internal etcd peer communication port | `2380` |
-| `POSTGRES_SUPERUSER_PASSWORD` | PostgreSQL superuser password | Required |
-| `POSTGRES_REPLICATION_PASSWORD` | PostgreSQL replication user password | Required |
+| `POSTGRES_SUPERUSER_PASSWORD` | PostgreSQL superuser password. No cluster is created with the default. | Required |
+| `POSTGRES_REPLICATION_PASSWORD` | PostgreSQL replication user password. No cluster is created with the default. | Required |
 | `POSTGRES_DB` | Application database created on first bootstrap, owned by the `admin` role. Use `postgres` to skip creation of a separate database. | `postgres` |
 | `SSL_ENABLED` | Enable SSL/TLS encryption for all services | `false` |
 | `SSL_PASSPHRASE` | Deterministic passphrase for certificate generation | Required if SSL_ENABLED=true |
@@ -577,6 +577,15 @@ postgresql://postgres:[PASSWORD]@localhost:[HOST_POSTGRES_PORT]/[POSTGRES_DB]
 
 **With SSL enabled, add `?sslmode=require` to any connection string above.**
 
+
+### Passwords and encryption
+
+Passwords are stored as SCRAM. `postgres`, `replicator` and an `admin` that still has the password it was created with are stored again when a
+primary starts on this release; a role of your own keeps its form until its password is set again, and logs in either way. A client needs a
+driver with SCRAM (libpq 10 or later).
+
+With `SSL_ENABLED=true` a connection through a member's proxy is encrypted from that node to the primary's: by the client's own TLS, end to end, or
+by the proxy when the client uses none. The proxy accepts only a primary with a certificate of the cluster's CA.
 
 ### Patroni REST API
 

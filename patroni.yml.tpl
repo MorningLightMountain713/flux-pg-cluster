@@ -91,7 +91,7 @@ __STANDBY_CLUSTER__    postgresql:
   initdb:
   - encoding: UTF8
   - data-checksums
-  - auth-host: md5
+  - auth-host: scram-sha-256
   - auth-local: peer
 
   pg_hba:

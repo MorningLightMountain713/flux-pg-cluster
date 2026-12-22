@@ -545,6 +545,9 @@ func createCluster(cfg *config.Config, mount, dataDir, confirm, tokenFile string
 // supervised bootstrap process. mount is the PostgreSQL volume, which must be
 // strictly empty; dataDir is the new cluster's directory inside it.
 func initializePostgresCluster(cfg *config.Config, mount, dataDir string) error {
+	if err := defaultPasswordProblem(cfg); err != nil {
+		return err
+	}
 	lock, err := os.OpenFile(mount+".create.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
@@ -576,7 +579,7 @@ func initializePostgresCluster(cfg *config.Config, mount, dataDir string) error 
 	if err = pw.Close(); err != nil {
 		return err
 	}
-	cmdArgs := []string{filepath.Join(bin, "initdb"), "-D", dataDir, "--username=postgres", "--encoding=UTF8", "--data-checksums", "--auth-host=md5", "--auth-local=peer", "--pwfile=" + pw.Name()}
+	cmdArgs := []string{filepath.Join(bin, "initdb"), "-D", dataDir, "--username=postgres", "--encoding=UTF8", "--data-checksums", "--auth-host=" + passwordEncryption, "--auth-local=peer", "--pwfile=" + pw.Name()}
 	if os.Geteuid() == 0 {
 		if out, err := exec.Command("chown", "postgres:postgres", pw.Name(), dataDir).CombinedOutput(); err != nil {
 			return fmt.Errorf("set initdb ownership: %w: %s", err, out)

@@ -569,6 +569,9 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config, specs agreement)
 	if _, ok := params["archive_command"]; !ok {
 		params["archive_command"] = "/app/flux-agent wal-archive %p %f"
 	}
+	if _, ok := params["password_encryption"]; !ok {
+		params["password_encryption"] = passwordEncryption
+	}
 	existingHBA := make([]string, 0)
 	switch values := postgresql["pg_hba"].(type) {
 	case []interface{}:
@@ -633,20 +636,6 @@ const postgresCredentialsMarker = "/tmp/postgres-credentials-reconciled"
 
 func sqlLiteral(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
-}
-
-func postgresCredentialSQL(cfg *config.Config) string {
-	return fmt.Sprintf(`
-DO $do$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'replicator') THEN
-    CREATE ROLE replicator WITH LOGIN REPLICATION;
-  END IF;
-END
-$do$;
-ALTER ROLE replicator WITH LOGIN REPLICATION PASSWORD %s;
-ALTER ROLE postgres WITH LOGIN SUPERUSER REPLICATION PASSWORD %s;
-`, sqlLiteral(cfg.PostgresReplicationPassword), sqlLiteral(cfg.PostgresSuperuserPassword))
 }
 
 // agentSQLTimeout bounds the agent's own statements, as a limit on the client:

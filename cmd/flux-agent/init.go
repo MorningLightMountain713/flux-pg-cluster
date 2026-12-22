@@ -132,6 +132,10 @@ func runInit(args []string) {
 	pkglog.Infof("ETCD_HOSTS: %s", cfg.EtcdHosts)
 	pkglog.Infof("ETCD_INITIAL_CLUSTER: %s", cfg.EtcdInitialCluster)
 
+	if err := defaultPasswordProblem(cfg); err != nil {
+		pkglog.Warnf("SECURITY: %v", err)
+	}
+
 	// SSL certificate generation
 	if cfg.SSLEnabled {
 		pkglog.Section("SSL CERTIFICATE GENERATION")
