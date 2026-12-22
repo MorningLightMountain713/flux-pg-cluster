@@ -105,6 +105,9 @@ func runInit(args []string) {
 	if err := restoreReplacementIdentity(cfg, replacementIdentityFile); err != nil {
 		pkglog.Fatalf("replacement identity: %v", err)
 	}
+	if err := dropReturnedMembers(pgDataDir(), ips); err != nil {
+		pkglog.Fatalf("former members: %v", err)
+	}
 	ips, err = discoveryIPsAt(cfg, pgDataDir(), ips)
 	if err != nil {
 		pkglog.Fatalf("load durable cluster membership: %v", err)

@@ -10,7 +10,7 @@ func TestOnlyAnEmptyCandidateFormsAMovingCluster(t *testing.T) {
 	ok := func() (mount, etcd string) { return t.TempDir(), t.TempDir() }
 	cfg := bootstrapTestConfig()
 	cfg.MoveFrom, cfg.MoveFromPorts = "source", "1,2,3"
-	cfg.ProxyEnabled, cfg.HostProxyPort = true, 5433
+	cfg.HostProxyPort = 5433
 	cfg.ExpectedSystemID = testSystemID // the source's: a move may pin it
 	mount, etcd := ok()
 	if reason := moveBootstrapBlocked(cfg, mount, etcd); reason != "" {

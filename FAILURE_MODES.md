@@ -57,6 +57,23 @@ of the two returns.
 | A planned switchover within `PATRONI_TTL` of a failed etcd request on the primary | the replicas have promised that primary not to race, and wait the promise out | up to `PATRONI_TTL` more | none |
 | A majority of members lost at once | the cluster stops; it never initialises a new database on its own | until recovered | [majority loss and disaster recovery](CLUSTER_SAFETY.md) |
 
+## Members lost for good
+
+A lost member's volumes are gone and an empty member at a new address takes its
+place. No acknowledged write was lost in any of these. The times on the right
+count from the start of the replacements.
+
+| Lost | Who acts | Outage | First write | Every member runs |
+|---|---|---|---|---|
+| 1 of 3 | nobody | 1 s | | 89 s |
+| 2 of 5 | nobody | 1.1 s | | 106 s |
+| 2 of 3 | the operator names the lost addresses in `RETIRED_CLUSTER_IPS` | until recovered | 112–118 s | 176–189 s |
+| 2 of 3 | nobody, with `FLUX_PLACEMENT_RECOVERY=true` | until recovered | 178 s | 201 s |
+| 3 of 5 | the operator, as above | until recovered | 177 s | 239 s |
+
+Five members that lose the primary and a replica at the same moment write again
+after 32 s, without a replacement.
+
 ## Major upgrades
 
 An in-place upgrade (`POSTGRES_MAJOR` raised in the spec) checks the target

@@ -109,6 +109,10 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		pkglog.Errorf("cluster identity blocked: %v", err)
 		return
 	}
+	if err := dropReturnedMembers(pgDataDir(), desiredIPs); err != nil {
+		pkglog.Errorf("former members: %v", err)
+		return
+	}
 
 	// 2. Probe local etcd health (write-quorum probe)
 	// Local etcd listens on ETCD_CLIENT_PORT (container-internal port).
@@ -228,6 +232,13 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 	if err := rememberClusterAt(cfg, pgDataDir(), candidateIPs(cfg)); err != nil {
 		pkglog.Errorf("remember committed membership: %v", err)
 		return
+	}
+	if hasQuorum {
+		fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := recordFormerMembers(fctx, cfg, ec, pgDataDir(), members, desiredIPs); err != nil {
+			pkglog.Warnf("record the former members: %v", err)
+		}
+		fcancel()
 	}
 	// Membership size is not authority. Repair stale initialization metadata
 	// only toward the pinned identity; conflicting PGDATA is never deleted.
@@ -675,7 +686,7 @@ func reconcilePostgresCredentials(cfg *config.Config) {
 		pkglog.Errorf("failed to reconcile PostgreSQL cluster roles after restore: %v (output=%s)", err, strings.TrimSpace(string(out)))
 		return
 	}
-	creationMarker := filepath.Join(pgDataDir(), ".flux-agent", "first-creation")
+	creationMarker := firstCreationMarker(pgDataDir())
 	if fileExists(creationMarker) {
 		out, err := localPSQL(cfg.PostgresPort, initialApplicationSQL(cfg))
 		if err != nil {
@@ -835,27 +846,27 @@ func (control postgresControlData) recoveryPosition() (postgresRecoveryPosition,
 }
 
 // readLocalPGControlData reads durable PostgreSQL identity and recovery
-// progress without starting PostgreSQL. This remains available while etcd and
+// progress, and the binaries of its version, without starting PostgreSQL. This remains available while etcd and
 // Patroni are down during control-plane recovery.
-func readLocalPGControlData() (postgresControlData, error) {
-	bin, err := discoverPostgresBinDir()
+func readLocalPGControlData() (control postgresControlData, binDir string, err error) {
+	binDir, err = discoverPostgresBinDir()
 	if err != nil {
-		return postgresControlData{}, err
+		return control, "", err
 	}
-	out, err := exec.Command(filepath.Join(bin, "pg_controldata"), pgDataDir()).Output()
+	out, err := exec.Command(filepath.Join(binDir, "pg_controldata"), pgDataDir()).Output()
 	if err != nil {
-		return postgresControlData{}, fmt.Errorf("pg_controldata: %w", err)
+		return control, "", fmt.Errorf("pg_controldata: %w", err)
 	}
-	control := parsePostgresControlData(string(out))
+	control = parsePostgresControlData(string(out))
 	if control.SystemID == "" {
-		return postgresControlData{}, fmt.Errorf("system identifier not found in pg_controldata output")
+		return control, "", fmt.Errorf("system identifier not found in pg_controldata output")
 	}
-	return control, nil
+	return control, binDir, nil
 }
 
 // readLocalPGSystemID reads the PostgreSQL system identifier from pg_controldata.
 func readLocalPGSystemID() (string, error) {
-	control, err := readLocalPGControlData()
+	control, _, err := readLocalPGControlData()
 	if err != nil {
 		return "", err
 	}

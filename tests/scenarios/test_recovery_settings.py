@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 
@@ -10,10 +11,14 @@ import pytest
 import requests
 
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES, PROJECT
-from tests.helpers.layout import NO_CLUSTER
+from tests.helpers.layout import DATA_DIR, NO_CLUSTER
 from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.measure import PROXY_PORT, member_name, node_for_member
+from tests.helpers.waiting import wait_until
 
 NEW, NEW_TOO = "test-node4", "test-node5"
+CONFIRMED = 200
+COHORT = "/var/lib/etcd/.flux-placement-cohort.json"
 
 
 @pytest.fixture
@@ -45,15 +50,16 @@ def deploy(cluster, project_dir, compose_cmd, mock_api):
 
         def redeploy(self, names, env: dict):
             for name in names:
-                spec["services"][name]["environment"] |= env
+                spec["services"][name]["environment"] = spec["services"][name]["environment"] | env
             override.write_text(json.dumps(spec))
             subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", *names], cwd=project_dir, check=True)
 
-        def lose_etcd(self):
-            """Every member's etcd state gone, PostgreSQL's data kept."""
-            subprocess.run(compose_cmd + ["down"], cwd=project_dir, check=True)
+        def lose_etcd(self, survivors=tuple(BASE_NODES), env: dict | None = None):
+            """Every host fails at once and etcd's state is gone; the survivors come back with PostgreSQL's data."""
+            subprocess.run(compose_cmd + ["kill", *BASE_NODES], cwd=project_dir, check=True)
+            subprocess.run(compose_cmd + ["rm", "-f", *BASE_NODES], cwd=project_dir, check=True)
             subprocess.run(["docker", "volume", "rm", *(f"{PROJECT}_etcd_data{i}" for i in (1, 2, 3))], check=True)
-            subprocess.run(compose_cmd + ["up", "-d", "--no-build"], cwd=project_dir, check=True)
+            self.redeploy(survivors, env or {})
 
     yield Deploy()
     for name in EXTRA_NODES:
@@ -66,38 +72,99 @@ def _leads(cluster) -> list[str]:
     return [n for n in BASE_NODES if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")]
 
 
+def _write_sentinel(cluster) -> None:
+    cluster.exec_sql("CREATE TABLE recovery_sentinel (v text)")
+    cluster.exec_sql("INSERT INTO recovery_sentinel VALUES ('kept')")
+
+
+def _assert_same_database(cluster, members, system_id: str) -> None:
+    assert cluster.exec_sql("SELECT v FROM recovery_sentinel") == [("kept",)]
+    assert {n: cluster.wait_for_pg_system_id(n) for n in members} == {n: system_id for n in members}
+
+
 @pytest.mark.timeout(1800)
 @pytest.mark.parametrize("allowed", ["true", "false"])
 def test_dead_cluster_recovery_rebuilds_a_lost_etcd_or_leaves_it(deploy, allowed):
     cluster = deploy({"DEAD_CLUSTER_RECOVERY": allowed})
     system_id = cluster.get_pg_system_id("postgres-node1")
-    cluster.exec_sql("CREATE TABLE recovery_sentinel (v text)")
-    cluster.exec_sql("INSERT INTO recovery_sentinel VALUES ('kept')")
+    _write_sentinel(cluster)
     deploy.lose_etcd()
     if allowed == "true":
         cluster.wait_for_healthy(expected_members=3, timeout=600)
-        assert cluster.exec_sql("SELECT v FROM recovery_sentinel") == [("kept",)]
-        assert all(cluster.wait_for_pg_system_id(n) == system_id for n in BASE_NODES)
+        _assert_same_database(cluster, BASE_NODES, system_id)
         return
     until = time.time() + 300  # with recovery allowed it is back well within this
     while time.time() < until:
         assert not _leads(cluster), "a member leads although DEAD_CLUSTER_RECOVERY=false"
         time.sleep(10)
     for name in BASE_NODES:
-        control = cluster._container(name).exec_run(["sh", "-c", "$(ls -d /usr/lib/postgresql/*/bin | tail -n 1)/pg_controldata "
-                                                     "$(dirname $(ls -d /var/lib/postgresql/data/pg*/global /var/lib/postgresql/data/global 2>/dev/null | head -1))"])
-        assert system_id in control.output.decode(), f"{name} no longer holds the database: {control.output.decode()[:300]}"
+        control = cluster._container(name).exec_run(["sh", "-c", f"d=$({DATA_DIR}); "
+                                                     "/usr/lib/postgresql/$(cat $d/PG_VERSION)/bin/pg_controldata $d"]).output.decode()
+        assert re.search(rf"system identifier: +{system_id}\b", control), f"{name} no longer holds the database: {control[:1500]}"
+
+
+@pytest.mark.timeout(1800)
+def test_a_failover_just_before_etcd_is_lost_does_not_block_the_recovery(deploy, faults):
+    """Two disks say "primary": the one whose timeline is the newer holds the database."""
+    cluster = deploy({})
+    system_id = cluster.wait_for_pg_system_id("postgres-node1")
+    first = node_for_member(cluster.get_leader())
+    faults.kill(BASE_NODES[first].container_name)
+    cluster.wait_for_leader_change(member_name(BASE_NODES[first].ip))
+    _write_sentinel(cluster)
+    deploy.lose_etcd()
+    cluster.wait_for_healthy(expected_members=3, timeout=600)
+    _assert_same_database(cluster, BASE_NODES, system_id)
+
+
+@pytest.mark.timeout(1800)
+def test_the_replica_that_holds_every_confirmed_write_is_chosen(deploy, faults, mock_api, pg_password):
+    """The primary is lost for good with etcd, while one of the two replicas is behind."""
+    cluster = deploy({})
+    system_id = cluster.wait_for_pg_system_id("postgres-node1")
+    primary = node_for_member(cluster.get_leader())
+    # The replica that is behind has the lower name, which decides between equals.
+    behind, holder = sorted((n for n in BASE_NODES if n != primary), key=lambda n: BASE_NODES[n].ip)
+    wait_until("not both replicas were named synchronous standbys", lambda: len(cluster.synchronous_standbys()) == 2)
+    _write_sentinel(cluster)
+    cluster.exec_sql("CREATE TABLE confirmed (v int)")
+    faults.partition(BASE_NODES[behind].container_name, [BASE_NODES[primary].ip])
+    writer = psycopg2.connect(host=BASE_NODES[primary].ip, port=5432, dbname="postgres", user="postgres",
+                              password=pg_password, sslmode="require", connect_timeout=5)
+    writer.autocommit = True
+    for v in range(CONFIRMED):
+        writer.cursor().execute("INSERT INTO confirmed VALUES (%s)", (v,))
+    received = {n: cluster.patroni_status(n)["xlog"]["received_location"] for n in (behind, holder)}
+    assert received[behind] < received[holder], f"both replicas hold the same, the case proves nothing: {received}"
+
+    deploy.lose_etcd([behind, holder], {"RETIRED_CLUSTER_IPS": BASE_NODES[primary].ip})
+    mock_api.set_nodes([BASE_NODES[behind].ip, BASE_NODES[holder].ip, EXTRA_NODES[NEW].ip])
+    cluster.spawn_fresh_node(NEW, base_env_from=holder)
+    cluster.wait_for_healthy(expected_members=3, timeout=900)
+    assert cluster.exec_sql("SELECT count(*) FROM confirmed") == [(CONFIRMED,)]
+    _assert_same_database(cluster, [behind, holder, NEW], system_id)
+
+
+@pytest.mark.timeout(1800)
+def test_members_without_the_sql_proxy_form_a_cluster_and_recover_it(deploy, pg_password):
+    """PROXY_ENABLED=false on every member: clients are refused, the members still confirm each other."""
+    cluster = deploy({"PROXY_ENABLED": "false"})
+    system_id = cluster.wait_for_pg_system_id("postgres-node1")
+    for cfg in BASE_NODES.values():
+        with pytest.raises(psycopg2.OperationalError, match="PROXY_ENABLED=false"):
+            psycopg2.connect(host=cfg.ip, port=PROXY_PORT, user="postgres", password=pg_password, dbname="postgres", connect_timeout=10)
+    _write_sentinel(cluster)
+    deploy.lose_etcd()
+    cluster.wait_for_healthy(expected_members=3, timeout=600)
+    _assert_same_database(cluster, BASE_NODES, system_id)
 
 
 @pytest.mark.timeout(1800)
 def test_seed_addresses_let_a_replacement_in_whose_flux_view_is_empty(deploy, mock_api):
-    """And PROXY_ENABLED=false opens no proxy port on the member that sets it."""
-    cluster = deploy({}, {"postgres-node3": {"PROXY_ENABLED": "false"}})
-    with pytest.raises(psycopg2.OperationalError, match="refused"):
-        psycopg2.connect(host=BASE_NODES["postgres-node3"].ip, port=5433, user="postgres", dbname="postgres", connect_timeout=5)
+    cluster = deploy({})
     system_id = cluster.get_pg_system_id("postgres-node1")
     leader = cluster.get_leader()
-    victim = next(n for n in ("postgres-node3", "postgres-node2") if "node-" + BASE_NODES[n].ip.replace(".", "-") != leader)
+    victim = next(n for n in ("postgres-node3", "postgres-node2") if member_name(BASE_NODES[n].ip) != leader)
     stays = [n for n in BASE_NODES if n != victim]
     cluster.kill_node(victim)
     mock_api.set_nodes([BASE_NODES[n].ip for n in stays] + [EXTRA_NODES[NEW].ip])
@@ -122,10 +189,9 @@ def test_retired_addresses_in_the_spec_bring_a_cluster_back_from_one_member(depl
     """RETIRED_CLUSTER_IPS as an owner sets it: in the spec, which recreates the surviving member."""
     cluster = deploy({})
     system_id = cluster.get_pg_system_id("postgres-node1")
-    cluster.exec_sql("CREATE TABLE recovery_sentinel (v text)")
-    cluster.exec_sql("INSERT INTO recovery_sentinel VALUES ('kept')")
+    _write_sentinel(cluster)
     leader = cluster.get_leader()
-    survivor = next(n for n, cfg in BASE_NODES.items() if "node-" + cfg.ip.replace(".", "-") == leader)
+    survivor = next(n for n, cfg in BASE_NODES.items() if member_name(cfg.ip) == leader)
     lost = [n for n in BASE_NODES if n != survivor]
     for name in lost:
         cluster.kill_node(name)
@@ -141,5 +207,58 @@ def test_retired_addresses_in_the_spec_bring_a_cluster_back_from_one_member(depl
     for name in (NEW, NEW_TOO):
         cluster.spawn_fresh_node(name, base_env_from=survivor, env_overrides=retired)
     cluster.wait_for_healthy(expected_members=3, timeout=900)
-    assert cluster.exec_sql("SELECT v FROM recovery_sentinel") == [("kept",)]
-    assert all(cluster.wait_for_pg_system_id(n) == system_id for n in (survivor, NEW, NEW_TOO))
+    _assert_same_database(cluster, [survivor, NEW, NEW_TOO], system_id)
+
+
+@pytest.fixture
+def replaced_once(deploy, mock_api):
+    """A cluster that replaced one lost replica, nobody having retired its address, and the members it has now."""
+    cluster = deploy({})
+    leader = cluster.get_leader()
+    lost = next(n for n, cfg in BASE_NODES.items() if member_name(cfg.ip) != leader)
+    kept = [n for n in BASE_NODES if n != lost]
+    cluster.kill_node(lost)
+    mock_api.set_nodes([BASE_NODES[n].ip for n in kept] + [EXTRA_NODES[NEW].ip])
+    cluster.spawn_fresh_node(NEW, base_env_from=kept[0])
+    cluster.wait_for_healthy(expected_members=3, timeout=600)
+    members = [*kept, NEW]
+    wait_until("not every member recorded the replaced one as former",
+               lambda: all(cluster.former_members(n) == [BASE_NODES[lost].ip] for n in members), timeout=240)
+    _write_sentinel(cluster)
+    return cluster, kept
+
+
+@pytest.mark.timeout(2400)
+def test_a_member_replaced_earlier_does_not_block_the_recovery_of_a_lost_etcd(replaced_once):
+    """DEAD_CLUSTER_RECOVERY, without an operator: the replaced member never answers again."""
+    cluster, kept = replaced_once
+    members = [*kept, NEW]
+    system_id = cluster.wait_for_pg_system_id(kept[0])
+    cluster.lose_etcd(members)
+    cluster.wait_for_healthy(expected_members=3, timeout=600)
+    _assert_same_database(cluster, members, system_id)
+
+
+@pytest.mark.timeout(3000)
+def test_a_member_replaced_before_the_placement_guard_does_not_block_it(replaced_once, deploy, mock_api):
+    """FLUX_PLACEMENT_RECOVERY comes into the spec after a replacement: the guard never covered that address."""
+    cluster, kept = replaced_once
+    system_id = cluster.wait_for_pg_system_id(kept[0])
+    for name in kept:
+        deploy.redeploy([name], {"FLUX_PLACEMENT_RECOVERY": "true"})
+        cluster.wait_for_healthy(expected_members=3, timeout=600)
+    cluster.spawn_fresh_node(NEW, base_env_from=kept[0])
+    cluster.wait_for_healthy(expected_members=3, timeout=600)
+    wait_until("the members never recorded the voting membership: the case proves nothing", lambda: all(
+        cluster._container(n).exec_run(["test", "-s", COHORT]).exit_code == 0 for n in [*kept, NEW]), timeout=300)
+
+    leader = cluster.get_leader()
+    survivor = next((n for n in kept if member_name(BASE_NODES[n].ip) == leader), kept[0])
+    cluster.kill_node(next(n for n in kept if n != survivor))
+    cluster.remove_fresh_node(NEW)
+    replacements = ["test-node6", "test-node7"]
+    mock_api.set_nodes([BASE_NODES[survivor].ip] + [EXTRA_NODES[n].ip for n in replacements])
+    for name in replacements:
+        cluster.spawn_fresh_node(name, base_env_from=survivor)
+    cluster.wait_for_healthy(expected_members=3, timeout=900)
+    _assert_same_database(cluster, [survivor, *replacements], system_id)

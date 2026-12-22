@@ -143,10 +143,8 @@ Key Points:
   - Add persistent Container Data for PostgreSQL at `/var/lib/postgresql/data`.
   - Add persistent Container Data for etcd at `/var/lib/etcd`. Without this,
     a simultaneous replacement or restart of all instances loses the complete
-    Patroni DCS. The agent can recover automatically when the surviving PGDATA
-    copies unanimously identify one safe authority. If the former primary was
-    rescheduled away, the most advanced replica on the common timeline is
-    selected deterministically. Persisting etcd avoids the recovery event and
+    Patroni DCS. The agent rebuilds it from the newest of the surviving PGDATA
+    copies once every member answers and they agree on the members. Persisting etcd avoids the recovery event and
     remains strongly recommended.
   - **If you enable the built-in backups, add a separate persistent Container Data volume at `/var/lib/postgresql/backups`.** This is a sibling of the PostgreSQL data directory, so persisting `/var/lib/postgresql/data` does not persist backups. Without this volume, backups disappear when Flux replaces or reschedules the container. The image initializes the mounted directory with ownership for the `postgres` user at startup.
   - Add these ports to the `Cont. Ports` field: `[5432,5433,8008,2379,2380]`.
@@ -232,7 +230,7 @@ Key Points:
 | `ALLOW_NEW_CLUSTER_BOOTSTRAP` | Opt in to automatic creation after the full deployment confirms empty data and no identity. Same checks as `AUTO_BOOTSTRAP_IF_FRESH`. | `false` |
 | `ALLOW_ANY_NODE_BOOTSTRAP` | Deprecated compatibility setting; cannot authorize initdb. | `false` |
 | `AUTO_BOOTSTRAP_IF_FRESH` | Opt in to new database creation when all declared instances repeatedly authenticate strictly empty PGDATA and fresh etcd state, with no identity pin/history. Also permits a new database after total volume/identity loss; backups are operator-managed. | `false` |
-| `DEAD_CLUSTER_RECOVERY` | Allow rebuilding DCS around pinned, preserved PGDATA after repeated unanimous evidence from all remembered active peers. Unknown/unreachable former peers block recovery until the operator fences and retires them. Does not authorize initdb. | `true` |
+| `DEAD_CLUSTER_RECOVERY` | Allow rebuilding DCS around pinned, preserved PGDATA after repeated unanimous evidence from all remembered active peers. An unreachable one blocks recovery until the operator fences and retires it, except a member the cluster had already replaced. Does not authorize initdb. | `true` |
 | `FLUX_PLACEMENT_RECOVERY` | Opt into automatic majority replacement using the Flux placement list and an enforced write cutoff. Requires a complete, authoritative placement view and all old voters enrolled before failure. | `false` |
 | `ALLOW_PG_DATA_WIPE` | Deprecated compatibility setting; mismatched PGDATA is preserved even when this is true. Operator-verified replacement is manual. | `false` |
 | `ETCD_JOIN_MAX_RETRIES` | Peer-join attempts made by the deterministic candidate before evaluating bootstrap. Non-candidates wait at least 60 attempts and never bootstrap themselves. | `12` |
@@ -252,7 +250,7 @@ Key Points:
 | `PATRONI_MASTER_START_TIMEOUT` | Seconds Patroni lets a crashed primary's recovery run before failing over; applied to the cluster at every reconcile | `60` |
 | `PATRONI_MASTER_STOP_TIMEOUT` | Seconds Patroni waits for the primary to stop cleanly before forcibly terminating it | `300` |
 | `PATRONI_USE_SLOTS` | Whether the leader keeps a replication slot per member, so a member that restarts or rewinds finds the WAL it needs. A slot retains at most `max_slot_wal_keep_size` (2 GB) beyond `wal_keep_size` (1 GB), and Patroni drops the slot of a member gone from the cluster. | `true` |
-| `PROXY_ENABLED` | Enable the TCP primary-routing proxy on port 5433. Set to `false` to disable (port 5433 will not be opened). The members also confirm each other's identity on this port, so without it neither automatic creation nor automatic recovery runs. | `true` |
+| `PROXY_ENABLED` | Route SQL clients on port 5433 to the primary. With `false` a client is refused there; the port stays open, because the members confirm each other's identity on it. | `true` |
 | `PROXY_LISTEN_PORT` | Port the primary-routing proxy listens on inside the container | `5433` |
 | `PROXY_HEALTH_INTERVAL_SECONDS` | How often (seconds) the proxy polls Patroni to discover the current primary | `3` |
 | `WAL_ARCHIVE_MAX_BYTES` | How much archived WAL each member keeps on its data volume, the oldest dropped first | `2147483648` (2 GB) |
@@ -395,7 +393,7 @@ The supervisord configuration manages seven main processes:
 - **patroni**: PostgreSQL high availability manager
 - **wal-peers**: Keeps a session open to each peer for `restore_command`'s lookups (below)
 - **updater**: Background daemon that maintains cluster membership
-- **proxy**: TCP primary-routing proxy on port 5433 (disable with `PROXY_ENABLED=false`)
+- **proxy**: TCP primary-routing proxy on port 5433 (`PROXY_ENABLED=false` refuses SQL clients), where the members also confirm each other's identity
 - **backup**: Periodic `pg_dumpall` backup agent (opt-in via `BACKUP_ENABLED=true`)
 
 ### The fence

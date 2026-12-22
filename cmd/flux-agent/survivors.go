@@ -75,39 +75,6 @@ func majorityGone(survivors, active []peerIdentityResult) string {
 	return ""
 }
 
-// selectSurvivor is the one with the newest data: the highest timeline, whose
-// promotion needed a holder of every acknowledged write, then the furthest WAL.
-func selectSurvivor(survivors []peerIdentityResult) (recoveryAuthority, bool, string) {
-	var best peerIdentityResult
-	var at postgresRecoveryPosition
-	primaries := map[uint64]string{}
-	for _, node := range survivors {
-		p := node.Identity
-		lsn, err := parsePostgresLSN(p.PostgresWALPosition)
-		if err != nil || lsn == 0 || p.PostgresTimeline == 0 {
-			return recoveryAuthority{}, false, fmt.Sprintf("survivor %s has no readable durable WAL position", node.IP)
-		}
-		if p.PostgresSystemIdentifier != survivors[0].Identity.PostgresSystemIdentifier {
-			return recoveryAuthority{}, false, fmt.Sprintf("PostgreSQL system IDs disagree: nodes %s and %s", survivors[0].IP, node.IP)
-		}
-		if p.PostgresDurableRole == "primary" {
-			if other := primaries[p.PostgresTimeline]; other != "" {
-				return recoveryAuthority{}, false, fmt.Sprintf(
-					"multiple durable primary candidates on timeline %d: %s and %s", p.PostgresTimeline, other, node.IP)
-			}
-			primaries[p.PostgresTimeline] = node.IP
-		}
-		pos := postgresRecoveryPosition{Timeline: p.PostgresTimeline, LSN: lsn}
-		if best.IP == "" || pos.Timeline > at.Timeline || pos.Timeline == at.Timeline &&
-			(pos.LSN > at.LSN || pos.LSN == at.LSN && p.NodeName < best.Identity.NodeName) {
-			best, at = node, pos
-		}
-	}
-	return recoveryAuthority{IP: best.IP, NodeName: best.Identity.NodeName, SystemID: best.Identity.PostgresSystemIdentifier}, true,
-		fmt.Sprintf("a majority of the last voters is gone for good; of %d survivors %s holds the newest data, timeline %d LSN %s",
-			len(survivors), best.Identity.NodeName, at.Timeline, formatPostgresLSN(at.LSN))
-}
-
 // rebuiltWithoutUs is a peer whose etcd has a quorum this member is no part of,
 // for the database it is pinned to, or "".
 func rebuiltWithoutUs(cfg *config.Config) string {

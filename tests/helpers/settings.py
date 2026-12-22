@@ -70,7 +70,7 @@ PROVEN_BY = {
     "PRIMARY_PLACEMENT": S + "test_primary_placement.py::test_off_keeps_a_far_primary",
     "PRIMARY_PLACEMENT_HOLD_SECONDS": S + "test_primary_placement.py::test_a_far_primary_hands_over_once_and_not_away_from_its_clients",
     "PRIMARY_PLACEMENT_INTERVAL_SECONDS": S + "test_primary_placement.py::test_a_far_primary_hands_over_once_and_not_away_from_its_clients",
-    "PROXY_ENABLED": _RECOVERY + "test_seed_addresses_let_a_replacement_in_whose_flux_view_is_empty",
+    "PROXY_ENABLED": _RECOVERY + "test_members_without_the_sql_proxy_form_a_cluster_and_recover_it",
     "PROXY_HEALTH_INTERVAL_SECONDS": _SETTINGS + "test_the_proxy_asks_at_its_interval",
     "PROXY_LISTEN_PORT": _SETTINGS + "test_the_proxy_listens_and_asks_as_set",
     "RETIRED_CLUSTER_IPS": _RECOVERY + "test_retired_addresses_in_the_spec_bring_a_cluster_back_from_one_member",

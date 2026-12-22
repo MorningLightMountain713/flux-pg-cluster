@@ -158,7 +158,7 @@ func runEtcdStart(args []string) {
 			// allowed to reach decideBootstrap regardless of node ordering;
 			// decideBootstrap will require unanimous proof that it is the sole
 			// PostgreSQL authority before returning "new".
-			if !mayEvaluateBootstrap(isCandidate, cfg.DeadClusterRecovery, dirExists(filepath.Join(pgDataDir(), "global"))) {
+			if !mayEvaluateBootstrap(isCandidate, mayFormAroundData(cfg, pgDataDir()), dirExists(filepath.Join(pgDataDir(), "global"))) {
 				pkglog.Errorf("non-candidate %s could not reach any peer after %d attempts — exiting (supervisor will retry)", cfg.MyName, maxRetries)
 				os.Exit(1)
 			}
@@ -274,8 +274,15 @@ func bootstrapRetryDelay(configuredSeconds int) time.Duration {
 	return time.Duration(configuredSeconds) * time.Second
 }
 
-func mayEvaluateBootstrap(isDeterministicCandidate, deadClusterRecovery, hasPGData bool) bool {
-	return isDeterministicCandidate || (deadClusterRecovery && hasPGData)
+// mayFormAroundData reports whether a cluster may be formed around the database
+// in dataDir: to recover one that lost its etcd, where the spec allows it, or to
+// start one that was created and has not run yet.
+func mayFormAroundData(cfg *config.Config, dataDir string) bool {
+	return cfg.DeadClusterRecovery || fileExists(firstCreationMarker(dataDir)) && postgresDurableRole(dataDir) == "primary"
+}
+
+func mayEvaluateBootstrap(isDeterministicCandidate, mayFormAroundData, hasPGData bool) bool {
+	return isDeterministicCandidate || (mayFormAroundData && hasPGData)
 }
 
 func etcdSSLOpts(cfg *config.Config) []string {
@@ -475,7 +482,7 @@ func moveBootstrapBlocked(cfg *config.Config, mount, etcdDataDir string) string 
 		return "this member has etcd state"
 	case cfg.MyName != bootstrapCandidate(cfg.EtcdInitialCluster):
 		return "not the bootstrap candidate"
-	case !cfg.ProxyEnabled || cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "":
+	case cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "":
 		return "authenticated peer probes are unavailable"
 	}
 	return ""
@@ -521,7 +528,7 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 		if cfg.ExpectedSystemID != "" || !directoryIsEmpty(postgresMount) ||
 			!etcdDataDirectoryIsFresh(dataDir) ||
 			cfg.MyName != bootstrapCandidate(cfg.EtcdInitialCluster) ||
-			!cfg.ProxyEnabled || cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "" {
+			cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "" {
 			pkglog.Errorf("automatic creation blocked: data/identity survives, not the candidate, or authenticated peer probes are unavailable")
 			return ""
 		}
@@ -556,7 +563,7 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 		cfg.ExpectedSystemID = id
 		return "new"
 	}
-	if etcdDataEmpty && !pgDataEmpty && cfg.DeadClusterRecovery {
+	if etcdDataEmpty && !pgDataEmpty && mayFormAroundData(cfg, pgDataDir()) {
 		authority, safe, reason := confirmRecoveryAuthorityWithPeers(cfg)
 		if safe && authority.IP == cfg.MyIP {
 			if anyDCSQuorum(cfg) {

@@ -25,7 +25,7 @@ func TestRejectWithoutPrimarySpeaksPostgres(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer server.Close()
-		done <- rejectWithoutPrimary(server, bufio.NewReader(server))
+		done <- refuseClient(server, bufio.NewReader(server), "why")
 	}()
 
 	if _, err := client.Write(pgPacket(pgSSLRequestCode, nil)); err != nil {
@@ -60,7 +60,7 @@ func TestRejectWithoutPrimaryRefusesNonPostgres(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer server.Close()
-		done <- rejectWithoutPrimary(server, bufio.NewReader(server))
+		done <- refuseClient(server, bufio.NewReader(server), "why")
 	}()
 	go func() { _, _ = client.Write([]byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0}) }()
 	if err := <-done; err == nil {

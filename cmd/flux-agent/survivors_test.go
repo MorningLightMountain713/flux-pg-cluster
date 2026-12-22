@@ -51,9 +51,21 @@ func TestSurvivorsOfALostMajorityAgreeOnTheNewestData(t *testing.T) {
 			n[a].PostgresWALPosition, n[a].PostgresDurableRole = "0/9000000", "primary"
 			n[b].PostgresTimeline = 4
 		}, b},
+		{"a newer timeline, on the other one", func(n map[string]*nodeIdentity) {
+			n[a].PostgresTimeline, n[b].PostgresWALPosition = 4, "0/9000000"
+		}, a},
 		{"the old primary, furthest", func(n map[string]*nodeIdentity) {
 			n[b].PostgresWALPosition, n[b].PostgresDurableRole = "0/6000000", "primary"
 		}, b},
+		{"a crashed primary before a replica that looks further", func(n map[string]*nodeIdentity) {
+			n[a].PostgresWALPosition = "0/9000000"
+			n[b].PostgresDurableRole = "primary"
+		}, b},
+		{"two primaries, the one of the newer timeline", func(n map[string]*nodeIdentity) {
+			n[a].PostgresDurableRole, n[b].PostgresDurableRole = "primary", "primary"
+			n[a].PostgresWALPosition, n[b].PostgresTimeline = "0/9000000", 4
+		}, b},
+		{"no role", func(n map[string]*nodeIdentity) { n[b].PostgresDurableRole = "" }, ""},
 		{"two primaries on one timeline", func(n map[string]*nodeIdentity) {
 			n[a].PostgresDurableRole, n[b].PostgresDurableRole = "primary", "primary"
 		}, ""},

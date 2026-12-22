@@ -249,6 +249,19 @@ func TestPostgresDurableRoleUsesRecoverySignalFiles(t *testing.T) {
 	}
 }
 
+func TestACopyThatHasNotStartedIsNoPrimary(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "global"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "backup_label"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if role := postgresDurableRole(dir); role != "replica" {
+		t.Fatalf("role %q", role)
+	}
+}
+
 func TestIdentityEndpointRequiresSharedProbeToken(t *testing.T) {
 	cfg := bootstrapTestConfig()
 

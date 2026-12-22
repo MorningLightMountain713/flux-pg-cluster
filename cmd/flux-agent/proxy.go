@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"os/signal"
 	"strconv"
 	"sync"
@@ -35,11 +34,6 @@ func runProxy(args []string) {
 		pkglog.Warnf("proxy: could not load %s (will rely on env): %v", config.ClusterEnvFile, err)
 	}
 
-	if !cfg.ProxyEnabled {
-		pkglog.Infof("proxy: PROXY_ENABLED=false — skipping proxy startup")
-		return
-	}
-
 	if *listenAddr == "" {
 		*listenAddr = fmt.Sprintf(":%d", cfg.ProxyListenPort)
 	}
@@ -51,45 +45,40 @@ func runProxy(args []string) {
 	pkglog.Infof("listen=%s target_port=%d patroni_port=%d ssl=%v",
 		*listenAddr, *targetPort, cfg.HostPatroniAPIPort, cfg.SSLEnabled)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-
-	// Atomic primary IP - updated by health checker, read by acceptor.
-	var primaryIP atomic.Value
-	primaryIP.Store("") // empty until first probe finds one
-	sessions := &proxySessions{connections: make(map[net.Conn]string)}
-
-	go newProxyWatch(cfg, &primaryIP, sessions).run(ctx)
-
-	// TCP listener
 	listener, err := net.Listen("tcp", *listenAddr)
 	if err != nil {
 		pkglog.Fatalf("proxy: listen %s: %v", *listenAddr, err)
 	}
 	pkglog.Infof("proxy: accepting connections on %s", *listenAddr)
+	serveProxy(ctx, listener, cfg, *targetPort)
+}
 
-	// Signal handling: graceful shutdown
+// serveProxy answers on the proxy's port until ctx ends. Members ask each other
+// for their identity there, with the SQL proxy disabled too: what forms and
+// recovers the cluster must not depend on how clients reach it.
+func serveProxy(ctx context.Context, listener net.Listener, cfg *config.Config, targetPort int) {
 	go func() {
-		sigc := make(chan os.Signal, 1)
-		signal.Notify(sigc, syscall.SIGINT, syscall.SIGTERM)
-		<-sigc
-		pkglog.Infof("proxy: shutdown signal received")
+		<-ctx.Done()
 		_ = listener.Close()
-		cancel()
 	}()
-
+	var primaryIP atomic.Value // written by the watch, read for each connection
+	primaryIP.Store("")
+	sessions := &proxySessions{connections: make(map[net.Conn]string)}
+	if cfg.ProxyEnabled {
+		go newProxyWatch(cfg, &primaryIP, sessions).run(ctx)
+	}
 	for {
 		conn, err := listener.Accept()
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			default:
-				pkglog.Warnf("proxy: accept: %v", err)
-				continue
-			}
+		if ctx.Err() != nil {
+			return
 		}
-		go handleProxyConn(conn, primaryIP.Load().(string), cfg, *targetPort, sessions)
+		if err != nil {
+			pkglog.Warnf("proxy: accept: %v", err)
+			continue
+		}
+		go handleProxyConn(conn, primaryIP.Load().(string), cfg, targetPort, sessions)
 	}
 }
 
@@ -168,9 +157,13 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 		writeCurrentIdentityResponse(&connResponseWriter{Conn: client}, cfg, req, config.LoadClusterEnv)
 		return
 	}
+	if !cfg.ProxyEnabled {
+		_ = refuseClient(client, reader, "the SQL proxy is disabled on this member (PROXY_ENABLED=false)")
+		return
+	}
 	if primaryIP == "" {
 		pkglog.Warnf("proxy: rejecting connection from %s — no primary known", client.RemoteAddr())
-		_ = rejectWithoutPrimary(client, reader)
+		_ = refuseClient(client, reader, "no primary is reachable from this member; try another")
 		return
 	}
 	if len(registries) > 0 {

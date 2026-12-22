@@ -176,15 +176,9 @@ func TestNonCandidateCanOnlyEvaluateDataBearingRecovery(t *testing.T) {
 
 func TestRecoveryAuthorityAllowsUniqueDurablePrimaryAfterTotalDCSLoss(t *testing.T) {
 	cfg := recoveryTestConfig()
-	local := recoveryIdentity(cfg, cfg.MyIP, false, "same-system-id")
-	local.EtcdDataEmpty = true
-	local.PostgresDurableRole = "replica"
-	primary := recoveryIdentity(cfg, "192.0.2.10", false, "same-system-id")
-	primary.EtcdDataEmpty = true
-	primary.PostgresDurableRole = "primary"
-	replica := recoveryIdentity(cfg, "192.0.2.12", false, "same-system-id")
-	replica.EtcdDataEmpty = true
-	replica.PostgresDurableRole = "replica"
+	local := recoveryDataIdentity(cfg, cfg.MyIP, "same-system-id", "replica", true)
+	primary := recoveryDataIdentity(cfg, "192.0.2.10", "same-system-id", "primary", true)
+	replica := recoveryDataIdentity(cfg, "192.0.2.12", "same-system-id", "replica", true)
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: primary},
 		{IP: "192.0.2.12", Identity: replica},
@@ -201,9 +195,7 @@ func TestRecoveryAuthorityAllowsUniqueDurablePrimaryAfterTotalDCSLoss(t *testing
 
 func TestRecoveryAuthorityBlocksMultipleDurablePrimaries(t *testing.T) {
 	cfg := recoveryTestConfig()
-	local := recoveryIdentity(cfg, cfg.MyIP, false, "same-system-id")
-	local.EtcdDataEmpty = true
-	local.PostgresDurableRole = "primary"
+	local := recoveryDataIdentity(cfg, cfg.MyIP, "same-system-id", "primary", true)
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryDataIdentity(cfg, "192.0.2.10", "same-system-id", "primary", true)},
 		{IP: "192.0.2.12", Identity: recoveryDataIdentity(cfg, "192.0.2.12", "same-system-id", "replica", true)},
@@ -281,18 +273,6 @@ func TestRecoveryAuthorityUsesDeterministicNameForReplicaPositionTie(t *testing.
 	}
 }
 
-func TestRecoveryAuthorityBlocksDivergentReplicaTimelines(t *testing.T) {
-	cfg := recoveryTestConfig()
-	local := recoveryReplicaIdentity(cfg, cfg.MyIP, "same-system-id", 7, "0/700")
-	results := []peerIdentityResult{
-		{IP: "192.0.2.10", Identity: recoveryReplicaIdentity(cfg, "192.0.2.10", "same-system-id", 8, "0/900")},
-		{IP: "192.0.2.12", Identity: recoveryReplicaIdentity(cfg, "192.0.2.12", "same-system-id", 7, "0/800")},
-	}
-	if _, ok, _ := evaluateRecoveryAuthority(cfg, local, results); ok {
-		t.Fatal("replicas on divergent timelines must block automatic recovery")
-	}
-}
-
 func TestRecoveryAuthorityBlocksReplicaWithoutWALPosition(t *testing.T) {
 	cfg := recoveryTestConfig()
 	local := recoveryReplicaIdentity(cfg, cfg.MyIP, "same-system-id", 7, "0/700")
@@ -309,6 +289,7 @@ func recoveryDataIdentity(cfg *config.Config, ip, systemID, role string, etcdEmp
 	identity := recoveryIdentity(cfg, ip, false, systemID)
 	identity.PostgresDurableRole = role
 	identity.EtcdDataEmpty = etcdEmpty
+	identity.PostgresTimeline, identity.PostgresWALPosition = 7, "0/500"
 	return identity
 }
 

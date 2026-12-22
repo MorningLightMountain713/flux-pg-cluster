@@ -52,6 +52,7 @@ type nodeIdentity struct {
 	EtcdDataEmpty            bool              `json:"etcd_data_empty"`
 	EtcdVoters               []string          `json:"etcd_voters,omitempty"` // when this member's etcd last had write quorum
 	MembershipView           []string          `json:"membership_view"`
+	FormerMembers            []string          `json:"former_members,omitempty"` // remembered addresses the cluster has replaced
 	IdentityError            string            `json:"identity_error,omitempty"`
 	Join                     *replacementProof `json:"join,omitempty"`
 }
@@ -79,6 +80,7 @@ func localNodeIdentity(cfg *config.Config) nodeIdentity {
 		EtcdDataEmpty:      etcdRecoveryDataEmpty("/var/lib/etcd"),
 		EtcdVoters:         readVoterRecord(voterRecordFile),
 		MembershipView:     membershipNames(cfg.EtcdInitialCluster),
+		FormerMembers:      formerMembers(pgDataDir()),
 	}
 	if view, ok := readPlacementView(); ok && containsString(view.IPs, cfg.MyIP) {
 		identity.PlacementProtocol, identity.PlacementSource = placementProtocol, placementSource(cfg)
@@ -95,10 +97,10 @@ func localNodeIdentity(cfg *config.Config) nodeIdentity {
 	}
 	identity.RememberedSystemID = remembered.ExpectedSystemID
 	if !identity.PGDataEmpty {
-		if control, err := readLocalPGControlData(); err == nil {
+		if control, binDir, err := readLocalPGControlData(); err == nil {
 			identity.PostgresSystemIdentifier = control.SystemID
 			identity.PostgresControlState = control.State
-			if position, err := control.recoveryPosition(); err == nil {
+			if position, err := durablePosition(control, binDir, pgDataDir()); err == nil {
 				identity.PostgresTimeline = position.Timeline
 				identity.PostgresWALPosition = formatPostgresLSN(position.LSN)
 			}
@@ -136,8 +138,11 @@ func postgresDurableRole(dataDir string) string {
 	if !dirExists(dataDir + "/global") {
 		return ""
 	}
-	if fileExists(dataDir+"/standby.signal") || fileExists(dataDir+"/recovery.signal") {
-		return "replica"
+	// A copy has backup_label until it first starts, before Patroni writes its signal.
+	for _, mark := range []string{"standby.signal", "recovery.signal", "backup_label"} {
+		if fileExists(filepath.Join(dataDir, mark)) {
+			return "replica"
+		}
 	}
 	return "primary"
 }
@@ -369,22 +374,26 @@ func evaluateFreshPeerEvidence(cfg *config.Config, results []peerIdentityResult,
 }
 
 // evaluateRecoveryAuthority permits automatic dead-cluster recovery only when
-// every expected node provides authenticated, mutually consistent evidence.
-// A single PGDATA-bearing node remains authoritative for restore workflows. If
-// multiple copies exist after total DCS loss, they must share one system ID and
-// every etcd directory must be empty. A unique durable primary is preferred;
-// if it was permanently lost, replicas must share one timeline and the most
-// advanced durable WAL position wins (with deterministic ordering for ties).
-// Any ambiguity blocks creation of a new epoch.
+// every expected node provides authenticated, mutually consistent evidence;
+// members the cluster has replaced are not expected (silentFormers).
+// A single PGDATA-bearing node remains authoritative for restore workflows. Of
+// several copies the newest wins (selectNewest), once no etcd state is left or
+// what is left can never regain a quorum (majorityGone). Any ambiguity blocks
+// creation of a new epoch.
 func evaluateRecoveryAuthority(cfg *config.Config, local nodeIdentity, results []peerIdentityResult) (recoveryAuthority, bool, string) {
 	expectedPeers := len(otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName))
 	if len(results) != expectedPeers {
 		return recoveryAuthority{}, false, fmt.Sprintf("received %d peer results, expected %d", len(results), expectedPeers)
 	}
 
-	expectedView := membershipNames(cfg.EtcdInitialCluster)
+	silent := silentFormers(local, results)
+	expectedView := presentView(local, membershipNames(cfg.EtcdInitialCluster), silent)
 	all := []peerIdentityResult{{IP: cfg.MyIP, Identity: local}}
-	all = append(all, results...)
+	for _, result := range results {
+		if !silent[nodeNameFromIP(result.IP)] {
+			all = append(all, result)
+		}
+	}
 	var dataNodes []peerIdentityResult
 	allEtcdEmpty := true
 
@@ -403,8 +412,8 @@ func evaluateRecoveryAuthority(cfg *config.Config, local nodeIdentity, results [
 		if identity.NodeName != expectedName {
 			return recoveryAuthority{}, false, fmt.Sprintf("node %s identifies as %q, expected %q", result.IP, identity.NodeName, expectedName)
 		}
-		if !equalStrings(identity.MembershipView, expectedView) {
-			return recoveryAuthority{}, false, fmt.Sprintf("node %s has membership view %v, expected %v", result.IP, identity.MembershipView, expectedView)
+		if view := presentView(identity, expectedView, silent); !equalStrings(view, expectedView) {
+			return recoveryAuthority{}, false, fmt.Sprintf("node %s has membership view %v, expected %v", result.IP, view, expectedView)
 		}
 		if !identity.EtcdDataEmpty {
 			allEtcdEmpty = false
@@ -442,85 +451,8 @@ func evaluateRecoveryAuthority(cfg *config.Config, local nodeIdentity, results [
 			return recoveryAuthority{}, false, fmt.Sprintf(
 				"%d PostgreSQL copies exist but at least one node retains etcd state: %s", len(dataNodes), reason)
 		}
-		return selectSurvivor(dataNodes)
 	}
-
-	systemID := dataNodes[0].Identity.PostgresSystemIdentifier
-	var primary *peerIdentityResult
-	var replicas []peerIdentityResult
-	for i := range dataNodes {
-		node := &dataNodes[i]
-		identity := node.Identity
-		if identity.PostgresSystemIdentifier != systemID {
-			return recoveryAuthority{}, false, fmt.Sprintf(
-				"PostgreSQL system IDs disagree: node %s has %s, expected %s",
-				node.IP, identity.PostgresSystemIdentifier, systemID)
-		}
-		switch identity.PostgresDurableRole {
-		case "primary":
-			if primary != nil {
-				return recoveryAuthority{}, false, fmt.Sprintf(
-					"multiple durable primary candidates: %s and %s", primary.IP, node.IP)
-			}
-			primary = node
-		case "replica":
-			replicas = append(replicas, *node)
-		default:
-			return recoveryAuthority{}, false, fmt.Sprintf(
-				"node %s has PostgreSQL data but durable role %q is ambiguous", node.IP, identity.PostgresDurableRole)
-		}
-	}
-	if primary == nil {
-		selected, position, reason, ok := selectMostAdvancedReplica(replicas)
-		if !ok {
-			return recoveryAuthority{}, false, reason
-		}
-		authority := recoveryAuthority{
-			IP:       selected.IP,
-			NodeName: selected.Identity.NodeName,
-			SystemID: systemID,
-		}
-		return authority, true, fmt.Sprintf(
-			"former primary is absent; all expected nodes selected %s as the most advanced surviving replica at timeline %d LSN %s",
-			authority.NodeName, position.Timeline, formatPostgresLSN(position.LSN))
-	}
-	authority := recoveryAuthority{
-		IP:       primary.IP,
-		NodeName: primary.Identity.NodeName,
-		SystemID: systemID,
-	}
-	return authority, true, fmt.Sprintf(
-		"all expected nodes confirmed total DCS loss and %s as the unique durable PostgreSQL primary",
-		authority.NodeName)
-}
-
-func selectMostAdvancedReplica(replicas []peerIdentityResult) (peerIdentityResult, postgresRecoveryPosition, string, bool) {
-	if len(replicas) == 0 {
-		return peerIdentityResult{}, postgresRecoveryPosition{},
-			"multiple PostgreSQL copies exist but no durable primary or replica candidate was found", false
-	}
-	var selected peerIdentityResult
-	var best postgresRecoveryPosition
-	for _, replica := range replicas {
-		identity := replica.Identity
-		lsn, err := parsePostgresLSN(identity.PostgresWALPosition)
-		if err != nil || identity.PostgresTimeline == 0 || lsn == 0 {
-			return peerIdentityResult{}, postgresRecoveryPosition{}, fmt.Sprintf(
-				"replica %s has no readable durable WAL position", replica.IP), false
-		}
-		position := postgresRecoveryPosition{Timeline: identity.PostgresTimeline, LSN: lsn}
-		if best.Timeline != 0 && position.Timeline != best.Timeline {
-			return peerIdentityResult{}, postgresRecoveryPosition{}, fmt.Sprintf(
-				"replica timelines disagree: node %s has timeline %d, expected %d",
-				replica.IP, position.Timeline, best.Timeline), false
-		}
-		if best.Timeline == 0 || position.LSN > best.LSN ||
-			(position.LSN == best.LSN && identity.NodeName < selected.Identity.NodeName) {
-			selected = replica
-			best = position
-		}
-	}
-	return selected, best, "", true
+	return selectNewest(dataNodes)
 }
 
 func discoverRecoveryAuthority(cfg *config.Config) (recoveryAuthority, bool, string) {

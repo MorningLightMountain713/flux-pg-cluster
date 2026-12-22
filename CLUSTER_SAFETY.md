@@ -122,6 +122,16 @@ repair uses the pinned identity, a unique running primary, and compare-and-swap.
 When enabled, rebuilding preserves PostgreSQL identity and requires repeated
 agreement from remembered active peers. An unreachable remembered peer blocks
 recovery; an incorrect Flux list is not evidence that its old writer stopped.
+A member the cluster had already replaced does not block it: with write quorum
+each member records in `cluster.json` the remembered addresses that neither etcd
+nor Flux lists, once its own data has reached the primary's position. A silent
+address is left out only when every answering holder of data that remembers it
+has recorded it so. An address Flux lists again leaves the record.
+
+The newest data is on the highest timeline; on it the primary's copy, and
+without one the replica whose WAL on disk reaches furthest. Two primaries on
+that timeline, different databases, or a copy whose position cannot be read
+block recovery.
 
 If former placements really are lost:
 
@@ -133,10 +143,10 @@ If former placements really are lost:
 3. Keep `EXPECTED_POSTGRES_SYSTEM_ID` unchanged. All active peers must agree on
    a safe preserved data authority. A live identity response from a retired
    address contradicts fencing and blocks recovery.
-   Several survivors (two of five) agree on the one with the newest data, the
-   highest timeline and then the furthest WAL: it rebuilds etcd, and the others
-   rejoin it with their data. They do so only when at most half of the members
-   that voted last are left, so that the old etcd cannot regain its quorum.
+   Several survivors (two of five) agree on the one with the newest data: it
+   rebuilds etcd, and the others rejoin it with their data. They do so only when
+   at most half of the members that voted last are left, so that the old etcd
+   cannot regain its quorum.
 4. If no data copy survives, restore a verified physical backup to one node and
    recover that identity. Logical restores belong in an explicitly created new
    cluster and need a deliberately updated deployment pin.

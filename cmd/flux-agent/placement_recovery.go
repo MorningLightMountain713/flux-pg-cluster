@@ -166,6 +166,8 @@ func discoverPlacementRecovery(cfg *config.Config) (recoveryAuthority, bool, str
 	if !ok {
 		return recoveryAuthority{}, false, "no prior proof that all former voters enforce the write cutoff"
 	}
+	// Another member led after a former one was gone: it takes no more writes.
+	cohort.Covered = unionIPs(cohort.Covered, formerMembers(pgDataDir()))
 	if err := verifyPlacementTransition(cfg, cohort, view.IPs); err != nil {
 		return recoveryAuthority{}, false, err.Error()
 	}

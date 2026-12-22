@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,6 +88,8 @@ type clusterHistory struct {
 	Scope    string   `json:"scope"`
 	SystemID string   `json:"system_id"`
 	Members  []string `json:"members"`
+	// Former are the remembered addresses the cluster has replaced (former.go).
+	Former []string `json:"former,omitempty"`
 	// Lineage holds the system identifiers this cluster had before major
 	// upgrades gave it a new one, oldest first.
 	Lineage []string `json:"lineage,omitempty"`
@@ -243,7 +246,35 @@ func rememberClusterAt(cfg *config.Config, dataDir string, ips []string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	h = clusterHistory{Version: historyVersionFor(h.Lineage), App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Members: unionIPs(h.Members, ips), Lineage: h.Lineage}
+	return storeHistory(dataDir, rememberedHistory(cfg, h, id, ips))
+}
+
+// rememberedHistory is h with these addresses remembered too.
+func rememberedHistory(cfg *config.Config, h clusterHistory, id string, ips []string) clusterHistory {
+	h.Version, h.App, h.Scope, h.SystemID = historyVersionFor(h.Lineage), cfg.AppName, cfg.PatroniScope, id
+	h.Members = unionIPs(h.Members, ips)
+	return h
+}
+
+// updateHistory applies change to the history of an existing database and stores
+// what it changed. A member without a history has nothing to update.
+func updateHistory(dataDir string, change func(*clusterHistory)) error {
+	h, err := readHistory(dataDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	before := h
+	change(&h)
+	if reflect.DeepEqual(before, h) {
+		return nil
+	}
+	return storeHistory(dataDir, h)
+}
+
+func storeHistory(dataDir string, h clusterHistory) error {
 	b, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err
@@ -570,7 +601,13 @@ func initializePostgresCluster(cfg *config.Config, mount, dataDir string) error 
 	}
 	// Existing-PGDATA startup bypasses Patroni's post_bootstrap callback. Record
 	// the one-time application setup so the healthy primary performs it via SQL.
-	return os.WriteFile(filepath.Join(dataDir, ".flux-agent", "first-creation"), []byte("pending\n"), 0644)
+	return os.WriteFile(firstCreationMarker(dataDir), []byte("pending\n"), 0644)
+}
+
+// firstCreationMarker exists from a database's creation until its first primary
+// has set up the application's role and database.
+func firstCreationMarker(dataDir string) string {
+	return filepath.Join(dataDir, ".flux-agent", "first-creation")
 }
 
 // Patroni has no independent initdb fallback. The bootstrap candidate must

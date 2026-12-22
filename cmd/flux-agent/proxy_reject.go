@@ -16,12 +16,11 @@ const (
 	pgMaxStartupLength  = 10000
 )
 
-// rejectWithoutPrimary answers a PostgreSQL client that reached this proxy while
-// it knows no primary. It declines SSL and GSS encryption and answers the
+// refuseClient answers a PostgreSQL client this proxy cannot serve. It declines SSL and GSS encryption and answers the
 // startup message with FATAL 57P03 (cannot_connect_now), which libpq treats as
 // this host being unavailable, so a client given several hosts tries the next
 // one. Closing the connection instead ends the client's whole attempt.
-func rejectWithoutPrimary(conn net.Conn, reader *bufio.Reader) error {
+func refuseClient(conn net.Conn, reader *bufio.Reader, why string) error {
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	for range 3 {
 		var header [8]byte
@@ -44,7 +43,7 @@ func rejectWithoutPrimary(conn net.Conn, reader *bufio.Reader) error {
 		case pgCancelRequestCode:
 			return nil
 		default:
-			_, err := conn.Write(pgFatal("57P03", "no primary is reachable from this member; try another"))
+			_, err := conn.Write(pgFatal("57P03", why))
 			return err
 		}
 	}
