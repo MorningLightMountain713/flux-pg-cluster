@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -24,6 +25,21 @@ func writeTestHistory(t *testing.T, dir string, cfg *config.Config, ips []string
 		t.Fatal(err)
 	}
 	if err := atomicWrite(historyPath(dir), b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeFakeEtcdctl puts a script named etcdctl into dir and runs it once: macOS
+// checks a new executable at its first run, one at a time for the whole machine,
+// which under load takes longer than the agent gives a request.
+func writeFakeEtcdctl(t *testing.T, dir, script string) {
+	t.Helper()
+	path := filepath.Join(dir, "etcdctl")
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var exit *exec.ExitError
+	if err := exec.Command(path).Run(); err != nil && !errors.As(err, &exit) {
 		t.Fatal(err)
 	}
 }
@@ -170,9 +186,7 @@ case "$*" in
  *) exit 1;;
 esac
 `
-			if err := os.WriteFile(filepath.Join(dir, "etcdctl"), []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
+			writeFakeEtcdctl(t, dir, script)
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			state, initial, err := tryJoinExistingWithLoader(cfg, nil, nil, true, 1, func(*config.Config) error { return nil })
 			b, readErr := os.ReadFile(calls)
@@ -320,9 +334,7 @@ case "$*" in
  *) exit 1;;
 esac
 `
-			if err := os.WriteFile(filepath.Join(dir, "etcdctl"), []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
+			writeFakeEtcdctl(t, dir, script)
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			calls := 0
 			err := reconcilePatroniDCSEpoch(cfg, etcdmgr.New("http://unused", nil), marker, func() error {

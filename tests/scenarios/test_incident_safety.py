@@ -2,8 +2,10 @@
 
 import time
 
-from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, ip
+from tests.helpers.layout import DATA_DIR, NO_CLUSTER
+from tests.helpers.measure import member_name
+from tests.helpers.waiting import wait_until
 
 
 def test_explicit_creation_keeps_application_roles_and_database(cluster):
@@ -41,7 +43,7 @@ def test_two_empty_replacements_cannot_initialize_another_cluster(cluster, mock_
 
 def test_registered_member_with_lost_etcd_state_is_replaced_as_learner(cluster):
     leader = cluster.get_leader()
-    victim = next(name for name, cfg in BASE_NODES.items() if "node-" + cfg.ip.replace(".", "-") != leader)
+    victim = next(name for name, cfg in BASE_NODES.items() if member_name(cfg.ip) != leader)
     original_id = cluster.get_pg_system_id(victim)
     original_members = cluster.etcd_cmd("postgres-node1", "member", "list")
     container = cluster._container(victim)
@@ -66,34 +68,31 @@ def test_registered_member_with_lost_etcd_state_is_replaced_as_learner(cluster):
 
 
 def test_another_databases_files_are_kept_although_the_wipe_switch_is_set(cluster):
-    """ALLOW_PG_DATA_WIPE=true, which every member here runs with, no longer deletes anything."""
+    """ALLOW_PG_DATA_WIPE=true, which every member here runs with, no longer deletes anything: the member does not start."""
     leader = cluster.get_leader()
-    victim = next(name for name, cfg in BASE_NODES.items() if "node-" + cfg.ip.replace(".", "-") != leader)
+    victim = next(name for name, cfg in BASE_NODES.items() if member_name(cfg.ip) != leader)
     container = cluster._container(victim)
     assert container.exec_run(["printenv", "ALLOW_PG_DATA_WIPE"]).output.strip() == b"true"
-
-    def sh(script: str) -> str:
-        done = container.exec_run(["sh", "-ec", script])
-        assert done.exit_code == 0, done.output.decode()
-        return done.output.decode().strip()
-
-    data = sh("dirname $(ls -d /var/lib/postgresql/data/pg*/global)")
-    bin_dir = sh("ls -d /usr/lib/postgresql/$(cat " + data + "/PG_VERSION)/bin")
+    data = cluster.volume_sh(victim, DATA_DIR)
+    bin_dir = f"/usr/lib/postgresql/{cluster.volume_sh(victim, f'cat {data}/PG_VERSION')}/bin"
     identity = f"{bin_dir}/pg_controldata {data} | sed -n 's/^Database system identifier: *//p'"
-    own = sh(identity)
-    sh(f"supervisorctl stop patroni; mv {data} {data}.own; "
-       f"runuser -u postgres -- {bin_dir}/initdb -D {data} >/dev/null; echo foreign > {data}/foreign_sentinel")
-    foreign = sh(identity)
-    assert foreign != own
+
+    container.stop(timeout=30)
+    own = cluster.volume_sh(victim, identity)
     try:
-        container.restart(timeout=10)
-        time.sleep(150)  # the wait before Patroni starts, then several of the agent's cycles
-        container.reload()
-        assert sh(identity) == foreign and sh(f"cat {data}/foreign_sentinel") == "foreign"
-        assert (cluster.patroni_status(victim) or {}).get("database_system_identifier") != foreign, "the foreign database joined"
+        foreign = cluster.volume_sh(victim, f"mv {data} {data}.own; runuser -u postgres -- {bin_dir}/initdb -D {data} >/dev/null; "
+                                            f"echo foreign > {data}/foreign_sentinel; {identity}")
+        assert foreign != own
+        container.start()
+        wait_until("the member did not refuse the other database",
+                   lambda: f"PGDATA identity {foreign} differs from expected {own}" in container.logs().decode(errors="replace"))
+        time.sleep(60)  # further starts
+        assert cluster.volume_sh(victim, f"{identity}; cat {data}/foreign_sentinel").split() == [foreign, "foreign"]
+        assert cluster.patroni_status(victim) is None, "a member with another database runs"
     finally:
-        container.exec_run(["sh", "-c", f"supervisorctl stop patroni; rm -rf {data}; mv {data}.own {data}"])
-        container.restart(timeout=10)
+        container.stop(timeout=30)
+        cluster.volume_sh(victim, f"[ ! -d {data}.own ] || {{ rm -rf {data}; mv {data}.own {data}; }}")
+        container.start()
     cluster.wait_for_healthy(timeout=300)
     assert cluster.wait_for_pg_system_id(victim) == own
 

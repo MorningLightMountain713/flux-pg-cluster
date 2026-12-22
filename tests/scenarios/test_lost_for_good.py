@@ -66,6 +66,7 @@ def test_replacements_bring_the_cluster_back(fresh, faults, mock_api, pg_passwor
     grown, extra = extra[: size - 3], extra[size - 3:]
     members = [*BASE_NODES, *grown]
     if grown:
+        mock_api.set_instances(size)
         mock_api.set_nodes([ALL[n].ip for n in members])
         for name in grown:
             cluster.spawn_fresh_node(name)
@@ -141,6 +142,7 @@ def test_five_members_losing_the_primary_and_a_replica_at_once_keep_writing(fres
     """Three of five live, a majority: one of them must take over, and no acknowledged write may be lost."""
     cluster = fresh
     grown = list(EXTRA_NODES)[:2]
+    mock_api.set_instances(5)
     mock_api.set_nodes([cfg.ip for cfg in BASE_NODES.values()] + [EXTRA_NODES[n].ip for n in grown])
     for name in grown:
         cluster.spawn_fresh_node(name)

@@ -71,9 +71,7 @@ case "$*" in
   *) exit 1;;
 esac
 `
-			if err := os.WriteFile(filepath.Join(dir, "etcdctl"), []byte(script), 0755); err != nil {
-				t.Fatal(err)
-			}
+			writeFakeEtcdctl(t, dir, script)
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			if mode == "no-quorum" {
 				t.Setenv("NO_QUORUM", "1")

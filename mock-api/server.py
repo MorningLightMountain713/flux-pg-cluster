@@ -11,8 +11,11 @@ from pydantic import BaseModel, Field
 
 app = FastAPI()
 
+INITIAL_INSTANCES = int(os.environ.get("INITIAL_INSTANCE_COUNT", "3"))
+
 _state: dict[str, Any] = {
     "nodes": [],
+    "instances": INITIAL_INSTANCES,
     "client_nodes": {},
     "app_nodes": {},
     "delay_ms": 0,
@@ -74,7 +77,7 @@ async def app_specifications(app_name: str) -> dict[str, Any]:
     await asyncio.sleep(_state["delay_ms"] / 1000)
     if _state["error"]:
         raise HTTPException(status_code=_state["error_status"], detail="mock API error")
-    spec = {"name": app_name, "version": 8, "instances": int(os.environ.get("INITIAL_INSTANCE_COUNT", "3"))}
+    spec = {"name": app_name, "version": 8, "instances": _state["instances"]}
     if _state.get("public_spec"):
         spec["compose"] = [{"name": "postgres"}]
     else:
@@ -86,6 +89,12 @@ async def app_specifications(app_name: str) -> dict[str, Any]:
 async def set_spec_public(public: bool) -> dict[str, Any]:
     _state["public_spec"] = public
     return {"status": "ok", "public_spec": public}
+
+
+@app.post("/admin/instances/{count}")
+async def set_instances(count: int) -> dict[str, Any]:
+    _state["instances"] = count
+    return {"status": "ok", "instances": count}
 
 
 @app.post("/admin/set-nodes")
@@ -138,6 +147,7 @@ async def set_error(payload: ErrorPayload) -> dict[str, Any]:
 @app.post("/admin/reset")
 async def reset_state() -> dict[str, Any]:
     _state["nodes"] = copy.deepcopy(_initial_nodes)
+    _state["instances"] = INITIAL_INSTANCES
     _state["client_nodes"].clear()
     _state["app_nodes"].clear()
     _state["delay_ms"] = 0

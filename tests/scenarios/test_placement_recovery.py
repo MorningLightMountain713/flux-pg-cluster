@@ -2,7 +2,6 @@
 
 import json
 import subprocess
-import time
 
 import psycopg2
 import pytest
@@ -11,6 +10,7 @@ import requests
 from tests.helpers.layout import DATA_DIR, NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
 from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.waiting import wait_until
 from tests.scenarios.test_release_rollout import rollout_images
 
 
@@ -45,15 +45,6 @@ def running_cluster(project_dir, compose_cmd, built_image, rolling_spec):
         compose_cmd[:] = previous
 
 
-def wait_until(check, description, timeout=180):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if check():
-            return
-        time.sleep(2)
-    pytest.fail(description)
-
-
 def client_view(mock_api, ip, ips):
     path = f"{mock_api.base_url}/admin/client-nodes/{ip}"
     if ips is None:
@@ -75,8 +66,8 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
     # The image deployments run today arms the guard where the spec opts in:
     # every old member records the voting membership before the rollout.
     for name in names:
-        wait_until(lambda: cluster._container(name).exec_run(["test", "-s", COHORT]).exit_code == 0,
-                   f"{name} on the old image never recorded the voting membership")
+        wait_until(f"{name} on the old image never recorded the voting membership",
+                   lambda: cluster._container(name).exec_run(["test", "-s", COHORT]).exit_code == 0)
 
     for i, name in enumerate(names):
         spec["services"][name]["image"] = new_image
@@ -96,8 +87,8 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
 
     assert cluster._container(names[0]).attrs["State"]["StartedAt"] == first_start
     client_view(mock_api, initial_ips[0], None)
-    wait_until(lambda: cluster._container(names[0]).exec_run(["test", "-s", COHORT]).exit_code == 0,
-               "survivor did not record the fully upgraded voting membership")
+    wait_until("survivor did not record the fully upgraded voting membership",
+               lambda: cluster._container(names[0]).exec_run(["test", "-s", COHORT]).exit_code == 0)
 
     # Retire the current primary so both sessions can write before delisting.
     # Keep the same sessions open to detect stale pooled connections.
@@ -107,8 +98,8 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
     survivor_name = next(name for name in names if name != primary)
     former_names = [name for name in names if name != survivor_name]
     former_ip = BASE_NODES[next(name for name in former_names if name != primary)].ip
-    wait_until(lambda: cluster._container(survivor_name).exec_run(["test", "-s", COHORT]).exit_code == 0,
-               "selected survivor did not record the fully upgraded voting membership")
+    wait_until("selected survivor did not record the fully upgraded voting membership",
+               lambda: cluster._container(survivor_name).exec_run(["test", "-s", COHORT]).exit_code == 0)
     sessions = []
     for port in (5432, 5433):
         conn = psycopg2.connect(host=primary_ip, port=port, dbname="postgres", user="postgres",
@@ -144,7 +135,8 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
                 return False
         return True
 
-    wait_until(lambda: members_fenced(former_names), "removed placements retained service eligibility")
+    wait_until("removed placements retained service eligibility",
+               lambda: members_fenced(former_names))
     for conn in sessions:
         with pytest.raises(psycopg2.OperationalError):
             with conn.cursor() as cur:
@@ -157,9 +149,9 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
     for name in replacements:
         cluster.spawn_fresh_node(name, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",))
     survivor = cluster._container(survivor_name)
-    wait_until(lambda: b"lacks matching placement" in survivor.exec_run(
-        ["tail", "-n", "150", "/var/log/supervisor/updater.err.log"]).output,
-        "expected the conflicting Flux view to block majority recovery")
+    wait_until("expected the conflicting Flux view to block majority recovery",
+               lambda: b"lacks matching placement" in survivor.exec_run(
+        ["tail", "-n", "150", "/var/log/supervisor/updater.err.log"]).output)
     for name in replacements:
         assert cluster._container(name).exec_run(
             ["sh", "-c", NO_CLUSTER]).exit_code == 0
@@ -170,7 +162,8 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
     client_view(mock_api, former_ip, initial_ips)
     for name in former_names:
         cluster._container(name).restart(timeout=10)
-    wait_until(lambda: members_fenced(former_names), "former placement restarted PostgreSQL or etcd")
+    wait_until("former placement restarted PostgreSQL or etcd",
+               lambda: members_fenced(former_names))
     # Exclude original nodes from the readiness count. They no longer own votes.
     cluster.wait_for_healthy(timeout=300)
     for name in [survivor_name, *replacements]:
@@ -184,8 +177,8 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
             return False
         return len(members) == 3 and all(line.endswith(", false") for line in members) and all(
             any(f"https://{ip}:2380" in line for line in members) for ip in ips)
-    wait_until(lambda: all_voters(survivor_name, current),
-               "recovery did not rebuild the three-member voting cluster")
+    wait_until("recovery did not rebuild the three-member voting cluster",
+               lambda: all_voters(survivor_name, current))
     assert cluster.exec_sql("SELECT value FROM placement_sentinel") == [("retained",)]
     print("Recovered three voters, the original PostgreSQL system ID, and the sentinel.", flush=True)
 
@@ -199,18 +192,20 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
         result = cluster._container(second_survivor).exec_run(["cat", COHORT])
         return result.exit_code == 0 and set(initial_ips).issubset(json.loads(result.output)["covered"])
 
-    wait_until(learned_previous_cutoffs, "replacement did not inherit historical fencing evidence")
+    wait_until("replacement did not inherit historical fencing evidence",
+               learned_previous_cutoffs)
     second_replacements = ["test-node6", "test-node7"]
     second_view = [second_ip, *(EXTRA_NODES[name].ip for name in second_replacements)]
     mock_api.set_nodes(second_view)
     second_former = [survivor_name, replacements[1]]
-    wait_until(lambda: members_fenced(second_former), "second set of former members did not fence")
+    wait_until("second set of former members did not fence",
+               lambda: members_fenced(second_former))
     for name in second_replacements:
         cluster.spawn_fresh_node(name, base_env_from=second_survivor,
                                  unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",))
     cluster.wait_for_healthy(timeout=300)
-    wait_until(lambda: all_voters(second_survivor, second_view),
-               "second recovery did not rebuild the three-member voting cluster")
+    wait_until("second recovery did not rebuild the three-member voting cluster",
+               lambda: all_voters(second_survivor, second_view))
     for name in [second_survivor, *second_replacements]:
         assert cluster.get_pg_system_id(name) == system_id
     assert cluster.exec_sql("SELECT value FROM placement_sentinel") == [("retained",)]

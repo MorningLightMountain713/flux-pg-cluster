@@ -52,6 +52,10 @@ class MockApiClient:
         response = requests.post(f"{self.base_url}/admin/spec-public/{str(public).lower()}", timeout=10)
         response.raise_for_status()
 
+    def set_instances(self, count: int) -> None:
+        """How many instances the app's specification asks for."""
+        requests.post(f"{self.base_url}/admin/instances/{count}", timeout=10).raise_for_status()
+
     def set_error(self, enabled: bool, status: int = 500) -> None:
         response = requests.post(
             f"{self.base_url}/admin/set-error",

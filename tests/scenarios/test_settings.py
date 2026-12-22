@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
 import time
 from datetime import datetime
 
@@ -20,6 +21,7 @@ import pytest
 from tests.helpers.cluster import BASE_NODES, ClusterManager
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import node_for_member
+from tests.helpers.waiting import wait_until
 
 PATRONI = {
     "PATRONI_TTL": ("ttl", 44),
@@ -84,18 +86,9 @@ def _sh(cluster: ClusterManager, node: str, script: str) -> str:
     return cluster._container(node).exec_run(["sh", "-c", script]).output.decode(errors="replace").strip()
 
 
-def _until(what: str, check, timeout: float = 180):
-    deadline = time.time() + timeout
-    while not (found := check()):
-        assert time.time() < deadline, what
-        time.sleep(3)
-    return found
-
-
 def test_patronis_settings_reach_its_live_configuration(cluster):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
-    config = json.loads(_sh(cluster, "postgres-node1", "patronictl -c /etc/patroni/patroni.yml show-config >/dev/null; "
-                                                       "curl -sk https://127.0.0.1:8008/config"))
+    config = json.loads(_sh(cluster, "postgres-node1", "curl -sk https://127.0.0.1:8008/config"))
     got = {env: config.get(key) for env, (key, _) in PATRONI.items()}
     assert got == {env: value for env, (_, value) in PATRONI.items()}
     assert config["postgresql"]["use_slots"] is False
@@ -103,7 +96,7 @@ def test_patronis_settings_reach_its_live_configuration(cluster):
 
 def test_replication_follows_its_settings(cluster):
     primary = node_for_member(cluster.get_leader())
-    names = _until("the primary never waited for two synchronous replicas",
+    names = wait_until("the primary never waited for two synchronous replicas",
                    lambda: (lambda s: s if s.startswith("2 (") or s.startswith("FIRST 2 (") else "")(
                        cluster.exec_sql("SHOW synchronous_standby_names")[0][0]))
     assert names.count("node-") == 2, names
@@ -111,28 +104,38 @@ def test_replication_follows_its_settings(cluster):
     assert " DEBUG: " in _sh(cluster, primary, "tail -n 400 /var/log/supervisor/patroni.err.log")
 
 
-def test_strict_mode_blocks_writes_without_enough_replicas(cluster, pg_password):
-    """Two synchronous replicas are asked for: with one of them down a commit waits, and goes on when it is back."""
+def test_strict_mode_blocks_writes_without_replicas(cluster, pg_password):
+    """With both replicas down a commit waits, and it is acknowledged once they are back."""
     primary = node_for_member(cluster.get_leader())
-    down = next(n for n in BASE_NODES if n != primary)
+    replicas = [n for n in BASE_NODES if n != primary]
     cluster.exec_sql("CREATE TABLE IF NOT EXISTS strict_probe (v int)")
-    dsn = dict(host=BASE_NODES[primary].ip, port=5432, dbname="postgres", user="postgres", password=pg_password,
-               sslmode="require", connect_timeout=5)
-    other = next(n for n in BASE_NODES if n not in (primary, down))
-    for name in (down, other):
+    waiting = ("SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'SyncRep' "
+               "AND application_name = 'strict-probe'")
+    acknowledged = threading.Event()
+
+    def write():
+        conn = psycopg2.connect(host=BASE_NODES[primary].ip, port=5432, dbname="postgres", user="postgres",
+                                password=pg_password, sslmode="require", connect_timeout=5, application_name="strict-probe")
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO strict_probe VALUES (1)")
+        acknowledged.set()
+        conn.close()
+
+    for name in replicas:
         _sh(cluster, name, "supervisorctl stop patroni")
     try:
         time.sleep(50)  # past the leader key's TTL: Patroni has seen both leave
-        conn = psycopg2.connect(options="-c statement_timeout=8000", **dsn)
-        conn.autocommit = True
-        with pytest.raises(psycopg2.errors.QueryCanceled):
-            conn.cursor().execute("INSERT INTO strict_probe VALUES (1)")
-        conn.close()
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        wait_until("the commit never waited for a replica", lambda: cluster.exec_sql(waiting) == [(1,)], timeout=20)
+        assert not acknowledged.wait(15), "a commit was acknowledged with no replica up"
+        assert cluster.exec_sql(waiting) == [(1,)]
     finally:
-        for name in (down, other):
+        for name in replicas:
             _sh(cluster, name, "supervisorctl start patroni")
+    assert acknowledged.wait(120), "the commit was not acknowledged once the replicas were back"
     cluster.wait_for_healthy(expected_members=3, timeout=300)
-    cluster.exec_sql("INSERT INTO strict_probe VALUES (2)")
 
 
 def test_etcds_settings_reach_etcd(cluster):
@@ -169,7 +172,7 @@ def test_certificates_last_as_long_as_set(cluster):
 
 
 def test_the_agent_reconciles_as_set(cluster):
-    log = _until("the agent never logged a stable view", lambda: (lambda t: t if "/4)" in t else "")(
+    log = wait_until("the agent never logged a stable view", lambda: (lambda t: t if "/4)" in t else "")(
         _sh(cluster, "postgres-node1", "cat /var/log/supervisor/updater.out.log")))
     assert "sleeping for 7 seconds" in log
     assert re.search(r"stable=false \(3/4\)", log) and re.search(r"stable=true \(4/4\)", log), \
@@ -184,7 +187,7 @@ def test_an_unreachable_etcd_is_counted_to_its_setting(cluster):
     replica = next(n for n in BASE_NODES if n != node_for_member(cluster.get_leader()))
     _sh(cluster, replica, "supervisorctl stop etcd")
     try:
-        _until("the agent never counted its etcd as unavailable", lambda: re.search(
+        wait_until("the agent never counted its etcd as unavailable", lambda: re.search(
             r"etcd unavailable counter: \d+/9\b", _sh(cluster, replica, "cat /var/log/supervisor/updater.out.log")), timeout=90)
         assert "RUNNING" not in _sh(cluster, replica, "supervisorctl status etcd"), "etcd was restarted before the ninth cycle"
     finally:
@@ -205,11 +208,11 @@ def test_dumps_follow_their_settings(cluster):
         seen.update(dumps(primary))
         return len(seen) >= 4
 
-    _until("the primary did not take four dumps a minute apart", four_were_taken, timeout=700)
+    wait_until("the primary did not take four dumps a minute apart", four_were_taken, timeout=700)
     taken = sorted(datetime.strptime(n, "pgdumpall-%Y%m%dT%H%M%SZ.sql.gz") for n in seen)
     gaps = [(b - a).total_seconds() for a, b in zip(taken, taken[1:])]
     assert all(55 <= g <= 130 for g in gaps), f"BACKUP_INTERVAL_SECONDS=60, checked once a minute, dumped {gaps} s apart"
     for node in BASE_NODES:
         want = 1 if node == CAPPED_NODE else 2
-        _until(f"{node} keeps {dumps(node)}, not {want}", lambda n=node, w=want: len(dumps(n)) == w, timeout=200)
+        wait_until(f"{node} keeps {dumps(node)}, not {want}", lambda n=node, w=want: len(dumps(n)) == w, timeout=200)
     assert _sh(cluster, primary, "ls /var/lib/postgresql/backups/pgdumpall-*.gz 2>/dev/null") == ""

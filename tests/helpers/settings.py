@@ -58,7 +58,7 @@ PROVEN_BY = {
     "PATRONI_MAX_LAG": _FOLLOWS,
     "PATRONI_RETRY_TIMEOUT": _FOLLOWS,
     "PATRONI_SYNCHRONOUS_MODE": _FOLLOWS,
-    "PATRONI_SYNCHRONOUS_MODE_STRICT": _SETTINGS + "test_strict_mode_blocks_writes_without_enough_replicas",
+    "PATRONI_SYNCHRONOUS_MODE_STRICT": _SETTINGS + "test_strict_mode_blocks_writes_without_replicas",
     "PATRONI_SYNCHRONOUS_NODE_COUNT": _SETTINGS + "test_replication_follows_its_settings",
     "PATRONI_TTL": _FOLLOWS,
     "PATRONI_USE_SLOTS": _SETTINGS + "test_replication_follows_its_settings",

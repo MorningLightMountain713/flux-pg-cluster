@@ -11,6 +11,8 @@ import psycopg2
 import requests
 from docker.errors import NotFound
 
+from tests.helpers.layout import DATA_DIR
+
 
 @dataclass(frozen=True)
 class NodeConfig:
@@ -424,6 +426,33 @@ class ClusterManager:
             except RuntimeError:
                 time.sleep(2)
         raise TimeoutError(f"etcd on {node_name} not ready within {timeout}s")
+
+    def volume_sh(self, node_name: str, script: str) -> str:
+        """What ``script`` prints when run as root on the member's volumes, whether the member runs or not."""
+        container = self._container(node_name)
+        return self.docker_client.containers.run(
+            container.image.id, ["-ec", script], entrypoint="sh", user="root",
+            volumes_from=[container.id], network_mode="none", remove=True).decode().strip()
+
+    def former_members(self, node_name: str) -> list[str]:
+        """The addresses this member's agent has recorded as replaced."""
+        history = self._container(node_name).exec_run(["sh", "-c", f"cat $({DATA_DIR})/.flux-agent/cluster.json"])
+        return json.loads(history.output).get("former", []) if history.exit_code == 0 else []
+
+    def lose_etcd(self, node_names: list[str]) -> None:
+        """Every member's etcd state gone at once, PostgreSQL's data kept, and the containers restarted.
+
+        etcd stops everywhere before any container does, so nobody is elected on the way.
+        """
+        for name in node_names:
+            self._container(name).exec_run(["supervisorctl", "stop", "updater", "etcd"])
+        for name in node_names:
+            wiped = self._container(name).exec_run(["sh", "-c", "find /var/lib/etcd -mindepth 1 -delete; ls -A /var/lib/etcd"])
+            assert wiped.exit_code == 0 and not wiped.output, f"{name} kept etcd state: {wiped.output!r}"
+        for name in node_names:
+            self._container(name).kill()
+        for name in node_names:
+            self._container(name).start()
 
     def get_pg_system_id(self, node_name: str) -> Optional[str]:
         """Return the PG database_system_identifier from the Patroni API."""
