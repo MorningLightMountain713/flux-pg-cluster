@@ -70,6 +70,7 @@ count from the start of the replacements.
 | 2 of 3 | the operator names the lost addresses in `RETIRED_CLUSTER_IPS` | until recovered | 112–118 s | 176–189 s |
 | 2 of 3 | nobody, with `FLUX_PLACEMENT_RECOVERY=true` | until recovered | 178 s | 201 s |
 | 3 of 5 | the operator, as above | until recovered | 177 s | 239 s |
+| 3 of 5 | nobody, with `FLUX_PLACEMENT_RECOVERY=true` | until recovered | 250 s | 304 s |
 
 Five members that lose the primary and a replica at the same moment write again
 after 32 s, without a replacement.
