@@ -32,13 +32,15 @@ CELLS = {
     "rtt300-loss1": Link(delay_ms=150, jitter_ms=15, loss_pct=1),
     "rtt300-loss2": Link(delay_ms=150, jitter_ms=15, loss_pct=2),
     "rtt300-loss5": Link(delay_ms=150, jitter_ms=15, loss_pct=5),
+    "rtt300-loss10": Link(delay_ms=150, jitter_ms=15, loss_pct=10),
+    "rtt700-loss5": Link(delay_ms=350, jitter_ms=35, loss_pct=5),
     "rtt50-loss5": Link(delay_ms=25, jitter_ms=3, loss_pct=5),
 }
 
 
 def _patroni_patched(cluster) -> bool:
     out = cluster._container(next(iter(BASE_NODES))).exec_run(
-        ["sh", "-c", "grep -l start_failsafe_round /opt/patroni/lib/python3*/site-packages/patroni/ha.py "
+        ["sh", "-c", "grep -lE 'start_failsafe_round|PromiseKeeper' /opt/patroni/lib/python3*/site-packages/patroni/ha.py "
                      "|| true"]).output.decode(errors="replace")
     return bool(out.strip())
 

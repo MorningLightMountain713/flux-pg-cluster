@@ -1,0 +1,888 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David White <david@runonflux.io>
+Date: Tue, 22 Dec 2026 15:28:13 +0000
+Subject: [PATCH] Failsafe: keep asking the members beside the HA loop
+
+A primary cut off from the DCS was demoted by one failed POST /failsafe, sent
+only after the loop's DCS call had given up. On a lossy link that ends a
+primary every member would have accepted, with seconds left in which none of
+them could become the leader.
+
+With a watchdog that takes deadlines, PromiseKeeper asks the members on a
+thread of its own once a renewal of the leader key is overdue, and again every
+loop_wait. A request that fails without an answer is repeated while the
+members' last promise still holds. Each round that all of them accept extends
+the cover, and with it the watchdog's deadline. The loop only asks whether the
+members keep this primary; it gives up 3 seconds before the cover ends, to stop
+PostgreSQL cleanly.
+
+POST /failsafe names the ttl the primary relies on, and a member holds for at
+least that, so a change of ttl that has not reached both cannot overlap two
+primaries.
+
+Without such a watchdog each member is asked once, by the loop, as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/dcs_failsafe_mode.rst |  12 ++-
+ patroni/ha.py              | 142 +++++++++++++++---------
+ patroni/promises.py        | 189 ++++++++++++++++++++++++++++++++
+ tests/test_ha.py           |  94 +++++++++++++++-
+ tests/test_promises.py     | 215 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 600 insertions(+), 52 deletions(-)
+ create mode 100644 patroni/promises.py
+ create mode 100644 tests/test_promises.py
+
+diff --git a/docs/dcs_failsafe_mode.rst b/docs/dcs_failsafe_mode.rst
+index e6ce363e..5d49ad68 100644
+--- a/docs/dcs_failsafe_mode.rst
++++ b/docs/dcs_failsafe_mode.rst
+@@ -36,7 +36,7 @@ Low-level implementation details
+ - If the cluster consists of a single node the ``/failsafe`` key will contain a single member.
+ - In the case of DCS "outage" the existing primary connects to all members presented in the ``/failsafe`` key via the ``POST /failsafe`` REST API and may continue to run as the primary if all replicas acknowledge it.
+ - If one of the members doesn't respond, the primary is demoted.
+-- Replicas are using incoming ``POST /failsafe`` REST API requests as an indicator that the primary is still alive. This information is cached for ``ttl`` seconds.
++- Replicas are using incoming ``POST /failsafe`` REST API requests as an indicator that the primary is still alive. This information is cached for ``ttl`` seconds, or for the ``ttl`` the request names if that is longer: while a change of ``ttl`` spreads, the primary and a replica can have read different values, and the primary relies on its own.
+ 
+ 
+ F.A.Q.
+@@ -58,6 +58,16 @@ F.A.Q.
+ 
+   The primary will execute the failsafe code and contact all known replicas. These replicas will use this information as an indicator that the primary is alive and will not start the leader race even if the leader lock in DCS has expired.
+ 
++- What if a request to a member fails on a slow or lossy network?
++
++  It depends on the :ref:`watchdog <watchdog>`. Without one that takes deadlines each member is asked once, after the DCS has failed, and the primary is demoted if one doesn't respond. With a watchdog that takes deadlines:
++
++  - A member that accepts a request stays out of the leader race for ``ttl`` seconds from it. When every member has accepted, the watchdog's deadline is moved to ``safety_margin`` before the end of that time, so that PostgreSQL is stopped before any of them can become the leader, whatever the HA loop is doing.
++  - A request that fails without an answer is repeated until that deadline. A refused connection is not: the member's REST API isn't running, so it can't accept.
++  - The members are asked beside the HA loop, which may be waiting for the DCS: once a renewal of the leader key is late by a quarter of ``retry_timeout``, and then every ``loop_wait`` until the key is renewed again.
++
++  Every member's request takes a thread of the global pool while it is repeated. Raise ``thread_pool_size`` with more than three nodes.
++
+ - How to enable the Failsafe Mode?
+ 
+   Before enabling the ``failsafe_mode`` please make sure that Patroni version on all members is up-to-date. After that, you can use either the ``PATCH /config`` :ref:`REST API <rest_api>` or :ref:`patronictl edit-config -s failsafe_mode=true <patronictl_edit_config_parameters>`
+diff --git a/patroni/ha.py b/patroni/ha.py
+index 1cc40abf..f17488b7 100644
+--- a/patroni/ha.py
++++ b/patroni/ha.py
+@@ -10,7 +10,9 @@ import uuid
+ from contextlib import suppress
+ from enum import Enum
+ from threading import Event, RLock
+-from typing import Any, Callable, cast, Collection, Dict, List, NamedTuple, Optional, Tuple, TYPE_CHECKING, Union
++from typing import Any, Callable, cast, Collection, Dict, List, NamedTuple, Optional, Set, Tuple, TYPE_CHECKING, Union
++
++from urllib3 import Timeout
+ 
+ from . import global_config, psycopg, thread_pool
+ from .__main__ import Patroni
+@@ -23,6 +25,7 @@ from .postgresql.callback_executor import CallbackAction
+ from .postgresql.misc import postgres_version_to_int, PostgresqlRole, PostgresqlState
+ from .postgresql.postmaster import PostmasterProcess
+ from .postgresql.rewind import Rewind
++from .promises import Answer, PromiseKeeper, Request
+ from .quorum import QuorumStateResolver
+ from .tags import Tags
+ from .utils import parse_int, polling_loop, SyncCrossSiteMode, tzutc
+@@ -99,19 +102,16 @@ class _MemberStatus(Tags, NamedTuple('_MemberStatus',
+         return None
+ 
+ 
+-class _FailsafeResponse(NamedTuple):
+-    """Response on POST ``/failsafe`` API request.
+-
+-    Consists of the following fields:
+-
+-    :ivar member_name: member name.
+-    :ivar accepted: ``True`` if the member agrees that the current primary will continue running, ``False`` otherwise.
+-    :ivar lsn: absolute position of received/replayed location in bytes.
+-    """
+-
+-    member_name: str
+-    accepted: bool
+-    lsn: Optional[int]
++def _connection_refused(e: Optional[BaseException]) -> bool:
++    """Whether *e*, or an error it wraps (``reason``, cause or context), is a refused connection."""
++    seen: Set[int] = set()
++    while e is not None and id(e) not in seen:
++        if isinstance(e, ConnectionRefusedError):
++            return True
++        seen.add(id(e))
++        reason = getattr(e, 'reason', None)
++        e = reason if isinstance(reason, BaseException) else e.__cause__ or e.__context__
++    return False
+ 
+ 
+ class Failsafe(object):
+@@ -146,8 +146,12 @@ class Failsafe(object):
+ 
+         :param data: deserialized JSON document from REST API call that contains information about current leader.
+         """
++        now = time.monotonic()
+         with self._lock:
+-            self._last_update = time.monotonic()
++            # The leader relies on this node for the ttl it has read, which is not this node's while a change of it
++            # spreads. An earlier promise that reaches further still holds.
++            self._until = max(self._until, now + max(self._dcs.ttl, parse_int(data.get('ttl')) or 0))
++            self._last_update = now
+             self._name = data['name']
+             self._conn_url = data['conn_url']
+             self._api_url = data['api_url']
+@@ -156,6 +160,7 @@ class Failsafe(object):
+     def _reset_state(self) -> None:
+         """Reset state of the :class:`Failsafe` object."""
+         self._last_update = float('-inf')  # holds information when failsafe was triggered last time.
++        self._until = float('-inf')  # until when this node has promised a leader not to race
+         self._name = ''  # name of the cluster leader
+         self._conn_url = None  # PostgreSQL conn_url of the leader
+         self._api_url = None  # Patroni REST api_url of the leader
+@@ -165,7 +170,7 @@ class Failsafe(object):
+     def leader(self) -> Optional[Leader]:
+         """Return information about current cluster leader if the failsafe mode is active."""
+         with self._lock:
+-            if self._last_update + self._dcs.ttl > time.monotonic():
++            if self._active_until() > time.monotonic():
+                 return Leader('', '', RemoteMember(self._name, {'api_url': self._api_url,
+                                                                 'conn_url': self._conn_url,
+                                                                 'slots': self._slots}))
+@@ -211,7 +216,10 @@ class Failsafe(object):
+         """
+ 
+         with self._lock:
+-            return self._last_update + self._dcs.ttl > time.monotonic()
++            return self._active_until() > time.monotonic()
++
++    def _active_until(self) -> float:
++        return max(self._last_update + self._dcs.ttl, self._until)
+ 
+     def set_is_active(self, value: float) -> None:
+         """Update :attr:`_last_update` value.
+@@ -268,6 +276,8 @@ class Ha(object):
+                                              lambda: self.patroni.received_sigterm)
+         self.watchdog = patroni.watchdog
+         self._cover = LeaderCover(self.watchdog)
++        self._promises = PromiseKeeper(self._cover, self.call_failsafe_member, interval=lambda: self.dcs.loop_wait,
++                                       patience=lambda: self.patroni.config['retry_timeout'] / 4)
+ 
+         # Each member publishes various pieces of information to the DCS using touch_member. This lock protects
+         # the state and publishing procedure to have consistent ordering and avoid publishing stale values.
+@@ -333,6 +343,8 @@ class Ha(object):
+         """
+         with self._leader_expiry_lock:
+             self._leader_expiry = time.monotonic() + self.dcs.ttl if value else float('-inf')
++        if not value:
++            self._promises.stop()
+ 
+     def sync_mode_is_active(self) -> bool:
+         """Check whether synchronous replication is requested and already active.
+@@ -412,7 +424,7 @@ class Ha(object):
+         self.set_is_leader(ret)
+         if ret:
+             # The key can be attached to a lease refreshed earlier in this cycle.
+-            self._cover.key_renewed(self._cycle_start)
++            self._leader_key_renewed(self._cycle_start)
+         self.patroni.check_shutdown()
+         # The watchdog is still armed if we were running as a primary while the leader key was missing. Don't call
+         # keepalive() otherwise, it would apply deferred config changes ignoring activation failures. A device left
+@@ -421,6 +433,16 @@ class Ha(object):
+             self._cover.feed_watchdog()
+         return ret
+ 
++    def _leader_key_renewed(self, sent: float) -> None:
++        """The leader key was acquired or renewed by a request sent at *sent*.
++
++        The members are asked to keep this primary once the next renewal is overdue, if the watchdog can stop PostgreSQL
++        when their promises end.
++        """
++        self._cover.key_renewed(sent)
++        self._promises.key_renewed(
++            sent, self._failsafe_request() if self.watchdog.takes_deadlines and self.is_failsafe_mode() else None)
++
+     def _failsafe_config(self) -> Optional[Dict[str, str]]:
+         if self.is_failsafe_mode():
+             ret = {m.name: m.api_url for m in self.cluster.members if m.api_url}
+@@ -471,7 +493,7 @@ class Ha(object):
+             ret = False
+         self.set_is_leader(ret)
+         if ret:
+-            self._cover.key_renewed(sent)
++            self._leader_key_renewed(sent)
+         self.patroni.check_shutdown()
+         if ret:
+             self._cover.feed_watchdog()
+@@ -1485,25 +1507,49 @@ class Ha(object):
+     def failsafe_is_active(self) -> bool:
+         return self._failsafe.is_active()
+ 
+-    def call_failsafe_member(self, data: Dict[str, Any], member: Member) -> _FailsafeResponse:
++    def call_failsafe_member(self, data: Dict[str, Any], member: Member, limit: Optional[float] = None) -> Answer:
+         """Call ``POST /failsafe`` REST API request on provided member.
+ 
+         :param data: data to be send in the POST request.
++        :param limit: seconds the whole request may take, with no retry. By default each attempt may take 2 seconds to
++            connect and 2 to read, and a failed one is retried once.
+ 
+-        :returns: a :class:`_FailsafeResponse` object.
++        :returns: a :class:`Answer` object.
+         """
+         endpoint = 'failsafe'
+         url = member.get_endpoint_url(endpoint)
+         try:
+-            response = self.patroni.request(member, 'post', endpoint, data, timeout=2, retries=1)
++            timeout, retries = (2, 1) if limit is None else (Timeout(total=limit), False)
++            response = self.patroni.request(member, 'post', endpoint, data, timeout=timeout, retries=retries)
+             response_data = response.data.decode('utf-8')
+             logger.info('Got response from %s %s: %s', member.name, url, response_data)
+             accepted = response.status == 200 and response_data == 'Accepted'
+             # member may return its current received/replayed LSN in the "lsn" header.
+-            return _FailsafeResponse(member.name, accepted, parse_int(response.headers.get('lsn')))
++            return Answer(member.name, accepted, parse_int(response.headers.get('lsn')))
+         except Exception as e:
+             logger.warning("Request failed to %s: POST %s (%s)", member.name, url, e)
+-        return _FailsafeResponse(member.name, False, None)
++            # A refused connection is an answer: nothing listens for the member's REST API, so it cannot accept.
++            return Answer(member.name, False, None, _connection_refused(e))
++        return Answer(member.name, False, None)
++
++    def _failsafe_request(self) -> Optional[Request]:
++        """:returns: what to ask the other members of the failsafe topology, ``None`` if the ``/failsafe`` key is
++            invalid or does not name this node."""
++        failsafe = self.dcs.failsafe
++        if not isinstance(failsafe, dict) or self.state_handler.name not in failsafe:
++            return None
++        data: Dict[str, Any] = {
++            'name': self.state_handler.name,
++            'conn_url': self.state_handler.connection_string,
++            'api_url': self.patroni.api.connection_string,
++            'ttl': self.dcs.ttl,
++        }
++        try:
++            data['slots'] = self.state_handler.slots()
++        except Exception:
++            logger.exception('Exception when called state_handler.slots()')
++        return Request(data, [RemoteMember(name, {'api_url': url})
++                              for name, url in failsafe.items() if name != self.state_handler.name])
+ 
+     def check_failsafe_topology(self) -> bool:
+         """Check whether we could continue to run as a primary by calling all members from the failsafe topology.
+@@ -1518,7 +1564,8 @@ class Ha(object):
+             * ``conn_url`` - connection URL to the postgres, which is reachable from other nodes;
+             * ``api_url`` - connection URL to Patroni REST API on this node reachable from other nodes;
+             * ``slots`` - a :class:`dict` with replication slots that exist on the leader node, including the primary
+-              itself with the last known LSN, because there could be a permanent physical slot on standby nodes.
++              itself with the last known LSN, because there could be a permanent physical slot on standby nodes;
++            * ``ttl`` - for how long our node relies on the answer. A member holds for at least that.
+ 
+             Standby nodes are using information from the ``slots`` dict to advance position of permanent
+             replication slots while DCS is not accessible in order to avoid indefinite growth of ``pg_wal``.
+@@ -1530,32 +1577,24 @@ class Ha(object):
+         :returns: ``True`` if all members from the ``/failsafe`` topology agree that this node could continue to
+                   run as a ``primary``, or ``False`` if some of standby nodes are not accessible or don't agree.
+         """
+-        failsafe = self.dcs.failsafe
+-        if not isinstance(failsafe, dict) or self.state_handler.name not in failsafe:
++        request = self._failsafe_request()
++        if request is None:
+             return False
+-        data: Dict[str, Any] = {
+-            'name': self.state_handler.name,
+-            'conn_url': self.state_handler.connection_string,
+-            'api_url': self.patroni.api.connection_string,
+-        }
+-        try:
+-            data['slots'] = self.state_handler.slots()
+-        except Exception:
+-            logger.exception('Exception when called state_handler.slots()')
+-
+-        members = [RemoteMember(name, {'api_url': url})
+-                   for name, url in failsafe.items() if name != self.state_handler.name]
+-        if not members:  # A single node cluster
++        if self.watchdog.takes_deadlines:
++            lsns = self._promises.keep_primary(request)
++        elif not request.members:  # A single node cluster
+             return True
+-
+-        futures = [thread_pool.get_executor().submit(self.call_failsafe_member, data, member) for member in members]
+-        results = [future.result() for future in concurrent.futures.as_completed(futures)]
+-        ret = all(r.accepted for r in results)
+-        if ret:
+-            # The LSN feedback will be later used to advance position of replication slots
+-            # for nodes that are doing cascading replication from other nodes.
+-            self._failsafe.update_slots({r.member_name: r.lsn for r in results if r.lsn})
+-        return ret
++        else:
++            futures = [thread_pool.get_executor().submit(self.call_failsafe_member, request.data, member)
++                       for member in request.members]
++            results = [future.result() for future in concurrent.futures.as_completed(futures)]
++            lsns = {r.member_name: r.lsn for r in results if r.lsn} if all(r.accepted for r in results) else None
++        if lsns is None:
++            return False
++        # The LSN feedback will be later used to advance position of replication slots
++        # for nodes that are doing cascading replication from other nodes.
++        self._failsafe.update_slots(lsns)
++        return True
+ 
+     def is_lagging(self, wal_position: int) -> bool:
+         """Check if node should consider itself unhealthy to be promoted due to replication lag.
+@@ -2816,7 +2855,10 @@ class Ha(object):
+                 self.set_is_leader(True)
+                 self.patroni.check_shutdown()
+                 self._failsafe.set_is_active(time.monotonic())
+-                self.watchdog.keepalive()
++                # A watchdog that takes deadlines was moved to the end of the cover when the members accepted; a
++                # keepalive would restart its full timeout.
++                if not self.watchdog.takes_deadlines:
++                    self.watchdog.keepalive()
+                 self._sync_replication_slots(True)
+                 return 'continue to run as a leader because failsafe mode is enabled and all members are accessible'
+             # A restart can still launch a primary after the old postmaster has stopped.
+diff --git a/patroni/promises.py b/patroni/promises.py
+new file mode 100644
+index 00000000..356d1241
+--- /dev/null
++++ b/patroni/promises.py
+@@ -0,0 +1,189 @@
++"""Keeps the other members out of the leader race while the primary can't renew the leader key."""
++import concurrent.futures
++import logging
++import time
++
++from threading import Condition, Event, Thread
++from typing import Any, Callable, Dict, List, NamedTuple, Optional
++
++from . import thread_pool
++from .cover import LeaderCover
++from .dcs import Member
++
++logger = logging.getLogger(__name__)
++
++STOP_TIME = 3
++"""Seconds before the cover ends to give up on the members, for PostgreSQL to stop cleanly."""
++
++TRY_TIME = 4
++"""Seconds one request to a member may take, its connection included."""
++
++
++class Answer(NamedTuple):
++    """How a member answered ``POST /failsafe``.
++
++    :ivar member_name: member name.
++    :ivar accepted: ``True`` if the member stays out of the leader race.
++    :ivar lsn: absolute position of its received/replayed location in bytes.
++    :ivar answered: ``False`` if the request failed, so that it is not known whether the member accepts.
++    """
++
++    member_name: str
++    accepted: bool
++    lsn: Optional[int]
++    answered: bool = True
++
++
++class Request(NamedTuple):
++    """What to ask, and whom.
++
++    :ivar data: the ``POST /failsafe`` document.
++    :ivar members: the other members of the failsafe topology.
++    """
++
++    data: Dict[str, Any]
++    members: List[Member]
++
++
++class _Accepted(NamedTuple):
++    """The last round that every member accepted.
++
++    :ivar start: monotonic time it started.
++    :ivar lsns: received/replayed locations by member name.
++    """
++
++    start: float
++    lsns: Dict[str, int]
++
++
++class PromiseKeeper(object):
++    """Renews the members' promises to stay out of the leader race, on a thread of its own.
++
++    It sleeps while the leader key is renewed. Once a renewal is overdue it asks the members, one round after another,
++    until the key is renewed again, a member refuses or the cover ends. A member whose request fails is asked again: its
++    earlier promise still holds, so nothing is lost by waiting for a new one.
++    """
++
++    def __init__(self, cover: LeaderCover, ask: Callable[[Dict[str, Any], Member, float], Answer],
++                 interval: Callable[[], float], patience: Callable[[], float]) -> None:
++        """:param cover: extended by each round that every member accepts.
++
++        :param ask: sends one request to a member and gives it so many seconds.
++        :param interval: seconds from one renewal, or one round, to the next.
++        :param patience: seconds a renewal may be late before the members are asked.
++        """
++        self._cover = cover
++        self._ask = ask
++        self._interval = interval
++        self._patience = patience
++        self._changed = Condition()
++        self._thread: Optional[Thread] = None
++        # Guarded by _changed.
++        self._request: Optional[Request] = None
++        self._next_round: Optional[float] = None
++        self._accepted: Optional[_Accepted] = None
++        self._refused = False
++        self._asking = False  # whether a round that counts is under way
++        self._dropped = Event()  # set to end it
++
++    def key_renewed(self, sent: float, request: Optional[Request]) -> None:
++        """The leader key was renewed by a request sent at *sent*: the members are asked only if the next one is late.
++
++        :param request: what to ask them then; ``None`` if they are not to be asked.
++        """
++        with self._changed:
++            self._restart(request, None if request is None else sent + self._interval() + self._patience())
++
++    def stop(self) -> None:
++        """This member no longer leads."""
++        with self._changed:
++            if self._next_round is not None or self._accepted or self._refused:
++                self._restart(None, None)
++
++    def keep_primary(self, request: Request) -> Optional[Dict[str, int]]:
++        """The leader key can't be renewed: wait until it is known whether the members keep this primary.
++
++        :param request: what to ask them from now on.
++        :returns: the members' received/replayed locations if every one of them stays out of the race, ``None`` if one
++            refused or the cover is about to end.
++        """
++        with self._changed:
++            self._request = request
++            if not (self._accepted or self._refused or self._asking):
++                self._next_round = time.monotonic()  # no need to wait until the renewal is overdue
++                self._changed.notify_all()
++                self._ensure_thread()
++            while True:
++                now = time.monotonic()
++                remaining = self._cover.until - STOP_TIME - now
++                if self._refused:
++                    return None
++                # Rounds follow each other at the interval: an older one means that the members are hard to reach.
++                if self._accepted and self._accepted.start >= now - self._interval() - TRY_TIME and remaining > 0:
++                    return self._accepted.lsns
++                if remaining <= 0:
++                    logger.warning('Not every member answered before one of them may race for the leader lock')
++                    return None
++                self._changed.wait(remaining)
++
++    def _restart(self, request: Optional[Request], next_round: Optional[float]) -> None:
++        self._dropped.set()
++        self._dropped = Event()
++        self._request, self._next_round = request, next_round
++        self._accepted, self._refused, self._asking = None, False, False
++        self._changed.notify_all()
++        if next_round is not None:
++            self._ensure_thread()
++
++    def _ensure_thread(self) -> None:
++        if self._thread is None or not self._thread.is_alive():
++            self._thread = Thread(target=self._run, name='promises', daemon=True)
++            self._thread.start()
++
++    def _run(self) -> None:
++        while True:
++            with self._changed:
++                while self._next_round is None or self._request is None or time.monotonic() < self._next_round:
++                    self._changed.wait(None if self._next_round is None or self._request is None
++                                       else max(0.0, self._next_round - time.monotonic()))
++                request, dropped, start = self._request, self._dropped, time.monotonic()
++                self._next_round, self._asking = start + self._interval(), True
++            try:
++                self._round(request, dropped, start)
++            except Exception:
++                logger.exception('Unexpected exception while asking the members, please report it as a BUG')
++
++    def _round(self, request: Request, dropped: Event, start: float) -> None:
++        """Ask every member until each has answered, and record the outcome unless the round was dropped meanwhile."""
++        end, give_up = self._cover.end_of(start), self._cover.until - STOP_TIME
++        futures = [thread_pool.get_executor().submit(self._ask_until, request.data, member, give_up, dropped)
++                   for member in request.members]
++        answers: List[Answer] = []
++        for future in concurrent.futures.as_completed(futures):
++            answers.append(future.result())
++            if not answers[-1].accepted:
++                break
++        with self._changed:
++            if dropped.is_set():
++                return
++            self._asking = False
++            if all(a.accepted for a in answers) and self._cover.round_accepted(end):
++                self._accepted = _Accepted(start, {a.member_name: a.lsn for a in answers if a.lsn})
++            elif any(a.answered and not a.accepted for a in answers):
++                self._refused, self._next_round = True, None
++                dropped.set()
++            self._changed.notify_all()
++
++    def _ask_until(self, data: Dict[str, Any], member: Member, give_up: float, dropped: Event) -> Answer:
++        """:returns: the member's answer, or the last failed request once *give_up* is reached or the round dropped."""
++        answer = Answer(member.name, False, None, False)
++        while not dropped.is_set():
++            begun = time.monotonic()
++            if begun >= give_up:
++                break
++            answer = self._ask(data, member, min(TRY_TIME, give_up - begun))
++            if answer.answered:
++                break
++            # A request that failed at once is not repeated at once.
++            dropped.wait(max(0.0, min(begun + 1, give_up) - time.monotonic()))
++        return answer
+diff --git a/tests/test_ha.py b/tests/test_ha.py
+index 88bfbd55..9657fc53 100644
+--- a/tests/test_ha.py
++++ b/tests/test_ha.py
+@@ -1,12 +1,15 @@
+ import datetime
+ import os
+ import sys
++import time
+ 
+ from threading import Event, Thread
+ from unittest.mock import MagicMock, Mock, mock_open, patch, PropertyMock
+ 
+ import etcd
+ 
++from urllib3.exceptions import MaxRetryError
++
+ from patroni import global_config
+ from patroni.collections import CaseInsensitiveSet
+ from patroni.config import Config
+@@ -15,7 +18,7 @@ from patroni.dcs import Cluster, ClusterConfig, Failover, get_dcs, \
+     Leader, Member, RemoteMember, Status, SyncState, TimelineHistory
+ from patroni.dcs.etcd import AbstractEtcdClientWithFailover
+ from patroni.exceptions import DCSError, PatroniFatalException, PostgresConnectionException
+-from patroni.ha import _MemberStatus, Ha
++from patroni.ha import _MemberStatus, Failsafe, Ha
+ from patroni.postgresql import Postgresql
+ from patroni.postgresql.bootstrap import Bootstrap
+ from patroni.postgresql.callback_executor import CallbackAction
+@@ -879,13 +882,102 @@ class TestHa(PostgresInit):
+             self.ha.enforce_primary_role('', '')
+             Watchdog.keepalive_until.assert_called_once_with(128)
+ 
++    def _primary_without_dcs(self, takes_deadlines=True):
++        """A primary cut off from the DCS, its watchdog armed with a 28 s timeout."""
++        self.ha.load_cluster_from_dcs = Mock(side_effect=DCSError('Etcd is not responding properly'))
++        self.ha.cluster = get_cluster_initialized_with_leader_and_failsafe()
++        global_config.update(self.ha.cluster)
++        self.ha.dcs._last_failsafe = self.ha.cluster.failsafe
++        self.ha.state_handler.name = self.ha.cluster.leader.name
++        self.p.set_role(PostgresqlRole.PRIMARY)
++        self.ha.watchdog.config.safety_margin = 2
++        watchdog = patch.multiple(Watchdog, takes_deadlines=PropertyMock(return_value=takes_deadlines),
++                                  keepalive_until=Mock(return_value=takes_deadlines), keepalive=Mock())
++        watchdog.start()
++        self.addCleanup(watchdog.stop)
++        self.addCleanup(self.ha._promises.stop)
++
++    KEPT = 'continue to run as a leader because failsafe mode is enabled and all members are accessible'
++    DEMOTED = 'demoted self because DCS is not accessible and I was a leader'
++
++    def test_the_members_keep_a_primary_without_dcs(self):
++        self._primary_without_dcs()
++        self.ha._cover.key_renewed(time.monotonic())
++        # a member that can't be reached is asked again, one that refuses is not
++        ask = [Exception('The handshake operation timed out'), Mock(data=b'Accepted', status=200, headers={'lsn': '7'})]
++        self.ha.patroni.request = Mock(side_effect=ask)
++        self.assertEqual(self.ha.run_cycle(), self.KEPT)
++        self.assertEqual(self.ha.patroni.request.call_count, 2)
++        limits = self.ha.patroni.request.call_args[1]
++        self.assertEqual((limits['timeout'].total, limits['retries']), (4, False))
++        self.assertEqual(self.ha._failsafe._slots, {'other': 7})
++        Watchdog.keepalive_until.assert_called_once_with(self.ha._cover.until)
++        Watchdog.keepalive.assert_not_called()
++
++        for refusal in (Mock(return_value=Mock(data=b'Running as a leader', status=500, headers={})),
++                        Mock(side_effect=MaxRetryError(None, '/failsafe', ConnectionRefusedError()))):
++            self.ha._promises.stop()
++            self.p.set_role(PostgresqlRole.PRIMARY)
++            self.ha.patroni.request = refusal
++            self.assertEqual(self.ha.run_cycle(), self.DEMOTED)
++            refusal.assert_called_once()
++            self.assertIsNone(self.ha._promises._next_round)
++
++    def test_the_members_are_asked_once_without_deadlines(self):
++        self._primary_without_dcs(takes_deadlines=False)
++        self.ha.patroni.request = Mock(return_value=Mock(data=b'Accepted', status=200, headers={}))
++        self.assertEqual(self.ha.run_cycle(), self.KEPT)
++        self.assertEqual(self.ha.patroni.request.call_args[1], {'timeout': 2, 'retries': 1})
++        Watchdog.keepalive.assert_called_once_with()
++        self.ha.patroni.request = Mock(side_effect=Exception('The handshake operation timed out'))
++        self.assertEqual(self.ha.run_cycle(), self.DEMOTED)
++        self.ha.patroni.request.assert_called_once()
++
++    def test_a_renewed_key_tells_the_cover_and_the_promises(self):
++        self._primary_without_dcs()
++        self.ha.dcs.update_leader = Mock(return_value=True)
++        with patch.object(self.ha._promises, 'key_renewed') as renewed:
++            self.assertTrue(self.ha.update_lock())
++            sent, request = renewed.call_args[0]
++            self.assertEqual(self.ha._cover.until, sent + 28)
++            self.assertEqual((request.data['ttl'], [m.name for m in request.members]), (30, ['other']))
++            for otherwise in ({'takes_deadlines': PropertyMock(return_value=False)}, {}):
++                with patch.multiple(Watchdog, **otherwise) if otherwise else \
++                        patch.object(self.ha, 'is_failsafe_mode', false):
++                    self.assertTrue(self.ha.update_lock())
++                    self.assertIsNone(renewed.call_args[0][1])
++        with patch.object(self.ha._promises, 'stop') as stop:
++            self.ha.dcs.update_leader = Mock(return_value=False)
++            self.assertFalse(self.ha.update_lock())
++            stop.assert_called_once_with()
++
+     def test_no_key_request_unless_the_watchdog_is_ready(self):
++        self._primary_without_dcs()
+         self.ha.dcs.update_leader = self.ha.dcs.acquire_leader_lock = Mock(return_value=True)
+         with patch.object(self.ha._cover, 'before_key_request', Mock(return_value=False)):
+             self.assertFalse(self.ha.update_lock())
+             self.assertFalse(self.ha.acquire_lock())
+         self.ha.dcs.update_leader.assert_not_called()
+ 
++    def test_a_member_holds_for_the_leaders_ttl(self):
++        data = {'name': 'a', 'conn_url': 'b', 'api_url': 'c'}
++        with patch('patroni.ha.time.monotonic') as now:
++            for named, ends in (({}, 130), ({'ttl': 60}, 160), ({'ttl': 20}, 130), ({'ttl': 'x'}, 130)):
++                failsafe = Failsafe(self.ha.dcs)
++                now.return_value = 100
++                failsafe.update({**data, **named})
++                now.return_value = ends - 0.1
++                self.assertTrue(failsafe.is_active() and failsafe.leader, named)
++                now.return_value = ends
++                self.assertFalse(failsafe.is_active() or failsafe.leader, named)
++            # a later promise for a shorter time doesn't take back an earlier one
++            now.return_value = 100
++            failsafe.update({**data, 'ttl': 60})
++            now.return_value = 105
++            failsafe.update(data)
++            now.return_value = 159
++            self.assertTrue(failsafe.is_active())
++
+     def test_leader_key_counts_from_the_cycle_start(self):
+         # Its lease can have been refreshed by an earlier write of the same cycle.
+         clock = _Clock(100)
+diff --git a/tests/test_promises.py b/tests/test_promises.py
+new file mode 100644
+index 00000000..02b3cbc4
+--- /dev/null
++++ b/tests/test_promises.py
+@@ -0,0 +1,215 @@
++import time
++import unittest
++
++from threading import Barrier, Event
++from unittest.mock import Mock, patch
++
++from patroni import thread_pool
++from patroni.cover import LeaderCover
++from patroni.dcs import RemoteMember
++from patroni.promises import Answer, PromiseKeeper, Request
++
++from .test_cover import Clock
++
++A, B = RemoteMember('a', {}), RemoteMember('b', {})
++REQUEST = Request({'name': 'leader'}, [A, B])
++SOON = 30  # seconds a test waits for what happens at once
++
++
++def accepted(member, lsn=None):
++    return Answer(member.name, True, lsn)
++
++
++def failed(member):
++    return Answer(member.name, False, None, False)
++
++
++class KeeperTest(unittest.TestCase):
++
++    def setUp(self):
++        thread_pool.configure_global_pool(5)
++        self.ask = Mock(side_effect=lambda data, member, limit: accepted(member))
++        self.watchdog = Mock(takes_deadlines=True)
++        self.watchdog.config.timeout = 25
++        self.cover = LeaderCover(self.watchdog)
++        self.interval, self.patience = 5, 3
++        self.keeper = PromiseKeeper(self.cover, lambda *args: self.ask(*args),
++                                    lambda: self.interval, lambda: self.patience)
++        self.addCleanup(self.keeper.stop)
++
++
++class TestRound(KeeperTest):
++    """One round on the calling thread, with a clock that moves only when told to."""
++
++    def setUp(self):
++        super().setUp()
++        self.clock = Clock(100)
++        patcher = patch('patroni.promises.time.monotonic', self.clock)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++        self.cover.key_renewed(100)
++        self.keeper._request = REQUEST
++        self.clock.now = 108
++
++    def round(self, request=REQUEST):
++        self.keeper._round(request, self.keeper._dropped, self.clock.now)
++
++    def test_every_member_accepts(self):
++        self.ask.side_effect = lambda data, member, limit: accepted(member, 7 if member is A else None)
++        self.round()
++        self.assertEqual(self.cover.until, 133)
++        self.assertEqual(self.keeper._accepted, (108, {'a': 7}))
++        self.assertEqual(sorted(c[0][1].name for c in self.ask.call_args_list), ['a', 'b'])
++        self.assertEqual({c[0][2] for c in self.ask.call_args_list}, {4})
++
++    def test_the_end_counts_from_the_start_with_the_ttl_of_the_start(self):
++        def slow(data, member, limit):
++            self.clock.now, self.watchdog.config.timeout = 112, 55
++            return accepted(member)
++        self.ask.side_effect = slow
++        self.round(Request({}, [A]))
++        self.assertEqual(self.cover.until, 133)
++
++    def test_a_member_whose_request_failed_is_asked_again(self):
++        limits = []
++
++        def answer(data, member, limit):
++            limits.append(limit)
++            self.clock.now += limit
++            return accepted(member) if len(limits) == 4 else failed(member)
++        self.ask.side_effect = answer
++        self.round(Request({}, [A]))
++        # the last one ends 3 seconds before the cover does
++        self.assertEqual(limits, [4, 4, 4, 2])
++        self.assertEqual(self.cover.until, 133)
++
++    def test_nobody_is_asked_when_the_cover_is_about_to_end(self):
++        def never(data, member, limit):
++            self.clock.now += limit
++            return failed(member)
++        self.ask.side_effect = never
++        self.round(Request({}, [A]))
++        self.assertEqual((self.clock.now, self.ask.call_count), (122, 4))
++        self.assertEqual((self.cover.until, self.keeper._accepted, self.keeper._refused), (125, None, False))
++        self.round(Request({}, [A]))
++        self.assertEqual(self.ask.call_count, 4)
++
++    def test_a_refusal_ends_it(self):
++        self.ask.side_effect = lambda data, member, limit: Answer(member.name, member is A, None)
++        self.round()
++        self.assertTrue(self.keeper._refused)
++        self.assertEqual(self.cover.until, 125)
++        self.assertEqual(self.ask.call_count, 2)
++        self.assertIsNone(self.keeper.keep_primary(REQUEST))
++
++    def test_accepted_too_late(self):
++        def late(data, member, limit):
++            self.clock.now = 126
++            return accepted(member)
++        self.ask.side_effect = late
++        self.round()
++        self.assertEqual((self.cover.until, self.keeper._accepted), (125, None))
++
++    def test_a_round_dropped_meanwhile_counts_for_nothing(self):
++        def renewed(data, member, limit):
++            self.keeper.key_renewed(107, None)
++            return accepted(member)
++        self.ask.side_effect = renewed
++        self.round(Request({}, [A]))
++        self.assertEqual((self.cover.until, self.keeper._accepted), (125, None))
++
++    def test_a_cluster_of_one(self):
++        self.round(Request({}, []))
++        self.assertEqual((self.cover.until, self.keeper._accepted), (133, (108, {})))
++
++    def test_an_old_round_does_not_answer_the_loop(self):
++        self.round()
++        self.keeper._asking = True  # the next round is under way and gets no answers
++        self.assertEqual(self.keeper.keep_primary(REQUEST), {})
++        no_answer = Mock(side_effect=lambda _: setattr(self.clock, 'now', 130))
++        with patch.object(self.keeper._changed, 'wait', no_answer) as wait:
++            self.clock.now = 118
++            self.assertIsNone(self.keeper.keep_primary(REQUEST))
++        # waited for a newer one until 3 seconds before the cover ends
++        wait.assert_called_once_with(12)
++
++
++class TestKeeperThread(KeeperTest):
++    """The keeper on its own thread, in real time."""
++
++    def setUp(self):
++        super().setUp()
++        self.watchdog.config.timeout = 5000
++        self.interval, self.patience = 0.01, 0.01
++        self.asked = Event()
++        self.ask.side_effect = self.answer
++
++    def answer(self, data, member, limit):
++        self.asked.set()
++        return accepted(member)
++
++    def renew(self, request=REQUEST, ago=0):
++        self.cover.key_renewed(time.monotonic() - ago)
++        self.keeper.key_renewed(time.monotonic() - ago, request)
++
++    def test_the_members_are_asked_once_a_renewal_is_overdue(self):
++        self.interval = 1000
++        self.renew()
++        self.assertFalse(self.asked.wait(0.2))
++        self.renew(ago=999)
++        self.assertFalse(self.asked.wait(0.2))
++        self.renew(ago=1001)
++        self.assertTrue(self.asked.wait(SOON))
++
++    def test_one_round_follows_another(self):
++        rounds = Barrier(2)
++
++        def answer(data, member, limit):
++            rounds.wait(SOON)
++            return accepted(member)
++        self.ask.side_effect = answer
++        self.renew(Request({}, [A]))
++        for _ in range(3):
++            rounds.wait(SOON)
++        rounds.abort()
++
++    def test_nobody_is_asked_without_a_request_or_a_leader(self):
++        for end in (lambda: self.renew(None), self.keeper.stop):
++            self.renew()
++            self.assertTrue(self.asked.wait(SOON))
++            end()
++            self.assertIsNone(self.keeper._next_round)
++            self.assertIsNone(self.keeper._accepted)
++        self.keeper.stop()
++
++    def test_the_loop_need_not_wait_until_a_renewal_is_overdue(self):
++        self.interval = 1000
++        self.renew()
++        self.ask.side_effect = lambda data, member, limit: accepted(member, 5)
++        self.assertEqual(self.keeper.keep_primary(REQUEST), {'a': 5, 'b': 5})
++        calls = self.ask.call_count
++        self.assertEqual(self.keeper.keep_primary(REQUEST), {'a': 5, 'b': 5})
++        self.assertEqual(self.ask.call_count, calls)
++
++    def test_the_loop_waits_for_a_member_that_is_hard_to_reach(self):
++        answers = iter([failed(A), failed(A), accepted(A, 3)])
++        self.ask.side_effect = lambda *args: next(answers)
++        self.interval = 1000
++        self.renew()
++        self.assertEqual(self.keeper.keep_primary(Request({}, [A])), {'a': 3})
++
++    def test_a_renewal_forgets_a_refusal(self):
++        self.ask.side_effect = lambda data, member, limit: Answer(member.name, False, None)
++        self.interval = 1000
++        self.renew()
++        self.assertIsNone(self.keeper.keep_primary(REQUEST))
++        self.ask.side_effect = self.answer
++        self.renew()
++        self.assertEqual(self.keeper.keep_primary(REQUEST), {})
++
++    def test_an_unexpected_error_does_not_end_the_thread(self):
++        self.ask.side_effect = [ValueError, accepted(A)] + [accepted(A)] * 1000
++        self.renew(Request({}, [A]))
++        with patch('patroni.promises.logger.exception') as log:
++            self.assertEqual(self.keeper.keep_primary(Request({}, [A])), {})
++        log.assert_called_once()

@@ -29,7 +29,7 @@ index f062c2dd..e25b2117 100644
  -  **proxy**: proxy url for the etcd. If you are connecting to the etcd using proxy, use this parameter instead of **url**.
  -  **srv**: Domain to search the SRV record(s) for cluster autodiscovery. Patroni will try to query these SRV service names for specified domain (in that order until first success): ``_etcd-client-ssl``, ``_etcd-client``, ``_etcd-ssl``, ``_etcd``, ``_etcd-server-ssl``, ``_etcd-server``. If SRV records for ``_etcd-server-ssl`` or ``_etcd-server`` are retrieved then ETCD peer protocol is used do query ETCD for available members. Otherwise hosts from SRV records will be used.
 diff --git a/patroni/dcs/etcd.py b/patroni/dcs/etcd.py
-index 02698519..3cad64b4 100644
+index a58ca020..59a4d76a 100644
 --- a/patroni/dcs/etcd.py
 +++ b/patroni/dcs/etcd.py
 @@ -149,6 +149,15 @@ class EtcdHTTPSConnectionPool(InterruptibleHTTPSConnectionPool):
@@ -48,7 +48,7 @@ index 02698519..3cad64b4 100644
  class AbstractEtcdClientWithFailover(abc.ABC, etcd.Client, StaleEtcdNodeGuard):
  
      ERROR_CLS: Type[Exception]
-@@ -288,6 +297,12 @@ class AbstractEtcdClientWithFailover(abc.ABC, etcd.Client, StaleEtcdNodeGuard):
+@@ -286,6 +295,12 @@ class AbstractEtcdClientWithFailover(abc.ABC, etcd.Client, StaleEtcdNodeGuard):
      def reload_config(self, config: Dict[str, Any]) -> None:
          self.username = config.get('username')
          self.password = config.get('password')
@@ -61,7 +61,7 @@ index 02698519..3cad64b4 100644
  
      def _get_headers(self) -> Dict[str, str]:
          basic_auth = ':'.join((self.username, self.password)) if self.username and self.password else None
-@@ -723,18 +738,8 @@ class AbstractEtcd(AbstractDCS):
+@@ -719,18 +734,8 @@ class AbstractEtcd(AbstractDCS):
              config.update({'protocol': r.scheme, 'host': r.hostname, 'port': r.port or 2379,
                             'username': r.username, 'password': r.password})
          elif 'hosts' in config:
@@ -83,12 +83,12 @@ index 02698519..3cad64b4 100644
              host, port = split_host_port(config['host'], 2379)
              config['host'] = host
 diff --git a/tests/test_etcd.py b/tests/test_etcd.py
-index 6ad63dd3..87d30cf7 100644
+index 961ca0e8..d6017f90 100644
 --- a/tests/test_etcd.py
 +++ b/tests/test_etcd.py
-@@ -235,6 +235,36 @@ class TestClient(unittest.TestCase):
-         self.assertRaises(etcd.EtcdWatchTimedOut, self.client.api_execute, '/timeout', 'POST', params={'wait': 'true'})
-         self.etcd.request_failed.assert_not_called()
+@@ -219,6 +219,36 @@ class TestClient(unittest.TestCase):
+             self.client._read_timeout = 0.01
+             self.assertRaises(etcd.EtcdException, self.client.api_execute, '/', 'GET')
  
 +    @patch.object(EtcdClient, '_get_machines_list', Mock(return_value=['http://a:2379', 'http://b:2379']))
 +    def test_reload_config_hosts(self):

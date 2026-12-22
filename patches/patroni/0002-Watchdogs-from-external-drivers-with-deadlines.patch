@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: David White <david@runonflux.io>
-Date: Tue, 22 Dec 2026 07:46:10 +0000
+Date: Tue, 22 Dec 2026 15:27:47 +0000
 Subject: [PATCH] Watchdogs from external drivers, with deadlines
 
 watchdog.driver can name a WatchdogBase subclass as module.Class, for a
@@ -14,16 +14,24 @@ request was sent. A deadline is a moment and not a duration, so neither a slow
 request nor a delay on the way to the watchdog extends it. A primary whose
 deadline has passed neither renews nor recreates the leader key.
 
+LeaderCover owns that moment. It is fixed when it is proven, with the ttl then
+in force: a raised ttl does not lengthen a lease already granted, and the
+watchdog is moved before a request that attaches the key to a shorter one.
+
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  docs/watchdog.rst           |  11 ++-
  docs/yaml_configuration.rst |   1 +
- patroni/ha.py               |  29 +++++++-
+ patroni/cover.py            |  86 +++++++++++++++++++++++
+ patroni/ha.py               |  27 ++++++--
  patroni/validator.py        |   1 +
  patroni/watchdog/base.py    |  89 +++++++++++++++++++++++-
- tests/test_ha.py            |  87 ++++++++++++++++++++++-
+ tests/test_cover.py         |  97 ++++++++++++++++++++++++++
+ tests/test_ha.py            |  94 ++++++++++++++++++++++++-
  tests/test_watchdog.py      | 134 +++++++++++++++++++++++++++++++++++-
- 7 files changed, 345 insertions(+), 7 deletions(-)
+ 9 files changed, 531 insertions(+), 9 deletions(-)
+ create mode 100644 patroni/cover.py
+ create mode 100644 tests/test_cover.py
 
 diff --git a/docs/watchdog.rst b/docs/watchdog.rst
 index d941b1f0..a22a4581 100644
@@ -59,46 +67,153 @@ index 74661385..f062c2dd 100644
  -  **device**: Path to watchdog device. Defaults to ``/dev/watchdog``.
  -  **safety_margin**: Number of seconds of safety margin between watchdog triggering and leader key expiration.
  
+diff --git a/patroni/cover.py b/patroni/cover.py
+new file mode 100644
+index 00000000..5769a283
+--- /dev/null
++++ b/patroni/cover.py
+@@ -0,0 +1,86 @@
++"""For how long no other member can become the leader, and the watchdog that stops PostgreSQL when that ends."""
++import logging
++import time
++
++from threading import RLock
++
++from .watchdog import Watchdog
++
++logger = logging.getLogger(__name__)
++
++
++class LeaderCover(object):
++    """The time in which no other member can become the leader.
++
++    Two things prove it: a request that renewed the leader key, which is valid for ``ttl`` from no earlier than it was
++    sent, and a failsafe round that every member accepted, each promising to stay out of the leader race for the ``ttl``
++    named in it. The cover lasts until the later of the two ends, less the watchdog's ``safety_margin``.
++
++    An end is fixed when it is proven, with the ``ttl`` of that moment: neither the lease nor a promise follows a later
++    change of the configuration. A watchdog that takes deadlines is given the end while the lock is held, so an older
++    one never arrives after a newer.
++    """
++
++    def __init__(self, watchdog: Watchdog) -> None:
++        """:param watchdog: stops PostgreSQL at the end of the cover, if it takes deadlines."""
++        self._watchdog = watchdog
++        self._lock = RLock()
++        self._key_end = float('-inf')
++        self._round_end = float('-inf')
++
++    @property
++    def until(self) -> float:
++        """The monotonic time by which PostgreSQL has to be stopped unless the cover is extended."""
++        with self._lock:
++            return max(self._key_end, self._round_end)
++
++    def end_of(self, start: float) -> float:
++        """:returns: the end that a proof started at *start* gives, with the ``ttl`` in force now."""
++        return start + self._watchdog.config.timeout
++
++    def key_renewed(self, sent: float) -> None:
++        """The leader key was acquired or renewed by a request sent at *sent*.
++
++        Its lease takes the place of the last one, and may be shorter.
++        """
++        with self._lock:
++            self._key_end = self.end_of(sent)
++
++    def round_accepted(self, end: float) -> bool:
++        """Every member accepted a round whose promises last until *end*.
++
++        :returns: ``False`` if the cover had ended by now: the members were free to race in between.
++        """
++        with self._lock:
++            if time.monotonic() > self.until:
++                return False
++            self._round_end = max(self._round_end, end)
++            self._watchdog.keepalive_until(self.until)
++            return True
++
++    def before_key_request(self) -> bool:
++        """Get ready for a request that can move the leader key to a shorter lease, as after ``ttl`` was lowered.
++
++        Once it is sent the longer lease no longer protects this primary, so the watchdog gets the new end first.
++
++        :returns: ``False`` if the watchdog did not take it: the request must not be sent.
++        """
++        with self._lock:
++            end = self.end_of(time.monotonic())
++            if self._key_end <= end or not self._watchdog.takes_deadlines:
++                return True
++            if not self._watchdog.keepalive_until(max(end, self._round_end)):
++                return False
++            self._key_end = end
++        logger.info('The leader key moves to a shorter lease')
++        return True
++
++    def feed_watchdog(self) -> None:
++        """Keep the watchdog alive until the end of the cover, or restart its timeout if it takes no deadlines."""
++        with self._lock:
++            self._watchdog.keepalive(self.until)
++
++    def limit_watchdog(self) -> None:
++        """Have a watchdog that was just activated, with its full timeout, expire with the cover."""
++        with self._lock:
++            self._watchdog.keepalive_until(self.until)
 diff --git a/patroni/ha.py b/patroni/ha.py
-index 13c2af6b..2815c579 100644
+index 13c2af6b..1cc40abf 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
-@@ -254,6 +254,10 @@ class Ha(object):
+@@ -16,6 +16,7 @@ from . import global_config, psycopg, thread_pool
+ from .__main__ import Patroni
+ from .async_executor import AsyncExecutor, CriticalTask
+ from .collections import CaseInsensitiveSet
++from .cover import LeaderCover
+ from .dcs import AbstractDCS, Cluster, Leader, Member, RemoteMember, Status, SyncState
+ from .exceptions import DCSError, PatroniFatalException, PostgresConnectionException
+ from .postgresql.callback_executor import CallbackAction
+@@ -254,6 +255,7 @@ class Ha(object):
          self._leader_expiry = float('-inf')
          self._leader_expiry_lock = RLock()
          self._failsafe = Failsafe(patroni.dcs)
-+        # When the last successful leader key acquisition or update was sent: no other member may become the leader for
-+        # ttl from then. A watchdog that takes deadlines is always given the end of this cover, _covered_until().
-+        self._cover = float('-inf')
 +        self._cycle_start = float('-inf')
          self._was_paused = False
          self._synchronous_strict_mode_activated = False
          self._leader_timeline = None
-@@ -407,14 +411,22 @@ class Ha(object):
+@@ -265,6 +267,7 @@ class Ha(object):
+         self._async_executor = AsyncExecutor(self.state_handler.cancellable, self.wakeup,
+                                              lambda: self.patroni.received_sigterm)
+         self.watchdog = patroni.watchdog
++        self._cover = LeaderCover(self.watchdog)
+ 
+         # Each member publishes various pieces of information to the DCS using touch_member. This lock protects
+         # the state and publishing procedure to have consistent ordering and avoid publishing stale values.
+@@ -399,7 +402,7 @@ class Ha(object):
+         """
+         self.patroni.check_shutdown()
+         try:
+-            ret = self.dcs.acquire_leader_lock()
++            ret = self._cover.before_key_request() and self.dcs.acquire_leader_lock()
+         except DCSError:
+             raise
+         except Exception:
+@@ -407,12 +410,15 @@ class Ha(object):
              ret = False
          # SIGTERM may arrive during the DCS call. Record a successful acquisition before leaving the HA cycle.
          self.set_is_leader(ret)
 +        if ret:
 +            # The key can be attached to a lease refreshed earlier in this cycle.
-+            self._cover = self._cycle_start
++            self._cover.key_renewed(self._cycle_start)
          self.patroni.check_shutdown()
          # The watchdog is still armed if we were running as a primary while the leader key was missing. Don't call
          # keepalive() otherwise, it would apply deferred config changes ignoring activation failures. A device left
          # armed with an unsafe timeout would make enforce_primary_role() skip the activation and promote.
          if ret and self.watchdog.is_running:
 -            self.watchdog.keepalive()
-+            self.watchdog.keepalive(self._covered_until())
++            self._cover.feed_watchdog()
          return ret
  
-+    def _covered_until(self) -> float:
-+        """The monotonic time by which PostgreSQL has to be stopped unless the cover is extended: no other member may
-+        become the leader for ``ttl`` from the start of the cover, and the watchdog's ``safety_margin`` is kept."""
-+        return self._cover + self.watchdog.config.timeout
-+
      def _failsafe_config(self) -> Optional[Dict[str, str]]:
-         if self.is_failsafe_mode():
-             ret = {m.name: m.api_url for m in self.cluster.members if m.api_url}
-@@ -448,6 +460,13 @@ class Ha(object):
+@@ -448,17 +454,27 @@ class Ha(object):
              except Exception:
                  logger.exception('Exception when called state_handler.last_operation()')
          self.patroni.check_shutdown()
@@ -110,32 +225,34 @@ index 13c2af6b..2815c579 100644
 +            return False
 +        sent = time.monotonic()
          try:
-             ret = self.dcs.update_leader(self.cluster, last_lsn, slots, self._failsafe_config())
+-            ret = self.dcs.update_leader(self.cluster, last_lsn, slots, self._failsafe_config())
++            ret = self._cover.before_key_request() and \
++                self.dcs.update_leader(self.cluster, last_lsn, slots, self._failsafe_config())
          except DCSError:
-@@ -456,9 +475,12 @@ class Ha(object):
+             raise
+         except Exception:
              logger.exception('Unexpected exception raised from update_leader, please report it as a BUG')
              ret = False
          self.set_is_leader(ret)
 +        if ret:
-+            # The key is valid for ttl from no earlier than the update was sent.
-+            self._cover = sent
++            self._cover.key_renewed(sent)
          self.patroni.check_shutdown()
          if ret:
 -            self.watchdog.keepalive()
-+            self.watchdog.keepalive(self._covered_until())
++            self._cover.feed_watchdog()
          return ret
  
      def _disable_watchdog_unless_primary(self) -> None:
-@@ -1359,6 +1381,8 @@ class Ha(object):
+@@ -1359,6 +1375,8 @@ class Ha(object):
                      self.watchdog.disable()
                      self.release_leader_key_voluntarily()
                      return 'Not promoting self because watchdog could not be activated'
 +            # Activation started a full timeout, which may end after the leader key acquired before it expires.
-+            self.watchdog.keepalive_until(self._covered_until())
++            self._cover.limit_watchdog()
  
              with self._async_response:
                  if self._async_response.result is False:
-@@ -2843,6 +2867,7 @@ class Ha(object):
+@@ -2843,6 +2861,7 @@ class Ha(object):
  
      def run_cycle(self) -> str:
          with self._async_executor:
@@ -314,8 +431,111 @@ index 4a1a23fb..75ab3d87 100644
      @abc.abstractmethod
      def get_timeout(self) -> int:
          """Returns the current keepalive timeout in effect."""
+diff --git a/tests/test_cover.py b/tests/test_cover.py
+new file mode 100644
+index 00000000..0d433cdf
+--- /dev/null
++++ b/tests/test_cover.py
+@@ -0,0 +1,97 @@
++import unittest
++
++from unittest.mock import call, Mock, patch
++
++from patroni.cover import LeaderCover
++
++
++class Clock(object):
++    """A monotonic clock that moves only when told to, shared by every thread that reads it."""
++
++    def __init__(self, now):
++        self.now = now
++
++    def __call__(self):
++        return self.now
++
++
++class TestLeaderCover(unittest.TestCase):
++
++    def setUp(self):
++        self.clock = Clock(100)
++        patcher = patch('patroni.cover.time.monotonic', self.clock)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++        self.watchdog = Mock(takes_deadlines=True)
++        self.watchdog.config.timeout = 25
++        self.watchdog.keepalive_until.return_value = True
++        self.cover = LeaderCover(self.watchdog)
++
++    def test_the_later_proof_counts(self):
++        self.assertEqual(self.cover.until, float('-inf'))
++        self.cover.key_renewed(98)
++        self.assertEqual(self.cover.until, 123)
++        self.assertTrue(self.cover.round_accepted(130))
++        self.assertEqual(self.cover.until, 130)
++        self.assertTrue(self.cover.round_accepted(127))
++        self.assertEqual(self.cover.until, 130)
++        self.cover.key_renewed(110)
++        self.assertEqual(self.cover.until, 135)
++
++    def test_a_round_accepted_after_the_cover_ended_proves_nothing(self):
++        self.cover.key_renewed(100)
++        self.clock.now = 125.1
++        self.assertFalse(self.cover.round_accepted(140))
++        self.assertEqual(self.cover.until, 125)
++        self.watchdog.keepalive_until.assert_not_called()
++
++    def test_a_proven_end_does_not_follow_the_ttl(self):
++        self.cover.key_renewed(100)
++        end = self.cover.end_of(101)
++        self.watchdog.config.timeout = 55
++        self.assertEqual(self.cover.until, 125)
++        self.assertTrue(self.cover.round_accepted(end))
++        self.assertEqual(self.cover.until, 126)
++        self.watchdog.keepalive_until.assert_called_once_with(126)
++        self.cover.key_renewed(105)
++        self.assertEqual(self.cover.until, 160)
++        # the key left the longer lease
++        self.watchdog.config.timeout = 25
++        self.cover.key_renewed(106)
++        self.assertEqual(self.cover.until, 131)
++
++    def test_the_watchdog_moves_before_the_key_gets_a_shorter_lease(self):
++        self.cover.key_renewed(100)
++        self.clock.now = 105
++        self.assertTrue(self.cover.before_key_request())
++        self.watchdog.keepalive_until.assert_not_called()
++
++        self.watchdog.config.timeout = 5
++        self.assertTrue(self.cover.before_key_request())
++        self.watchdog.keepalive_until.assert_called_once_with(110)
++        self.assertEqual(self.cover.until, 110)
++
++        # what the members have promised stays
++        self.watchdog.config.timeout = 25
++        self.cover.key_renewed(105)
++        self.assertTrue(self.cover.round_accepted(120))
++        self.watchdog.config.timeout = 5
++        self.assertTrue(self.cover.before_key_request())
++        self.assertEqual(self.watchdog.keepalive_until.call_args, call(120))
++
++    def test_no_shorter_lease_if_the_watchdog_does_not_move(self):
++        self.cover.key_renewed(100)
++        self.watchdog.config.timeout = 5
++        self.watchdog.keepalive_until.return_value = False
++        self.assertFalse(self.cover.before_key_request())
++        self.assertEqual(self.cover.until, 125)
++        # one that takes no deadlines has nothing to move
++        self.watchdog.takes_deadlines = False
++        self.assertTrue(self.cover.before_key_request())
++
++    def test_the_watchdog_gets_the_end(self):
++        self.cover.key_renewed(100)
++        self.cover.feed_watchdog()
++        self.watchdog.keepalive.assert_called_once_with(125)
++        self.cover.limit_watchdog()
++        self.watchdog.keepalive_until.assert_called_once_with(125)
 diff --git a/tests/test_ha.py b/tests/test_ha.py
-index 425f3281..b47dd365 100644
+index 425f3281..88bfbd55 100644
 --- a/tests/test_ha.py
 +++ b/tests/test_ha.py
 @@ -133,6 +133,19 @@ future_restart_time = datetime.datetime.now(tzutc) + datetime.timedelta(days=5)
@@ -374,7 +594,7 @@ index 425f3281..b47dd365 100644
              # primary_race_backoff doesn't postpone the keepalive
              with patch.object(global_config.__class__, 'primary_race_backoff', PropertyMock(return_value=3)):
                  self.assertEqual(self.ha.run_cycle(), 'acquired session lock as a leader')
-@@ -810,6 +843,58 @@ class TestHa(PostgresInit):
+@@ -810,6 +843,65 @@ class TestHa(PostgresInit):
          self.assertEqual(self.ha.run_cycle(),
                           'continue to run as a leader because failsafe mode is enabled and all members are accessible')
  
@@ -414,6 +634,13 @@ index 425f3281..b47dd365 100644
 +            self.ha.enforce_primary_role('', '')
 +            Watchdog.keepalive_until.assert_called_once_with(128)
 +
++    def test_no_key_request_unless_the_watchdog_is_ready(self):
++        self.ha.dcs.update_leader = self.ha.dcs.acquire_leader_lock = Mock(return_value=True)
++        with patch.object(self.ha._cover, 'before_key_request', Mock(return_value=False)):
++            self.assertFalse(self.ha.update_lock())
++            self.assertFalse(self.ha.acquire_lock())
++        self.ha.dcs.update_leader.assert_not_called()
++
 +    def test_leader_key_counts_from_the_cycle_start(self):
 +        # Its lease can have been refreshed by an earlier write of the same cycle.
 +        clock = _Clock(100)
@@ -428,7 +655,7 @@ index 425f3281..b47dd365 100644
 +        with patch('patroni.ha.time.monotonic', clock):
 +            self.ha.run_cycle()
 +            self.ha.dcs.acquire_leader_lock.assert_called_once()
-+            self.assertEqual(self.ha._covered_until(), 128)
++            self.assertEqual(self.ha._cover.until, 128)
 +
      def test_no_dcs_connection_primary_failsafe(self):
          self.ha.load_cluster_from_dcs = Mock(side_effect=DCSError('Etcd is not responding properly'))
