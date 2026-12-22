@@ -52,22 +52,6 @@ func patroniCtlSection(cfg *config.Config) string {
 	return "ctl:\n  certfile: " + patroni.ClientCertFile + "\n  keyfile: " + patroni.ClientKeyFile + "\n"
 }
 
-// everyMemberPresentsClientCert reports whether every voting member that
-// Patroni lists as running advertises that it presents its certificate. known
-// is false when no voting member is listed: nothing is decided.
-func everyMemberPresentsClientCert(members []string, running map[string]bool, adverts map[string]memberAdvert) (want, known bool) {
-	for _, m := range members {
-		if !running[m] {
-			continue
-		}
-		known = true
-		if !adverts[m].RESTClientCert {
-			return false, true
-		}
-	}
-	return known, known
-}
-
 // reconcileRESTAccess applies the REST API access the members' adverts call
 // for. Nothing changes when they cannot be read.
 func reconcileRESTAccess(cfg *config.Config, ec *etcdmgr.Client) {
@@ -76,39 +60,11 @@ func reconcileRESTAccess(cfg *config.Config, ec *etcdmgr.Client) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	list, err := ec.MemberList(ctx)
+	view, err := runningMembers(ctx, cfg, ec)
 	if err != nil {
 		return
 	}
-	// Who runs is read before the adverts: a member writes its advert before its
-	// Patroni starts, so one seen running has written it by now.
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
-	defer pc.Close()
-	c, err := pc.Cluster(ctx, "127.0.0.1")
-	if err != nil {
-		return
-	}
-	running := map[string]bool{}
-	for _, m := range c.Members {
-		running[m.Name] = true
-	}
-	var members []string
-	adverts := map[string]memberAdvert{}
-	for _, m := range list {
-		if m.Name == "" || m.IsLearner || m.Unstarted {
-			continue
-		}
-		members = append(members, m.Name)
-		raw, err := ec.Get(ctx, memberAdvertKey(cfg, m.Name))
-		if err != nil {
-			return
-		}
-		var adv memberAdvert
-		if raw != "" && decodeEtcdJSON(raw, &adv) == nil {
-			adverts[m.Name] = adv
-		}
-	}
-	want, known := everyMemberPresentsClientCert(members, running, adverts)
+	want, known := everyMember(view, func(a memberAdvert) bool { return a.RESTClientCert })
 	if !known {
 		return
 	}

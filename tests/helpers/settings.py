@@ -29,6 +29,8 @@ PROVEN_BY = {
     "BOOTSTRAP_PEER_CONFIRM_CYCLES": _BOOTSTRAP,
     "BOOTSTRAP_PEER_PROBE_INTERVAL_SECONDS": _BOOTSTRAP,
     "BOOTSTRAP_PEER_PROBE_TIMEOUT_SECONDS": _BOOTSTRAP,
+    "CLIENT_ACCESS": S + "test_client_access.py::test_the_setting_opens_and_closes_a_running_cluster",
+    "CLIENT_ADDRESSES": S + "test_client_access.py::test_the_setting_opens_and_closes_a_running_cluster",
     "CLUSTER_SEED_IPS": _RECOVERY + "test_seed_addresses_let_a_replacement_in_whose_flux_view_is_empty",
     "DEAD_CLUSTER_RECOVERY": _RECOVERY + "test_dead_cluster_recovery_rebuilds_a_lost_etcd_or_leaves_it",
     "DESIRED_STATE_STABILITY_CYCLES": _SETTINGS + "test_the_agent_reconciles_as_set",

@@ -64,8 +64,15 @@ func TestAMembersConnectionsTrustThePeerBundle(t *testing.T) {
 			strings.Contains(string(b), "sslrootcert: /etc/ssl/cluster/ca/ca.crt") {
 			t.Errorf("moving %v: client connections must trust the peer bundle", moving)
 		}
-		if !strings.Contains(string(b), "ssl_ca_file: '/etc/ssl/cluster/ca/ca.crt'") {
-			t.Errorf("moving %v: the server must trust its own CA only", moving)
+		if !strings.Contains(string(b), "ssl_ca_file: '"+peerCABundle+"'") {
+			t.Errorf("moving %v: the server must know the certificate every member shows", moving)
+		}
+		shown := clusterCertDir
+		if moving {
+			shown = sourceCertDir
+		}
+		if strings.Count(string(b), "sslcert: "+shown+"/postgres/client.crt\n      sslkey: "+shown+"/postgres/client.key") != 2 {
+			t.Errorf("moving %v: replication and superuser connections must show %s's certificate", moving, shown)
 		}
 	}
 }

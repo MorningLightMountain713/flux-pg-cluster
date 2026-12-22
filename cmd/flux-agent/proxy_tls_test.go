@@ -54,7 +54,25 @@ func (ca testCA) server(t *testing.T) *tls.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		ClientAuth: tls.RequestClientCert}
+}
+
+// files writes a certificate of ca and its key, as a member has them.
+func (ca testCA) files(t *testing.T) (certFile, keyFile string) {
+	t.Helper()
+	c := ca.server(t).Certificates[0]
+	key, err := x509.MarshalPKCS8PrivateKey(c.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile = filepath.Join(t.TempDir(), "client.crt"), filepath.Join(t.TempDir(), "client.key")
+	for file, block := range map[string]*pem.Block{certFile: {Type: "CERTIFICATE", Bytes: c.Certificate[0]}, keyFile: {Type: "PRIVATE KEY", Bytes: key}} {
+		if err := os.WriteFile(file, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return certFile, keyFile
 }
 
 func saslOffer(names ...string) []byte {
@@ -70,8 +88,10 @@ func saslOffer(names ...string) []byte {
 // has a certificate, reads the client's first message, offers SCRAM as a server
 // does on that connection, and echoes what follows.
 type primary struct {
-	addr  string
-	first chan []byte // the first message, preceded by 'T' if it came over TLS
+	addr string
+	// first gets the first message, preceded by 'T' if it came over TLS and by
+	// 'C' if the client showed a certificate there.
+	first chan []byte
 }
 
 func startPrimary(t *testing.T, cert *tls.Config) primary {
@@ -135,7 +155,11 @@ func (p primary) serve(conn net.Conn, cert *tls.Config) {
 			if msg, err = readPacket(conn); err != nil {
 				return
 			}
-			over, offer = 'T', saslOffer("SCRAM-SHA-256-PLUS", "SCRAM-SHA-256")
+			over = 'T'
+			if len(conn.(*tls.Conn).ConnectionState().PeerCertificates) > 0 {
+				over = 'C'
+			}
+			offer = saslOffer("SCRAM-SHA-256-PLUS", "SCRAM-SHA-256")
 		}
 	}
 	p.first <- append([]byte{over}, msg...)
@@ -144,18 +168,19 @@ func (p primary) serve(conn net.Conn, cert *tls.Config) {
 }
 
 // throughProxy connects a client to a proxy whose primary is on another node.
-func throughProxy(t *testing.T, p primary, ssl bool, caFile string) net.Conn {
+func throughProxy(t *testing.T, p primary, ssl bool, ca testCA) net.Conn {
 	t.Helper()
-	old := peerCAFile
-	peerCAFile = caFile
+	oldCA, oldCert, oldKey := peerCAFile, proxyCertFile, proxyKeyFile
+	peerCAFile = ca.file
+	proxyCertFile, proxyKeyFile = ca.files(t)
 	client, proxySide := net.Pipe()
 	done := make(chan struct{})
 	sessions := &proxySessions{connections: map[net.Conn]string{}, target: p.addr}
 	go func() {
-		handleProxyConn(proxySide, p.addr, &config.Config{SSLEnabled: ssl, ProxyEnabled: true}, 0, sessions)
+		handleProxyConn(proxySide, p.addr, &config.Config{SSLEnabled: ssl, ProxyEnabled: true}, 0, newProxyAccess(), sessions)
 		close(done)
 	}()
-	t.Cleanup(func() { _ = client.Close(); <-done; peerCAFile = old })
+	t.Cleanup(func() { _ = client.Close(); <-done; peerCAFile, proxyCertFile, proxyKeyFile = oldCA, oldCert, oldKey })
 	_ = client.SetDeadline(time.Now().Add(10 * time.Second))
 	return client
 }
@@ -165,11 +190,11 @@ var startupMessage = pgPacket(196608, []byte("user\x00app\x00\x00"))
 func TestTheProxyEncryptsWhatTheClientDidNot(t *testing.T) {
 	ca := newTestCA(t)
 	p := startPrimary(t, ca.server(t))
-	client := throughProxy(t, p, true, ca.file)
+	client := throughProxy(t, p, true, ca)
 	if _, err := client.Write(startupMessage); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.login(t); got[0] != 'T' || !bytes.Equal(got[1:], startupMessage) {
+	if got := p.login(t); got[0] != 'C' || !bytes.Equal(got[1:], startupMessage) {
 		t.Fatalf("the primary got %q", got)
 	}
 	want := saslOffer("SCRAM-SHA-256")
@@ -190,7 +215,7 @@ func TestTheProxyEncryptsWhatTheClientDidNot(t *testing.T) {
 func TestAClientThatAsksForGSSFirstIsEncryptedToo(t *testing.T) {
 	ca := newTestCA(t)
 	p := startPrimary(t, ca.server(t))
-	client := throughProxy(t, p, true, ca.file)
+	client := throughProxy(t, p, true, ca)
 	if _, err := client.Write(pgPacket(pgGSSENCRequestCode, nil)); err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +227,7 @@ func TestAClientThatAsksForGSSFirstIsEncryptedToo(t *testing.T) {
 	if _, err := client.Write(startupMessage); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.login(t); got[0] != 'T' {
+	if got := p.login(t); got[0] != 'C' {
 		t.Fatal("the login crossed without TLS")
 	}
 }
@@ -210,7 +235,7 @@ func TestAClientThatAsksForGSSFirstIsEncryptedToo(t *testing.T) {
 func TestAClientsOwnTLSGoesThroughUntouched(t *testing.T) {
 	ca := newTestCA(t)
 	p := startPrimary(t, ca.server(t))
-	client := throughProxy(t, p, true, ca.file)
+	client := throughProxy(t, p, true, ca)
 	if _, err := client.Write(pgPacket(pgSSLRequestCode, nil)); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +261,7 @@ func TestTheProxySendsNothingToAPrimaryItCannotTrust(t *testing.T) {
 	ca, other := newTestCA(t), newTestCA(t)
 	for name, cert := range map[string]*tls.Config{"without TLS": nil, "with another CA's certificate": other.server(t)} {
 		p := startPrimary(t, cert)
-		client := throughProxy(t, p, true, ca.file)
+		client := throughProxy(t, p, true, ca)
 		go func() { _, _ = client.Write(startupMessage) }()
 		answer, _ := io.ReadAll(client)
 		if !strings.Contains(string(answer), "57P03") {
@@ -252,7 +277,7 @@ func TestTheProxySendsNothingToAPrimaryItCannotTrust(t *testing.T) {
 
 func TestWithoutTLSInTheClusterTheProxyPassesClientsOn(t *testing.T) {
 	p := startPrimary(t, nil)
-	client := throughProxy(t, p, false, "/nonexistent")
+	client := throughProxy(t, p, false, newTestCA(t))
 	if _, err := client.Write(startupMessage); err != nil {
 		t.Fatal(err)
 	}

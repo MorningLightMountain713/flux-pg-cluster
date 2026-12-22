@@ -1,0 +1,72 @@
+package main
+
+import (
+	"net"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+)
+
+// proxyAccess decides who may use this member's proxy. The proxy's port is
+// published like PostgreSQL's, and the primary takes what comes from a proxy
+// for a member's: so the proxy itself holds its clients to the cluster's
+// CLIENT_ACCESS.
+type proxyAccess struct {
+	mu      sync.Mutex
+	read    time.Time
+	members bool // CLIENT_ACCESS=members
+	tls     bool
+	nets    []netip.Prefix
+	listed  []netip.Prefix
+	outside outsideLogins
+	load    func() (*config.Config, error)
+	dataDir func() string
+}
+
+// proxyAccessRefresh bounds how long a changed member list or spec takes to count.
+const proxyAccessRefresh = 5 * time.Second
+
+func newProxyAccess() *proxyAccess {
+	return &proxyAccess{
+		outside: outsideLogins{seen: map[string]*outsideLogin{}, logged: map[string]time.Time{}},
+		load: func() (*config.Config, error) {
+			cfg := config.FromEnv()
+			return cfg, config.LoadClusterEnv(cfg)
+		},
+		dataDir: pgDataDir,
+	}
+}
+
+// admits reports whether the client at addr may go on. Under CLIENT_ACCESS=any
+// everybody may, and one that CLIENT_ACCESS=members would refuse is reported.
+func (a *proxyAccess) admits(addr net.Addr, clientTLS bool, now time.Time) bool {
+	from, err := netip.ParseAddrPort(addr.String())
+	if err != nil {
+		return true // no TCP client: a test's pipe
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if now.Sub(a.read) > proxyAccessRefresh {
+		if cfg, err := a.load(); err == nil {
+			a.members, a.tls = clientAccessMode(cfg, a.dataDir()) == accessMembers, cfg.SSLEnabled
+			a.nets, a.listed, a.read = ownNetworks(), accessAddresses(cfg), now
+		} else if a.read.IsZero() {
+			pkglog.Warnf("proxy: the cluster's settings: %v", err)
+			return false
+		}
+	}
+	l := loginSeen{addr: from.Addr().Unmap(), role: "a client of the proxy", tls: clientTLS}
+	if !refusedUnderMembers(l, a.tls, a.nets, a.listed) {
+		return true
+	}
+	if a.members {
+		return false
+	}
+	if a.outside.note(l, now) {
+		logOutsideLogin(l)
+	}
+	return true
+}

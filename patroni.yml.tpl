@@ -129,7 +129,7 @@ __LOCAL_ARCHIVE_MODE__    unix_socket_directories: '/var/run/postgresql'
     ssl: '__SSL_ENABLED__'
     ssl_cert_file: '/etc/ssl/cluster/postgres/server.crt'
     ssl_key_file: '/etc/ssl/cluster/postgres/server.key'
-    ssl_ca_file: '/etc/ssl/cluster/ca/ca.crt'
+    ssl_ca_file: '/etc/ssl/peers/ca-bundle.crt'
     ssl_crl_file: ''
     ssl_prefer_server_ciphers: on
     ssl_ciphers: 'ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256'

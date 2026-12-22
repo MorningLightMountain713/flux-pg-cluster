@@ -153,6 +153,12 @@ func runInit(args []string) {
 				pkglog.Fatalf("certificates of the move's source %s: %v", src.App, err)
 			}
 			pkglog.Infof("certificates of the move's source %s derived", src.App)
+		} else if h, err := readHistory(pgDataDir()); err == nil && h.MovedFrom != "" && h.MovedFrom != cfg.AppName {
+			// The app this cluster came from follows it as the way back, and a
+			// member not yet restarted without MOVE_FROM still shows its certificate.
+			if err := runCertsScript(*certsScript, cfg, h.MovedFrom, sourceCertDir); err != nil {
+				pkglog.Warnf("certificates of %s, which this cluster moved from: %v", h.MovedFrom, err)
+			}
 		}
 		if err := writePeerCABundle(peerCABundle, peerCAs(cfg)...); err != nil {
 			pkglog.Fatalf("peer CA bundle: %v", err)
@@ -440,29 +446,42 @@ func patroniEtcdHosts(cfg *config.Config, ips []string) string {
 
 const (
 	clusterCertDir = "/etc/ssl/cluster"
-	// sourceCertDir holds a move's source's CA and client certificates, from
-	// the passphrase the two apps share and the source's name.
-	sourceCertDir = "/etc/ssl/source"
 	// targetCertDir holds the CA and client certificates of the app this
 	// cluster moved to, which it follows after the cutover.
 	targetCertDir = "/etc/ssl/target"
 	// peerCABundle is what a member's outgoing PostgreSQL connections trust:
 	// its own cluster's CA, the source's while it moves, the target's once it
-	// moved away. No server of this cluster trusts it.
+	// moved away. Its servers know the certificate a login shows by it.
 	peerCABundle = "/etc/ssl/peers/ca-bundle.crt"
 )
+
+// sourceCertDir holds a move's source's CA and client certificates, from
+// the passphrase the two apps share and the source's name.
+var sourceCertDir = "/etc/ssl/source"
 
 // peerCAs are the CAs a member's outgoing connections trust: its own
 // cluster's, the source's while it moves, the target's once it moved away.
 func peerCAs(cfg *config.Config) []string {
 	cas := []string{clusterCertDir + "/ca/ca.crt"}
-	if _, moving, _ := cfg.MoveSource(); moving {
+	if fileExists(sourceCertDir + "/ca/ca.crt") {
 		cas = append(cas, sourceCertDir+"/ca/ca.crt")
 	}
 	if fileExists(targetCertDir + "/ca/ca.crt") {
 		cas = append(cas, targetCertDir+"/ca/ca.crt")
 	}
 	return cas
+}
+
+// memberClientCert is what this member shows PostgreSQL servers of its own
+// cluster and of the one it moves from. A server drops a connection whose
+// certificate it cannot verify. The source knows its own CA alone, and this
+// cluster knows both (peerCAs), so a moving member shows the source's.
+func memberClientCert(cfg *config.Config) (cert, key string) {
+	dir := clusterCertDir
+	if _, moving, _ := cfg.MoveSource(); moving {
+		dir = sourceCertDir
+	}
+	return dir + "/postgres/client.crt", dir + "/postgres/client.key"
 }
 
 // writePeerCABundle writes the CA certificates cas into out, in order.
@@ -555,14 +574,15 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 		postgresSSL = "on"
 	}
 	hbaLines := make([]string, 0)
-	for _, rule := range requiredPatroniHBA(cfg.SSLEnabled) {
+	for _, rule := range initialRules(cfg, dataDir) {
 		hbaLines = append(hbaLines, "  - "+rule)
 	}
 	// With TLS on, a member's replication and superuser connections require
-	// TLS and a server certificate signed by the cluster's CA.
+	// TLS and a server certificate signed by the cluster's CA, and show one.
 	clientSSL := "      sslmode: prefer"
 	if cfg.SSLEnabled {
-		clientSSL = "      sslmode: verify-ca\n      sslrootcert: " + peerCABundle
+		cert, key := memberClientCert(cfg)
+		clientSSL = "      sslmode: verify-ca\n      sslrootcert: " + peerCABundle + "\n      sslcert: " + cert + "\n      sslkey: " + key
 	}
 	access := patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts)
 	standby, moveMethod, err := moveBootstrap(cfg)

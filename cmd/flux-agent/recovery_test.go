@@ -451,7 +451,7 @@ func TestMergePatroniRecoveryConfigPreservesCustomSettings(t *testing.T) {
 	if pg["parameters"].(map[string]interface{})["max_connections"].(float64) != 321 {
 		t.Fatal("existing PostgreSQL parameters were overwritten")
 	}
-	if pg["use_pg_rewind"] != true || len(pg["pg_hba"].([]interface{})) != len(requiredPatroniHBA(cfg.SSLEnabled))+1 {
+	if pg["use_pg_rewind"] != true || len(pg["pg_hba"].([]interface{})) != len(initialRules(cfg, pgDataDir()))+1 {
 		t.Fatal("recovery invariants were not applied")
 	}
 	if !containsString(interfaceStrings(pg["pg_hba"].([]interface{})), "local all postgres peer") {

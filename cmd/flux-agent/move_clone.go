@@ -235,13 +235,14 @@ func baseBackupInto(major, dataDir, connstring string) error {
 // identity guard here would refuse.
 func adoptMovedHistory(cfg *config.Config, src config.MoveSource, dataDir, systemID string) error {
 	var lineage []string
+	access := ""
 	if old, err := readHistory(dataDir); err == nil {
-		lineage = old.Lineage
+		lineage, access = old.Lineage, old.ClientAccess
 	} else if !os.IsNotExist(err) {
 		return err
 	}
 	h := clusterHistory{Version: historyVersionFor(lineage), App: cfg.AppName, Scope: cfg.PatroniScope,
-		SystemID: systemID, Members: unionIPs(cfg.ClusterIPs), Lineage: lineage, MovedFrom: src.App}
+		SystemID: systemID, Members: unionIPs(cfg.ClusterIPs), Lineage: lineage, MovedFrom: src.App, ClientAccess: access}
 	b, err := json.MarshalIndent(h, "", "  ")
 	if err != nil {
 		return err

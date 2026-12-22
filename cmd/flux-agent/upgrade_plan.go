@@ -76,6 +76,9 @@ type memberAdvert struct {
 	// RESTClientCert: this member presents its certificate to Patroni's REST
 	// API, so the others may require one for the write endpoints.
 	RESTClientCert bool `json:"rest_client_cert,omitempty"`
+	// PGClientCert: this member shows its certificate to the other members'
+	// PostgreSQL.
+	PGClientCert bool `json:"pg_client_cert,omitempty"`
 	// LayoutConvert: this member converts a root-layout cluster in place
 	// (layout_convert.go); RootLayout: its data is still at the root.
 	LayoutConvert bool `json:"layout_convert,omitempty"`

@@ -61,18 +61,20 @@ func grepLine(text, needle string) string {
 	return ""
 }
 
+func restCert(a memberAdvert) bool { return a.RESTClientCert }
+
 func TestClientCertificatesRequiredOnlyOnceEveryMemberPresentsOne(t *testing.T) {
 	members := []string{"a", "b", "c"}
 	running := map[string]bool{"a": true, "b": true, "c": true}
 	all := map[string]memberAdvert{"a": {RESTClientCert: true}, "b": {RESTClientCert: true}, "c": {RESTClientCert: true}}
-	if want, known := everyMemberPresentsClientCert(members, running, all); !want || !known {
+	if want, known := everyMember(membersView{members: members, running: running, adverts: all}, restCert); !want || !known {
 		t.Fatal("every member presents one, yet none is required")
 	}
 	oldImage := map[string]memberAdvert{"a": {RESTClientCert: true}, "b": {RESTClientCert: true}} // c advertises nothing
-	if want, known := everyMemberPresentsClientCert(members, running, oldImage); want || !known {
+	if want, known := everyMember(membersView{members: members, running: running, adverts: oldImage}, restCert); want || !known {
 		t.Fatal("required while a running member on an older image presents none")
 	}
-	if _, known := everyMemberPresentsClientCert(nil, running, all); known {
+	if _, known := everyMember(membersView{members: nil, running: running, adverts: all}, restCert); known {
 		t.Fatal("decided with no member read")
 	}
 }
@@ -80,10 +82,10 @@ func TestClientCertificatesRequiredOnlyOnceEveryMemberPresentsOne(t *testing.T) 
 func TestAMemberThatIsDownKeepsCertificatesRequired(t *testing.T) {
 	members := []string{"a", "b", "c"}
 	adverts := map[string]memberAdvert{"a": {RESTClientCert: true}, "b": {RESTClientCert: true}} // c's advert expired
-	if want, known := everyMemberPresentsClientCert(members, map[string]bool{"a": true, "b": true}, adverts); !want || !known {
+	if want, known := everyMember(membersView{members: members, running: map[string]bool{"a": true, "b": true}, adverts: adverts}, restCert); !want || !known {
 		t.Fatal("a member that is down dropped the certificate requirement")
 	}
-	if _, known := everyMemberPresentsClientCert(members, map[string]bool{"x": true}, adverts); known {
+	if _, known := everyMember(membersView{members: members, running: map[string]bool{"x": true}, adverts: adverts}, restCert); known {
 		t.Fatal("decided with no voting member running")
 	}
 }

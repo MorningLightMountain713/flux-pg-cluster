@@ -55,6 +55,7 @@ func runDaemon(args []string) {
 	fc := fluxapi.New(cfg.FluxAPIURL)
 
 	go watchMemberLinks(cfg, sslOpts)
+	go watchOutsideLogins()
 
 	for {
 		pkglog.Section(fmt.Sprintf("CLUSTER UPDATE CYCLE - %s", time.Now().Format(time.RFC3339)))
@@ -172,6 +173,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		reconcileTimelineSegment(cfg)
 		moveEtcdLeaderOffPrimary(cfg, ec)
 		reconcileRESTAccess(cfg, ec)
+		reconcileClientAccess(cfg, ec, specs)
 		reconcileLayout(cfg, ec, stable)
 		reconcilePostgresCredentials(cfg)
 		reconcilePrimaryPlacement(cfg, ec, stable)
@@ -454,37 +456,6 @@ func triggerForceNewCluster(cfg *config.Config, sslOpts []string, systemID, flag
 	pkglog.Infof("quorum recovery complete — new nodes can now join")
 }
 
-// requiredPatroniHBA is the access every member needs. With TLS on,
-// replication is accepted only over TLS; client logins also over TLS, and
-// without it as before. The md5 method authenticates a SCRAM-stored password
-// by SCRAM, so roles keep whichever hash they hold.
-func requiredPatroniHBA(sslEnabled bool) []string {
-	if !sslEnabled {
-		return []string{
-			"local all postgres peer",
-			"host replication replicator 0.0.0.0/0 md5",
-			"host all all 0.0.0.0/0 md5",
-		}
-	}
-	return []string{
-		"local all postgres peer",
-		"hostssl replication replicator 0.0.0.0/0 md5",
-		"hostssl all all 0.0.0.0/0 md5",
-		"host all all 0.0.0.0/0 md5",
-	}
-}
-
-// supersededPatroniHBA lists rules earlier images wrote that requiredPatroniHBA
-// replaces. A replication connection without a client certificate is refused
-// by the cert rule, and libpq then retries it without TLS on the host rule.
-func supersededPatroniHBA(sslEnabled bool) []string {
-	superseded := []string{"hostssl replication replicator 0.0.0.0/0 cert clientcert=verify-full"}
-	if sslEnabled {
-		superseded = append(superseded, "host replication replicator 0.0.0.0/0 md5")
-	}
-	return superseded
-}
-
 // mergePatroniRecoveryConfig repairs settings that are otherwise applied only
 // by Patroni's first bootstrap. A physical restore preserves PGDATA but may be
 // paired with an older or incomplete DCS snapshot, so these invariants must be
@@ -572,30 +543,9 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config, specs agreement)
 	if _, ok := params["password_encryption"]; !ok {
 		params["password_encryption"] = passwordEncryption
 	}
-	existingHBA := make([]string, 0)
-	switch values := postgresql["pg_hba"].(type) {
-	case []interface{}:
-		for _, value := range values {
-			if rule, ok := value.(string); ok {
-				existingHBA = append(existingHBA, rule)
-			}
-		}
-	case []string:
-		existingHBA = append(existingHBA, values...)
+	if existing := hbaOf(root); lacksRules(existing, cfg.SSLEnabled) {
+		postgresql["pg_hba"] = placeRules(existing, initialRules(cfg, pgDataDir()))
 	}
-	superseded := supersededPatroniHBA(cfg.SSLEnabled)
-	hba := make([]string, 0, len(existingHBA))
-	for _, rule := range existingHBA {
-		if !containsString(superseded, rule) {
-			hba = append(hba, rule)
-		}
-	}
-	for _, required := range requiredPatroniHBA(cfg.SSLEnabled) {
-		if !containsString(hba, required) {
-			hba = append(hba, required)
-		}
-	}
-	postgresql["pg_hba"] = hba
 
 	encoded, err := json.Marshal(root)
 	if err != nil {

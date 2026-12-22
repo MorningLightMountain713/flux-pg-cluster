@@ -22,7 +22,8 @@ func sourceConnString(cfg *config.Config, src config.MoveSource, host string) st
 		"tcp_user_timeout=10000 keepalives=1 keepalives_idle=10 keepalives_interval=5 keepalives_count=3",
 		host, src.PGPort)
 	if cfg.SSLEnabled {
-		conn += " sslmode=verify-ca sslrootcert=" + sourceCertDir + "/ca/ca.crt"
+		conn += " sslmode=verify-ca sslrootcert=" + sourceCertDir + "/ca/ca.crt sslcert=" + sourceCertDir +
+			"/postgres/client.crt sslkey=" + sourceCertDir + "/postgres/client.key"
 	}
 	return conn
 }

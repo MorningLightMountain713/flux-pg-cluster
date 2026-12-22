@@ -210,6 +210,8 @@ Key Points:
 | `ETCD_PEER_PORT` | Internal etcd peer communication port | `2380` |
 | `POSTGRES_SUPERUSER_PASSWORD` | PostgreSQL superuser password. No cluster is created with the default. | Required |
 | `POSTGRES_REPLICATION_PASSWORD` | PostgreSQL replication user password. No cluster is created with the default. | Required |
+| `CLIENT_ACCESS` | Who may log in to PostgreSQL, whose port is reachable from the internet, and to a member's proxy. `members`: the cluster's members, the app's components on a member's node, and `CLIENT_ADDRESSES`. `any`: everybody who has a password; logins `members` would refuse are named in the log. | `members` for a cluster created by this release, `any` for an older one |
+| `CLIENT_ADDRESSES` | IPv4 addresses and networks, comma-separated, that may log in too, over TLS when `SSL_ENABLED=true` | empty |
 | `POSTGRES_DB` | Application database created on first bootstrap, owned by the `admin` role. Use `postgres` to skip creation of a separate database. | `postgres` |
 | `SSL_ENABLED` | Enable SSL/TLS encryption for all services | `false` |
 | `SSL_PASSPHRASE` | Deterministic passphrase for certificate generation | Required if SSL_ENABLED=true |
@@ -577,6 +579,13 @@ postgresql://postgres:[PASSWORD]@localhost:[HOST_POSTGRES_PORT]/[POSTGRES_DB]
 
 **With SSL enabled, add `?sslmode=require` to any connection string above.**
 
+
+### Who may log in
+
+With `CLIENT_ACCESS=members` an address outside the cluster is refused, with the right password too, unless `CLIENT_ADDRESSES` lists it or, with
+`SSL_ENABLED=true`, it shows a certificate of the cluster's CA. From another node only TLS is accepted. Before you set it on a cluster that runs
+with `any`, look for `CLIENT_ACCESS=members would refuse it` in the members' logs: each line names an address that relies on `any`. It is
+repeated once an hour while the login is seen, and kept in etcd under `/flux-pg/<scope>/outside_logins/`. Rules of your own in Patroni's `pg_hba` are kept.
 
 ### Passwords and encryption
 

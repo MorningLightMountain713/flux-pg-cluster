@@ -60,8 +60,9 @@ func clientStartsTLS(client net.Conn, reader *bufio.Reader) (bool, error) {
 // startUpstreamTLS asks the PostgreSQL at the other end of conn for TLS and
 // accepts only a certificate of one of the CAs in caFile. The name is not
 // checked, as with sslmode=verify-ca: a member's address changes. There is no
-// falling back to a connection without TLS.
-func startUpstreamTLS(conn net.Conn, caFile string) (net.Conn, error) {
+// falling back to a connection without TLS. The proxy shows this member's
+// certificate, by which the primary tells it from a login from elsewhere.
+func startUpstreamTLS(conn net.Conn, caFile, certFile, keyFile string) (net.Conn, error) {
 	pem, err := os.ReadFile(caFile)
 	if err != nil {
 		return nil, err
@@ -83,8 +84,13 @@ func startUpstreamTLS(conn net.Conn, caFile string) (net.Conn, error) {
 	if answer[0] != 'S' {
 		return nil, errors.New("the primary does not offer TLS")
 	}
+	shown, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, err
+	}
 	secured := tls.Client(conn, &tls.Config{
 		MinVersion:         tls.VersionTLS12,
+		Certificates:       []tls.Certificate{shown},
 		InsecureSkipVerify: true, // the chain is verified below, the name is not
 		VerifyConnection: func(state tls.ConnectionState) error {
 			intermediates := x509.NewCertPool()

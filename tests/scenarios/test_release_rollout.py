@@ -26,14 +26,13 @@ import time
 import docker
 import pytest
 
+from tests.helpers.access import ANYBODY, REPLICATION_BY_CERTIFICATE, wait_for_rules
 from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL, NODE_IMAGE
 from tests.helpers.evidence import save_member_logs
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import MeasuredRun, node_for_member
 from tests.helpers.mock_api import MockApiClient
 from tests.helpers.timeline import RESULTS_DIR
-
-
 
 
 @pytest.fixture(scope="module")
@@ -165,6 +164,10 @@ def _rollout(cluster, project_dir, compose_cmd, running_cluster, rollout_images,
         agent = cluster._container(name).exec_run(["/app/flux-agent", "version"])
         assert agent.exit_code == 0 and agent.output.strip() == release, f"{name} runs agent {agent.output!r}"
     assert '"version":"3.6.' in run.extra["etcd_cluster_version"].replace(" ", "")
+    # An existing cluster keeps every login it takes. Its members show their certificate, and its own roles' passwords are SCRAM.
+    wait_for_rules(cluster, "a cluster from production's image", lambda rules: ANYBODY in rules and REPLICATION_BY_CERTIFICATE in rules)
+    stored = dict(cluster.exec_sql("SELECT rolname, left(rolpassword, 5) FROM pg_authid WHERE rolname IN ('postgres', 'replicator')"))
+    assert stored == {"postgres": "SCRAM", "replicator": "SCRAM"}, stored
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
 

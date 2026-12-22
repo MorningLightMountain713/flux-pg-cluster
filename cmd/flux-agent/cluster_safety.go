@@ -95,6 +95,9 @@ type clusterHistory struct {
 	Lineage []string `json:"lineage,omitempty"`
 	// MovedFrom names the app this cluster's data was copied from.
 	MovedFrom string `json:"moved_from,omitempty"`
+	// ClientAccess is the CLIENT_ACCESS the cluster was created with, empty for
+	// one created by an image before the setting.
+	ClientAccess string `json:"client_access,omitempty"`
 }
 
 // historyVersion is the version of a history with a lineage; one without is
@@ -595,11 +598,15 @@ func initializePostgresCluster(cfg *config.Config, mount, dataDir string) error 
 	// Existing-PGDATA startup can receive DCS configuration while PostgreSQL is
 	// still starting, before Patroni applies dynamic HBA changes. Seed the same
 	// access rules as the normal bootstrap so cloning never depends on that race.
-	if err := os.WriteFile(filepath.Join(dataDir, "pg_hba.conf"), []byte(strings.Join(requiredPatroniHBA(cfg.SSLEnabled), "\n")+"\n"), 0600); err != nil {
+	created := loginRules{TLS: cfg.SSLEnabled, Members: cfg.ClientAccess != accessAny, Certs: cfg.SSLEnabled, Addresses: accessAddresses(cfg)}
+	if err := os.WriteFile(filepath.Join(dataDir, "pg_hba.conf"), []byte(strings.Join(created.lines(), "\n")+"\n"), 0600); err != nil {
 		return err
 	}
 	if err := rememberClusterAt(cfg, dataDir, unionIPs(splitCSV(cfg.ClusterSeedIPs), candidateIPs(cfg),
 		otherIPsFromInitialCluster(cfg.EtcdInitialCluster, ""))); err != nil {
+		return err
+	}
+	if err := updateHistory(dataDir, func(h *clusterHistory) { h.ClientAccess = accessMembers }); err != nil {
 		return err
 	}
 	// Existing-PGDATA startup bypasses Patroni's post_bootstrap callback. Record

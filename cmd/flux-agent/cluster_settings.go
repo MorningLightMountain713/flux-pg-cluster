@@ -26,10 +26,11 @@ import (
 // clusterSettings is this member's spec, as it is compared with the others'.
 func clusterSettings(cfg *config.Config) string {
 	return fmt.Sprintf("ttl=%d loop_wait=%d retry_timeout=%d max_lag=%d start_timeout=%d stop_timeout=%d "+
-		"failsafe=%t synchronous=%s strict=%t count=%d slots=%t",
+		"failsafe=%t synchronous=%s strict=%t count=%d slots=%t access=%q addresses=%q",
 		cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout, cfg.PatroniMaxLag,
 		cfg.PatroniMasterStartTimeout, cfg.PatroniMasterStopTimeout, cfg.PatroniFailsafeMode,
-		cfg.PatroniSynchronousMode, cfg.PatroniSynchronousModeStrict, cfg.PatroniSynchronousNodeCount, cfg.PatroniUseSlots)
+		cfg.PatroniSynchronousMode, cfg.PatroniSynchronousModeStrict, cfg.PatroniSynchronousNodeCount, cfg.PatroniUseSlots,
+		cfg.ClientAccess, cfg.ClientAddresses)
 }
 
 // agreement is how the voting members' specs compare.

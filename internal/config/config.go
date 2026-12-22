@@ -68,6 +68,11 @@ type Config struct {
 	// etcd client ports, "pg,api,etcd". Empty for a cluster that moves nothing.
 	MoveFrom      string
 	MoveFromPorts string
+	// ClientAccess is who may log in to PostgreSQL, "members" or "any"; empty
+	// for what the cluster was created with. ClientAddresses are the IPv4
+	// addresses and networks outside the cluster that may too.
+	ClientAccess    string
+	ClientAddresses string
 	// MoveFromIPs are the source's member addresses, read from the Flux API
 	// when Patroni's configuration is rendered.
 	MoveFromIPs []string
@@ -211,6 +216,8 @@ func FromEnv() *Config {
 		ExpectedSystemID:              env("EXPECTED_POSTGRES_SYSTEM_ID", ""),
 		MoveFrom:                      env("MOVE_FROM", ""),
 		MoveFromPorts:                 env("MOVE_FROM_PORTS", ""),
+		ClientAccess:                  env("CLIENT_ACCESS", ""),
+		ClientAddresses:               env("CLIENT_ADDRESSES", ""),
 		ClusterSeedIPs:                env("CLUSTER_SEED_IPS", ""),
 		RetiredClusterIPs:             env("RETIRED_CLUSTER_IPS", ""),
 		ProxyEnabled:                  envBool("PROXY_ENABLED", true),
@@ -276,6 +283,10 @@ func (c *Config) applyKV(key, val string) {
 		c.MoveFrom = val
 	case "MOVE_FROM_PORTS":
 		c.MoveFromPorts = val
+	case "CLIENT_ACCESS":
+		c.ClientAccess = val
+	case "CLIENT_ADDRESSES":
+		c.ClientAddresses = val
 	case "CLUSTER_SEED_IPS":
 		c.ClusterSeedIPs = val
 	case "RETIRED_CLUSTER_IPS":
@@ -382,6 +393,8 @@ func (c *Config) WriteClusterEnv() error {
 		"EXPECTED_POSTGRES_SYSTEM_ID=" + shellQuoteValue(c.ExpectedSystemID),
 		"MOVE_FROM=" + shellQuoteValue(c.MoveFrom),
 		"MOVE_FROM_PORTS=" + shellQuoteValue(c.MoveFromPorts),
+		"CLIENT_ACCESS=" + shellQuoteValue(c.ClientAccess),
+		"CLIENT_ADDRESSES=" + shellQuoteValue(c.ClientAddresses),
 		"CLUSTER_SEED_IPS=" + shellQuoteValue(c.ClusterSeedIPs),
 		"RETIRED_CLUSTER_IPS=" + shellQuoteValue(c.RetiredClusterIPs),
 		"MY_NAME=" + c.MyName,
