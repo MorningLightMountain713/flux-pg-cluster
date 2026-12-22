@@ -1,0 +1,584 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David White <david@runonflux.io>
+Date: Tue, 22 Dec 2026 07:46:10 +0000
+Subject: [PATCH] Watchdogs from external drivers, with deadlines
+
+watchdog.driver can name a WatchdogBase subclass as module.Class, for a
+system that must stop PostgreSQL rather than reset the host, e.g. in a
+container. A driver that failed to activate is created again, as the process
+behind it can come back.
+
+A driver can take deadlines. Patroni then gives it the moment another member
+may become the leader, less safety_margin, counted from when the leader key
+request was sent. A deadline is a moment and not a duration, so neither a slow
+request nor a delay on the way to the watchdog extends it. A primary whose
+deadline has passed neither renews nor recreates the leader key.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/watchdog.rst           |  11 ++-
+ docs/yaml_configuration.rst |   1 +
+ patroni/ha.py               |  29 +++++++-
+ patroni/validator.py        |   1 +
+ patroni/watchdog/base.py    |  89 +++++++++++++++++++++++-
+ tests/test_ha.py            |  87 ++++++++++++++++++++++-
+ tests/test_watchdog.py      | 134 +++++++++++++++++++++++++++++++++++-
+ 7 files changed, 345 insertions(+), 7 deletions(-)
+
+diff --git a/docs/watchdog.rst b/docs/watchdog.rst
+index d941b1f0..a22a4581 100644
+--- a/docs/watchdog.rst
++++ b/docs/watchdog.rst
+@@ -21,7 +21,16 @@ Safety margin is the amount of time that Patroni reserves for time between leade
+ 
+ During demotion, once PostgreSQL has started shutting down, Patroni can disable the watchdog as soon as all user backends have exited. If there are no user backends, it can disable the watchdog without waiting for the remaining PostgreSQL shutdown work to finish.
+ 
+-Currently watchdogs are only supported using Linux watchdog device interface.
++Patroni itself supports watchdogs using the Linux watchdog device interface. Other watchdogs can be provided by an external driver.
++
++External drivers
++----------------
++
++Where resetting the whole system is not acceptable, for example in a container that shares its host with other workloads, ``watchdog.driver`` can name a class as ``module.Class``. The module must be importable by Patroni and the class must be a subclass of ``patroni.watchdog.base.WatchdogBase``. It is created with ``from_config()`` from the ``watchdog`` section without ``mode``, ``driver`` and ``safety_margin``. If it can't be loaded there is no watchdog, and with ``mode: required`` the node will not become a leader.
++
++The contract is the same as for a device: once opened, the watchdog must stop PostgreSQL if keepalives stop, also when Patroni itself is stopped or killed.
++
++A driver can also take deadlines: it sets ``takes_deadlines``, implements ``keepalive_until()`` and reports the time it expires at as ``deadline``. A primary whose deadline has passed neither renews nor recreates the leader key.
+ 
+ Setting up software watchdog on Linux
+ -------------------------------------
+diff --git a/docs/yaml_configuration.rst b/docs/yaml_configuration.rst
+index 74661385..f062c2dd 100644
+--- a/docs/yaml_configuration.rst
++++ b/docs/yaml_configuration.rst
+@@ -444,6 +444,7 @@ CTL
+ Watchdog
+ --------
+ -  **mode**: ``off``, ``automatic`` or ``required``. When ``off`` watchdog is disabled. When ``automatic`` watchdog will be used if available, but ignored if it is not. When ``required`` the node will not become a leader unless watchdog can be successfully enabled.
++-  **driver**: ``default`` for the Linux watchdog device, or an :ref:`external driver <watchdog>` as ``module.Class``, which receives the other parameters of this section. Defaults to ``default``.
+ -  **device**: Path to watchdog device. Defaults to ``/dev/watchdog``.
+ -  **safety_margin**: Number of seconds of safety margin between watchdog triggering and leader key expiration.
+ 
+diff --git a/patroni/ha.py b/patroni/ha.py
+index 13c2af6b..2815c579 100644
+--- a/patroni/ha.py
++++ b/patroni/ha.py
+@@ -254,6 +254,10 @@ class Ha(object):
+         self._leader_expiry = float('-inf')
+         self._leader_expiry_lock = RLock()
+         self._failsafe = Failsafe(patroni.dcs)
++        # When the last successful leader key acquisition or update was sent: no other member may become the leader for
++        # ttl from then. A watchdog that takes deadlines is always given the end of this cover, _covered_until().
++        self._cover = float('-inf')
++        self._cycle_start = float('-inf')
+         self._was_paused = False
+         self._synchronous_strict_mode_activated = False
+         self._leader_timeline = None
+@@ -407,14 +411,22 @@ class Ha(object):
+             ret = False
+         # SIGTERM may arrive during the DCS call. Record a successful acquisition before leaving the HA cycle.
+         self.set_is_leader(ret)
++        if ret:
++            # The key can be attached to a lease refreshed earlier in this cycle.
++            self._cover = self._cycle_start
+         self.patroni.check_shutdown()
+         # The watchdog is still armed if we were running as a primary while the leader key was missing. Don't call
+         # keepalive() otherwise, it would apply deferred config changes ignoring activation failures. A device left
+         # armed with an unsafe timeout would make enforce_primary_role() skip the activation and promote.
+         if ret and self.watchdog.is_running:
+-            self.watchdog.keepalive()
++            self.watchdog.keepalive(self._covered_until())
+         return ret
+ 
++    def _covered_until(self) -> float:
++        """The monotonic time by which PostgreSQL has to be stopped unless the cover is extended: no other member may
++        become the leader for ``ttl`` from the start of the cover, and the watchdog's ``safety_margin`` is kept."""
++        return self._cover + self.watchdog.config.timeout
++
+     def _failsafe_config(self) -> Optional[Dict[str, str]]:
+         if self.is_failsafe_mode():
+             ret = {m.name: m.api_url for m in self.cluster.members if m.api_url}
+@@ -448,6 +460,13 @@ class Ha(object):
+             except Exception:
+                 logger.exception('Exception when called state_handler.last_operation()')
+         self.patroni.check_shutdown()
++        if self.watchdog.deadline_passed:
++            # The watchdog has stopped PostgreSQL, or is about to, and another member may have been promoted: neither
++            # renew the leader key nor recreate an absent one.
++            logger.error('The watchdog deadline has passed, not updating the leader key')
++            self.set_is_leader(False)
++            return False
++        sent = time.monotonic()
+         try:
+             ret = self.dcs.update_leader(self.cluster, last_lsn, slots, self._failsafe_config())
+         except DCSError:
+@@ -456,9 +475,12 @@ class Ha(object):
+             logger.exception('Unexpected exception raised from update_leader, please report it as a BUG')
+             ret = False
+         self.set_is_leader(ret)
++        if ret:
++            # The key is valid for ttl from no earlier than the update was sent.
++            self._cover = sent
+         self.patroni.check_shutdown()
+         if ret:
+-            self.watchdog.keepalive()
++            self.watchdog.keepalive(self._covered_until())
+         return ret
+ 
+     def _disable_watchdog_unless_primary(self) -> None:
+@@ -1359,6 +1381,8 @@ class Ha(object):
+                     self.watchdog.disable()
+                     self.release_leader_key_voluntarily()
+                     return 'Not promoting self because watchdog could not be activated'
++            # Activation started a full timeout, which may end after the leader key acquired before it expires.
++            self.watchdog.keepalive_until(self._covered_until())
+ 
+             with self._async_response:
+                 if self._async_response.result is False:
+@@ -2843,6 +2867,7 @@ class Ha(object):
+ 
+     def run_cycle(self) -> str:
+         with self._async_executor:
++            self._cycle_start = time.monotonic()
+             try:
+                 info = self._run_cycle()
+                 return (self.is_paused() and 'PAUSE: ' or '') + info
+diff --git a/patroni/validator.py b/patroni/validator.py
+index d4633dae..cd9656a6 100644
+--- a/patroni/validator.py
++++ b/patroni/validator.py
+@@ -1457,6 +1457,7 @@ schema = Schema({
+     },
+     Optional("watchdog"): {
+         Optional("mode"): validate_watchdog_mode,
++        Optional("driver"): str,
+         Optional("device"): str,
+         Optional("safety_margin"): IntValidator(min=-1, expected_type=int, raise_assert=True),
+     },
+diff --git a/patroni/watchdog/base.py b/patroni/watchdog/base.py
+index 4a1a23fb..75ab3d87 100644
+--- a/patroni/watchdog/base.py
++++ b/patroni/watchdog/base.py
+@@ -1,7 +1,10 @@
+ import abc
++import importlib
++import inspect
+ import logging
+ import platform
+ import sys
++import time
+ 
+ from threading import RLock
+ from typing import Any, Callable, Dict, Optional, Union
+@@ -67,9 +70,31 @@ class WatchdogConfig(object):
+         elif platform.system() == 'Linux' and self.driver == 'default':
+             from patroni.watchdog.linux import LinuxWatchdogDevice
+             return LinuxWatchdogDevice.from_config(self.driver_config)
++        elif self.is_external:
++            return self._get_external_impl()
+         else:
+             return NullWatchdog()
+ 
++    @property
++    def is_external(self) -> bool:
++        """Whether *driver* names a class outside Patroni."""
++        return '.' in str(self.driver)
++
++    def _get_external_impl(self) -> 'WatchdogBase':
++        """Load the :class:`WatchdogBase` subclass that *driver* names as ``module.Class``.
++
++        :returns: the implementation, or :class:`NullWatchdog` if it can't be loaded, which ``required`` mode refuses.
++        """
++        module, _, name = self.driver.rpartition('.')
++        try:
++            cls = getattr(importlib.import_module(module), name)
++            if inspect.isclass(cls) and issubclass(cls, WatchdogBase):
++                return cls.from_config(self.driver_config)
++            logger.error('Watchdog driver %s is not a WatchdogBase subclass', self.driver)
++        except Exception as e:
++            logger.error('Could not load watchdog driver %s: %r', self.driver, e)
++        return NullWatchdog()
++
+     @property
+     def timeout(self) -> int:
+         if self.safety_margin == -1:
+@@ -163,6 +188,8 @@ class Watchdog(object):
+             # The device is armed if open() succeeded, but _set_timeout() failed
+             self._disable()
+             self.impl = NullWatchdog()
++            # A process behind an external driver can come back, see is_healthy.
++            self._impl_pending = self.config.is_external
+             actual_timeout = self.impl.get_timeout()
+ 
+         if self.impl.is_running and not self.impl.can_be_disabled:
+@@ -244,11 +271,22 @@ class Watchdog(object):
+         except WatchdogError as e:
+             logger.error("Error while disabling watchdog: %s", e)
+ 
++    def _feed(self, deadline: Optional[float]) -> None:
++        if deadline is not None and self.takes_deadlines:
++            self.impl.keepalive_until(deadline)
++        else:
++            self.impl.keepalive()
++
+     @synchronized
+-    def keepalive(self) -> None:
++    def keepalive(self, deadline: Optional[float] = None) -> None:
++        """Feed the watchdog and apply pending configuration changes.
++
++        :param deadline: the monotonic time a watchdog that takes deadlines has to expire at, or after its timeout if
++            that is sooner. Any other watchdog restarts its timeout.
++        """
+         try:
+             if self.active:
+-                self.impl.keepalive()
++                self._feed(deadline)
+             # In case there are any pending configuration changes apply them now.
+             if self.active and self.config != self.active_config:
+                 if not self.impl.is_running and (self._impl_pending or self.config.mode != self.active_config.mode):
+@@ -269,9 +307,40 @@ class Watchdog(object):
+                         logger.info("%s updated with %s second timeout, timing slack %s seconds",
+                                     self.impl.describe(), actual_timeout, self.config.timing_slack)
+                 self.active_config = self.config
++                self._feed(deadline)
+         except WatchdogError as e:
+             logger.error("Error while sending keepalive: %s", e)
+ 
++    @synchronized
++    def keepalive_until(self, deadline: float) -> bool:
++        """Have a running watchdog expire at *deadline* (monotonic time), or after its timeout if that is sooner.
++
++        :returns: ``True`` if the watchdog took the deadline, ``False`` if none that takes deadlines is running or it
++            failed.
++        """
++        if not self.takes_deadlines:
++            return False
++        try:
++            self.impl.keepalive_until(deadline)
++            return True
++        except WatchdogError as e:
++            logger.error("Error while sending keepalive: %s", e)
++            return False
++
++    @property
++    @synchronized
++    def takes_deadlines(self) -> bool:
++        """Whether the running watchdog can be given a deadline with :meth:`keepalive_until`."""
++        return self.active and self.impl.is_running and self.impl.takes_deadlines
++
++    @property
++    @synchronized
++    def deadline_passed(self) -> bool:
++        """Whether the deadline an active watchdog was last given has passed, so that it stopped PostgreSQL or is about
++        to."""
++        deadline = self.impl.deadline
++        return self.active and deadline is not None and time.monotonic() >= deadline
++
+     @property
+     @synchronized
+     def is_running(self) -> bool:
+@@ -296,6 +365,9 @@ class Watchdog(object):
+     def is_healthy(self) -> bool:
+         if self.config.mode != MODE_REQUIRED:
+             return True
++        if self._impl_pending and not self.active and self.config.is_external and self.config.timing_slack >= 0:
++            self.impl = self.config.get_impl()
++            self._impl_pending = False
+         return self.config.timing_slack >= 0 and not self._unsafe_timeout and self.impl.is_healthy
+ 
+ 
+@@ -303,6 +375,14 @@ class WatchdogBase(abc.ABC):
+     """A watchdog object when opened requires periodic calls to keepalive.
+     When keepalive is not called within a timeout the system will be terminated."""
+     is_null = False
++    takes_deadlines = False
++    """Whether keepalive_until() is supported."""
++
++    @property
++    def deadline(self) -> Optional[float]:
++        """The monotonic time, never later than the watchdog's own, at which it expires unless kept alive. ``None``
++        when it isn't armed or doesn't take deadlines."""
++        return None
+ 
+     @property
+     def is_running(self) -> bool:
+@@ -338,6 +418,11 @@ class WatchdogBase(abc.ABC):
+ 
+         Watchdog must be open when keepalive is called."""
+ 
++    def keepalive_until(self, deadline: float) -> None:
++        """Expire at *deadline* (monotonic time) unless kept alive again, or after the timeout if that is sooner. It is
++        a moment, not a duration, so that a delay on the way to the watchdog can't extend it."""
++        raise WatchdogError("Deadlines are not supported on {0}".format(self.describe()))
++
+     @abc.abstractmethod
+     def get_timeout(self) -> int:
+         """Returns the current keepalive timeout in effect."""
+diff --git a/tests/test_ha.py b/tests/test_ha.py
+index 425f3281..b47dd365 100644
+--- a/tests/test_ha.py
++++ b/tests/test_ha.py
+@@ -133,6 +133,19 @@ future_restart_time = datetime.datetime.now(tzutc) + datetime.timedelta(days=5)
+ postmaster_start_time = datetime.datetime.now(tzutc)
+ 
+ 
++class _Clock(object):
++    """A monotonic clock that moves only when told to, shared by every thread that reads it."""
++
++    def __init__(self, now):
++        self.now = now
++
++    def __call__(self):
++        return self.now
++
++    def sleep(self, seconds):
++        self.now += seconds
++
++
+ class MockPatroni(object):
+ 
+     received_sigterm = False
+@@ -269,6 +282,26 @@ class TestHa(PostgresInit):
+         self.assertRaises(SystemExit, self.ha.update_lock)
+         self.assertFalse(self.ha.is_leader())
+ 
++    def test_update_lock_after_watchdog_deadline(self):
++        self.ha.dcs.update_leader = Mock(return_value=True)
++        with patch.object(Watchdog, 'deadline_passed', PropertyMock(return_value=True)):
++            self.assertFalse(self.ha.update_lock())
++            self.ha.dcs.update_leader.assert_not_called()
++            self.assertFalse(self.ha.is_leader())
++        with patch.object(Watchdog, 'deadline_passed', PropertyMock(return_value=False)):
++            self.assertTrue(self.ha.update_lock())
++            self.ha.dcs.update_leader.assert_called_once()
++
++    def test_primary_not_started_after_watchdog_deadline(self):
++        self.p.is_running = false
++        self.p.name = 'leader'
++        self.p.set_role(PostgresqlRole.PRIMARY)
++        self.p.controldata = lambda: {'Database cluster state': 'in production', 'Database system identifier': SYSID}
++        self.ha.cluster = get_cluster_initialized_with_leader()
++        self.ha._async_executor.run_async = Mock(return_value=None)
++        with patch.object(Watchdog, 'deadline_passed', PropertyMock(return_value=True)):
++            self.assertNotEqual(self.ha.run_cycle(), 'starting primary after failure')
++
+     @patch.object(Postgresql, 'received_timeline', Mock(return_value=None))
+     def test_touch_member(self):
+         self.p._major_version = 110000
+@@ -541,7 +574,7 @@ class TestHa(PostgresInit):
+     def test_acquire_lock_as_primary(self):
+         with patch.object(Watchdog, 'keepalive') as mock_keepalive:
+             self.assertEqual(self.ha.run_cycle(), 'acquired session lock as a leader')
+-            mock_keepalive.assert_called_once_with()
++            mock_keepalive.assert_called_once()
+             # primary_race_backoff doesn't postpone the keepalive
+             with patch.object(global_config.__class__, 'primary_race_backoff', PropertyMock(return_value=3)):
+                 self.assertEqual(self.ha.run_cycle(), 'acquired session lock as a leader')
+@@ -810,6 +843,58 @@ class TestHa(PostgresInit):
+         self.assertEqual(self.ha.run_cycle(),
+                          'continue to run as a leader because failsafe mode is enabled and all members are accessible')
+ 
++    def test_watchdog_deadline_counts_from_the_leader_key_request(self):
++        clock = _Clock(100)
++        self.ha.watchdog.config.safety_margin = 2
++        self.ha._cycle_start = 100
++
++        def slow(*args, **kwargs):
++            clock.now += 9
++            return True
++        self.ha.dcs.update_leader = self.ha.dcs.acquire_leader_lock = slow
++        with patch('patroni.ha.time.monotonic', clock), \
++                patch.multiple(Watchdog, is_running=PropertyMock(return_value=True), keepalive=Mock()):
++            self.assertTrue(self.ha.acquire_lock())
++            Watchdog.keepalive.assert_called_once_with(128)
++            self.assertTrue(self.ha.update_lock())
++            Watchdog.keepalive.assert_called_with(109 + 28)
++            self.ha.dcs.update_leader = Mock(return_value=False)
++            self.assertFalse(self.ha.update_lock())
++            self.assertEqual(Watchdog.keepalive.call_count, 2)
++
++    def test_watchdog_activated_with_the_deadline_of_the_leader_key(self):
++        clock = _Clock(100)
++        self.ha.watchdog.config.safety_margin = 2
++        self.ha._cycle_start = 100
++
++        def slow(*args, **kwargs):
++            clock.now += 9
++            return True
++        self.ha.dcs.acquire_leader_lock = slow
++        self.p.set_role(PostgresqlRole.PRIMARY)
++        with patch('patroni.ha.time.monotonic', clock), \
++                patch.multiple(Watchdog, is_running=PropertyMock(return_value=False),
++                               activate=Mock(return_value=True), keepalive_until=Mock()):
++            self.assertTrue(self.ha.acquire_lock())
++            self.ha.enforce_primary_role('', '')
++            Watchdog.keepalive_until.assert_called_once_with(128)
++
++    def test_leader_key_counts_from_the_cycle_start(self):
++        # Its lease can have been refreshed by an earlier write of the same cycle.
++        clock = _Clock(100)
++        self.ha.watchdog.config.safety_margin = 2
++
++        def read():
++            clock.now = 104
++        self.ha.load_cluster_from_dcs = Mock(side_effect=read)
++        self.p.is_primary = false
++        self.ha.is_healthiest_node = true
++        self.ha.dcs.acquire_leader_lock = Mock(return_value=True)
++        with patch('patroni.ha.time.monotonic', clock):
++            self.ha.run_cycle()
++            self.ha.dcs.acquire_leader_lock.assert_called_once()
++            self.assertEqual(self.ha._covered_until(), 128)
++
+     def test_no_dcs_connection_primary_failsafe(self):
+         self.ha.load_cluster_from_dcs = Mock(side_effect=DCSError('Etcd is not responding properly'))
+         self.ha.cluster = get_cluster_initialized_with_leader_and_failsafe()
+diff --git a/tests/test_watchdog.py b/tests/test_watchdog.py
+index 3c4f36dc..315bdb84 100644
+--- a/tests/test_watchdog.py
++++ b/tests/test_watchdog.py
+@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch, PropertyMock
+ import patroni.watchdog.linux as linuxwd
+ 
+ from patroni.watchdog import Watchdog, WatchdogError
+-from patroni.watchdog.base import NullWatchdog
++from patroni.watchdog.base import NullWatchdog, WatchdogBase
+ from patroni.watchdog.linux import LinuxWatchdogDevice
+ 
+ 
+@@ -374,3 +374,135 @@ class TestLinuxWatchdogDevice(unittest.TestCase):
+     @patch('os.open', Mock(side_effect=OSError))
+     def test_open(self):
+         self.assertRaises(WatchdogError, self.impl.open)
++
++
++class ExternalWatchdog(WatchdogBase):
++    """An external driver that takes deadlines, on a clock of its own."""
++
++    takes_deadlines = True
++
++    @classmethod
++    def from_config(cls, config):
++        return cls(**config)
++
++    def __init__(self, device=None):
++        self.device = device
++        self.running = False
++        self.expires = None
++        self.calls = []
++
++    @property
++    def is_running(self):
++        return self.running
++
++    @property
++    def is_healthy(self):
++        return True
++
++    @property
++    def deadline(self):
++        return self.expires
++
++    def open(self):
++        self.running = True
++
++    def close(self):
++        self.running = False
++        self.expires = None
++
++    def keepalive(self):
++        self.calls.append('keepalive')
++
++    def keepalive_until(self, deadline):
++        if deadline < 0:
++            raise WatchdogError('refused')
++        self.calls.append(deadline)
++        self.expires = deadline
++
++    def get_timeout(self):
++        return 25
++
++    def has_set_timeout(self):
++        return True
++
++    def set_timeout(self, timeout):
++        pass
++
++
++class TestExternalWatchdog(unittest.TestCase):
++
++    @staticmethod
++    def _config(driver='tests.test_watchdog.ExternalWatchdog', **kwargs):
++        return {'ttl': 30, 'loop_wait': 10, 'retry_timeout': 10,
++                'watchdog': dict({'mode': 'required', 'driver': driver}, **kwargs)}
++
++    def test_driver_loaded_by_name(self):
++        watchdog = Watchdog(self._config(device='/run/x'))
++        self.assertIs(type(watchdog.impl), ExternalWatchdog)
++        self.assertEqual(watchdog.impl.device, '/run/x')
++        self.assertTrue(watchdog.activate())
++        watchdog.keepalive()
++        self.assertIn('keepalive', watchdog.impl.calls)
++
++    @patch('patroni.watchdog.base.logger.error')
++    def test_driver_not_loaded(self, mock_logger):
++        for driver, message in (('no.such.Driver', 'Could not load watchdog driver %s: %r'),
++                                ('tests.test_watchdog.Missing', 'Could not load watchdog driver %s: %r'),
++                                ('tests.test_watchdog.MockDevice',
++                                 'Watchdog driver %s is not a WatchdogBase subclass'),
++                                ('tests.test_watchdog.mock_open',
++                                 'Watchdog driver %s is not a WatchdogBase subclass')):
++            mock_logger.reset_mock()
++            self.assertRaises(SystemExit, Watchdog, self._config(driver))
++            self.assertEqual(mock_logger.call_args_list[0][0][:2], (message, driver))
++            self.assertTrue(Watchdog(self._config(driver, mode='automatic')).impl.is_null)
++        # the driver refuses its configuration
++        self.assertRaises(SystemExit, Watchdog, self._config(unknown=1))
++
++    def test_deadlines(self):
++        watchdog = Watchdog(self._config())
++        self.assertFalse(watchdog.takes_deadlines)
++        self.assertFalse(watchdog.keepalive_until(5))
++        self.assertFalse(watchdog.deadline_passed)
++        watchdog.activate()
++        self.assertTrue(watchdog.takes_deadlines)
++        self.assertTrue(watchdog.keepalive_until(105))
++        for now, passed in ((104.9, False), (105, True)):
++            with patch('time.monotonic', Mock(return_value=now)):
++                self.assertEqual(watchdog.deadline_passed, passed)
++        self.assertFalse(watchdog.keepalive_until(-1))
++        self.assertEqual(watchdog.impl.calls[-1], 105)
++        # A keepalive carries the deadline too, again after a configuration change.
++        watchdog.impl.calls = []
++        watchdog.keepalive(110)
++        self.assertEqual(watchdog.impl.calls, [110])
++        watchdog.reload_config(dict(self._config(), ttl=40))
++        watchdog.keepalive(120)
++        self.assertEqual(watchdog.impl.calls, [110, 120, 120])
++        watchdog.keepalive()
++        self.assertEqual(watchdog.impl.calls[-1], 'keepalive')
++        watchdog.disable()
++        self.assertFalse(watchdog.deadline_passed)
++        self.assertFalse(watchdog.takes_deadlines)
++
++    def test_driver_comes_back(self):
++        watchdog = Watchdog(self._config())
++        with patch.object(ExternalWatchdog, 'open', Mock(side_effect=WatchdogError('gone'))):
++            self.assertFalse(watchdog.activate())
++            with patch.object(ExternalWatchdog, 'is_healthy', False):
++                self.assertFalse(watchdog.is_healthy)
++        self.assertTrue(watchdog.is_healthy)
++        self.assertTrue(watchdog.activate())
++        self.assertTrue(watchdog.is_running)
++
++    def test_driver_without_deadlines(self):
++        watchdog = Watchdog(self._config())
++        with patch.object(ExternalWatchdog, 'takes_deadlines', False):
++            watchdog.activate()
++            self.assertFalse(watchdog.takes_deadlines)
++            self.assertFalse(watchdog.keepalive_until(5))
++            watchdog.keepalive(5)
++            self.assertEqual(watchdog.impl.calls, ['keepalive'])
++        self.assertNotIn(5, watchdog.impl.calls)
++        self.assertRaises(WatchdogError, NullWatchdog().keepalive_until, 5)
++        self.assertIsNone(NullWatchdog().deadline)

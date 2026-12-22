@@ -30,7 +30,9 @@ func runFence() {
 			func() { time.Sleep(20 * time.Millisecond) })
 	}
 	pkglog.Infof("fence: listening on %s", fenceSocket)
-	if err := fence.New(stop).Serve(l); err != nil {
+	f := fence.New(stop)
+	go f.WatchPauses(nil)
+	if err := f.Serve(l); err != nil {
 		pkglog.Fatalf("fence: %v", err)
 	}
 }

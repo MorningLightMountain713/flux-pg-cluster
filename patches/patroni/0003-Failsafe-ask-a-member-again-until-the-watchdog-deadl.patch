@@ -1,0 +1,1012 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David White <david@runonflux.io>
+Date: Tue, 22 Dec 2026 07:46:35 +0000
+Subject: [PATCH] Failsafe: ask a member again until the watchdog deadline
+
+A primary cut off from the DCS was demoted by one failed POST /failsafe.
+On a lossy link that ends a primary every member would have accepted.
+
+With a watchdog that takes deadlines, a request that fails without an answer
+is repeated while the members' last acceptance still holds, and requests are
+sent while the HA loop waits for the DCS. When every member has accepted, the
+watchdog is moved to safety_margin before any of them may race for the leader
+lock, so PostgreSQL stops in time whatever the HA loop is doing. The loop gives
+up 3 seconds earlier, to stop PostgreSQL cleanly.
+
+Without such a watchdog each member is asked once after the DCS has failed,
+as before: a cycle's DCS calls can together outlast the members' acceptance.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/dcs_failsafe_mode.rst |  11 +
+ patroni/dcs/__init__.py    |   3 +
+ patroni/dcs/etcd.py        |   4 +
+ patroni/ha.py              | 260 ++++++++++++++++++---
+ tests/test_etcd.py         |  16 ++
+ tests/test_ha.py           | 463 ++++++++++++++++++++++++++++++++++++-
+ 6 files changed, 727 insertions(+), 30 deletions(-)
+
+diff --git a/docs/dcs_failsafe_mode.rst b/docs/dcs_failsafe_mode.rst
+index e6ce363e..dc5115b5 100644
+--- a/docs/dcs_failsafe_mode.rst
++++ b/docs/dcs_failsafe_mode.rst
+@@ -58,6 +58,17 @@ F.A.Q.
+ 
+   The primary will execute the failsafe code and contact all known replicas. These replicas will use this information as an indicator that the primary is alive and will not start the leader race even if the leader lock in DCS has expired.
+ 
++- What if a request to a member fails on a slow or lossy network?
++
++  It depends on the :ref:`watchdog <watchdog>`. Without one that takes deadlines each member is asked once, after the DCS has failed, and the primary is demoted if one doesn't respond. With a watchdog that takes deadlines:
++
++  - A member that accepts a request stays out of the leader race for ``ttl`` seconds from it. When every member has accepted, the watchdog's deadline is moved to ``safety_margin`` before the end of that time, so that PostgreSQL is stopped before any of them can become the leader, whatever the HA loop is doing.
++  - A request that fails without an answer is repeated until that deadline. A refused connection is not: the member's REST API isn't running, so it can't accept.
++  - Requests are sent while the HA loop waits for the DCS: from the start of each HA cycle while the failsafe mode keeps the primary, and otherwise from the cycle's first failed DCS request (Etcd only).
++  - No request is sent while every DCS request is answered.
++
++  Every member's request takes a thread of the global pool while it is repeated. Raise ``thread_pool_size`` with more than three nodes.
++
+ - How to enable the Failsafe Mode?
+ 
+   Before enabling the ``failsafe_mode`` please make sure that Patroni version on all members is up-to-date. After that, you can use either the ``PATCH /config`` :ref:`REST API <rest_api>` or :ref:`patronictl edit-config -s failsafe_mode=true <patronictl_edit_config_parameters>`
+diff --git a/patroni/dcs/__init__.py b/patroni/dcs/__init__.py
+index ad4fc1c0..758a2d90 100644
+--- a/patroni/dcs/__init__.py
++++ b/patroni/dcs/__init__.py
+@@ -1569,6 +1569,9 @@ class AbstractDCS(ClusterSite, abc.ABC):
+         self._last_status: Dict[str, Any] = {'retain_slots': []}
+         self._last_retain_slots: Dict[str, float] = {}
+         self._last_failsafe: Optional[Dict[str, str]] = {}
++        # Called on the thread whose request to the DCS failed, before the call retries or gives up. Set by Ha; the
++        # etcd clients call it, the other DCSs never do.
++        self.request_failed: Callable[[], None] = lambda: None
+         self.event = Event()
+ 
+     @property
+diff --git a/patroni/dcs/etcd.py b/patroni/dcs/etcd.py
+index a58ca020..02698519 100644
+--- a/patroni/dcs/etcd.py
++++ b/patroni/dcs/etcd.py
+@@ -173,6 +173,8 @@ class AbstractEtcdClientWithFailover(abc.ABC, etcd.Client, StaleEtcdNodeGuard):
+         self._comparison_conditions.add('retry')
+         self._read_options.add('retry')
+         self._del_conditions.add('retry')
++        # Called on the requesting thread after each failed request; the DCS sets it.
++        self.request_failed: Callable[[], None] = lambda: None
+ 
+     def _configure_tls(self) -> None:
+         """Apply opt-in TLS verification settings for discovered HTTPS client endpoints.
+@@ -397,6 +399,7 @@ class AbstractEtcdClientWithFailover(abc.ABC, etcd.Client, StaleEtcdNodeGuard):
+                     raise etcd.EtcdWatchTimedOut("Watch timed out: {0}".format(e), cause=e)
+                 logger.error("Request to server %s failed: %r", base_uri, e)
+                 logger.info("Reconnection allowed, looking for another server.")
++                self.request_failed()
+                 if not retry:
+                     raise etcd.EtcdException('{0} {1} request failed'.format(method, path))
+                 some_request_failed = True
+@@ -649,6 +652,7 @@ class AbstractEtcd(AbstractDCS):
+                             retry_exceptions=retry_errors_cls)
+         self._ttl = int(config.get('ttl') or 30)
+         self._abstract_client = self.get_etcd_client(config, client_cls)
++        self._abstract_client.request_failed = lambda: self.request_failed()
+         self.__do_not_watch = False
+         self._has_failed = False
+ 
+diff --git a/patroni/ha.py b/patroni/ha.py
+index 2815c579..b4b0c306 100644
+--- a/patroni/ha.py
++++ b/patroni/ha.py
+@@ -9,8 +9,10 @@ import uuid
+ 
+ from contextlib import suppress
+ from enum import Enum
+-from threading import Event, RLock
+-from typing import Any, Callable, cast, Collection, Dict, List, NamedTuple, Optional, Tuple, TYPE_CHECKING, Union
++from threading import Event, get_ident, RLock
++from typing import Any, Callable, cast, Collection, Dict, List, NamedTuple, Optional, Set, Tuple, TYPE_CHECKING, Union
++
++from urllib3 import Timeout
+ 
+ from . import global_config, psycopg, thread_pool
+ from .__main__ import Patroni
+@@ -28,6 +30,12 @@ from .utils import parse_int, polling_loop, SyncCrossSiteMode, tzutc
+ 
+ logger = logging.getLogger(__name__)
+ 
++FAILSAFE_REQUEST_TIMEOUT = 2
++"""Seconds a ``POST /failsafe`` request may take to connect, and as many to read."""
++
++DEMOTE_TIME = 3
++"""Seconds before the watchdog's deadline to give up on the members in failsafe mode, for PostgreSQL to stop cleanly."""
++
+ 
+ class _MemberStatus(Tags, NamedTuple('_MemberStatus',
+                                      [('member', Member),
+@@ -106,11 +114,39 @@ class _FailsafeResponse(NamedTuple):
+     :ivar member_name: member name.
+     :ivar accepted: ``True`` if the member agrees that the current primary will continue running, ``False`` otherwise.
+     :ivar lsn: absolute position of received/replayed location in bytes.
++    :ivar answered: ``True`` if the member answered the request, ``False`` if the request failed.
+     """
+ 
+     member_name: str
+     accepted: bool
+     lsn: Optional[int]
++    answered: bool = True
++
++
++class _FailsafeRound(NamedTuple):
++    """The ``POST /failsafe`` requests of one round, one task per member on the global thread pool.
++
++    :ivar start: monotonic time the round began: a member that accepts it stays out of the leader race until ``ttl``
++        after it.
++    :ivar futures: each member's final answer, by member name.
++    :ivar stop: set to end the attempts still to come.
++    """
++
++    start: float
++    futures: Dict[str, 'concurrent.futures.Future[_FailsafeResponse]']
++    stop: Event
++
++
++def _connection_refused(e: Optional[BaseException]) -> bool:
++    """Whether *e*, or an error it wraps (``reason``, cause or context), is a refused connection."""
++    seen: Set[int] = set()
++    while e is not None and id(e) not in seen:
++        if isinstance(e, ConnectionRefusedError):
++            return True
++        seen.add(id(e))
++        reason = getattr(e, 'reason', None)
++        e = reason if isinstance(reason, BaseException) else e.__cause__ or e.__context__
++    return False
+ 
+ 
+ class Failsafe(object):
+@@ -254,10 +290,18 @@ class Ha(object):
+         self._leader_expiry = float('-inf')
+         self._leader_expiry_lock = RLock()
+         self._failsafe = Failsafe(patroni.dcs)
+-        # When the last successful leader key acquisition or update was sent: no other member may become the leader for
+-        # ttl from then. A watchdog that takes deadlines is always given the end of this cover, _covered_until().
++        # Start of the time for which no other member may become the leader: when the last successful leader key
++        # acquisition or update was sent, or the last failsafe round started that every member accepted before the
++        # cover it extends ended. A watchdog that takes deadlines is always given its end, _covered_until().
++        # Pool threads extend it, _cover_lock guards it.
+         self._cover = float('-inf')
++        self._cover_lock = RLock()
++        # The cycle's round: started at the cycle's start, or at its first failed DCS request.
++        self._failsafe_round: Optional[_FailsafeRound] = None
++        # The thread running this node's cycle, while one runs.
++        self._cycle_thread: Optional[int] = None
+         self._cycle_start = float('-inf')
++        self.dcs.request_failed = self._dcs_request_failed
+         self._was_paused = False
+         self._synchronous_strict_mode_activated = False
+         self._leader_timeline = None
+@@ -413,7 +457,7 @@ class Ha(object):
+         self.set_is_leader(ret)
+         if ret:
+             # The key can be attached to a lease refreshed earlier in this cycle.
+-            self._cover = self._cycle_start
++            self._extend_cover(self._cycle_start)
+         self.patroni.check_shutdown()
+         # The watchdog is still armed if we were running as a primary while the leader key was missing. Don't call
+         # keepalive() otherwise, it would apply deferred config changes ignoring activation failures. A device left
+@@ -477,7 +521,7 @@ class Ha(object):
+         self.set_is_leader(ret)
+         if ret:
+             # The key is valid for ttl from no earlier than the update was sent.
+-            self._cover = sent
++            self._extend_cover(sent)
+         self.patroni.check_shutdown()
+         if ret:
+             self.watchdog.keepalive(self._covered_until())
+@@ -1491,17 +1535,22 @@ class Ha(object):
+     def failsafe_is_active(self) -> bool:
+         return self._failsafe.is_active()
+ 
+-    def call_failsafe_member(self, data: Dict[str, Any], member: Member) -> _FailsafeResponse:
++    def call_failsafe_member(self, data: Dict[str, Any], member: Member,
++                             timeout: Optional[float] = None) -> _FailsafeResponse:
+         """Call ``POST /failsafe`` REST API request on provided member.
+ 
+         :param data: data to be send in the POST request.
++        :param timeout: seconds the whole request may take, with no retry. By default each attempt may take
++            ``FAILSAFE_REQUEST_TIMEOUT`` seconds to connect and as many to read, and a failed one is retried once.
+ 
+         :returns: a :class:`_FailsafeResponse` object.
+         """
+         endpoint = 'failsafe'
+         url = member.get_endpoint_url(endpoint)
++        limits: Dict[str, Any] = {'timeout': FAILSAFE_REQUEST_TIMEOUT, 'retries': 1} if timeout is None \
++            else {'timeout': Timeout(total=timeout), 'retries': False}
+         try:
+-            response = self.patroni.request(member, 'post', endpoint, data, timeout=2, retries=1)
++            response = self.patroni.request(member, 'post', endpoint, data, **limits)
+             response_data = response.data.decode('utf-8')
+             logger.info('Got response from %s %s: %s', member.name, url, response_data)
+             accepted = response.status == 200 and response_data == 'Accepted'
+@@ -1509,7 +1558,128 @@ class Ha(object):
+             return _FailsafeResponse(member.name, accepted, parse_int(response.headers.get('lsn')))
+         except Exception as e:
+             logger.warning("Request failed to %s: POST %s (%s)", member.name, url, e)
+-        return _FailsafeResponse(member.name, False, None)
++            # A refused connection is an answer: nothing listens for the member's REST API, so it cannot accept.
++            return _FailsafeResponse(member.name, False, None, _connection_refused(e))
++        return _FailsafeResponse(member.name, False, None, False)
++
++    def _failsafe_request(self) -> Optional[Tuple[Dict[str, Any], List[RemoteMember]]]:
++        """The ``POST /failsafe`` document and the members to send it to.
++
++        :returns: ``None`` if the ``/failsafe`` key is invalid or does not name this node, otherwise the document and
++            the other members of the failsafe topology.
++        """
++        failsafe = self.dcs.failsafe
++        if not isinstance(failsafe, dict) or self.state_handler.name not in failsafe:
++            return None
++        data: Dict[str, Any] = {
++            'name': self.state_handler.name,
++            'conn_url': self.state_handler.connection_string,
++            'api_url': self.patroni.api.connection_string,
++        }
++        try:
++            data['slots'] = self.state_handler.slots()
++        except Exception:
++            logger.exception('Exception when called state_handler.slots()')
++        members = [RemoteMember(name, {'api_url': url})
++                   for name, url in failsafe.items() if name != self.state_handler.name]
++        return data, members
++
++    def _ask_failsafe_member(self, data: Dict[str, Any], member: RemoteMember, deadline: Optional[float],
++                             stop: Event) -> _FailsafeResponse:
++        """Ask *member* to accept *data*; runs on the global thread pool.
++
++        Without *deadline* the member is asked once, with the default limits. With it, a request that fails without an
++        answer is repeated until then, and every attempt ends by then.
++
++        :returns: the member's last answer, or the last failed request.
++        """
++        timeout = None
++        if deadline is not None:
++            remaining = deadline - time.monotonic()
++            if remaining <= 0:
++                return _FailsafeResponse(member.name, False, None, False)
++            if remaining < 4 * FAILSAFE_REQUEST_TIMEOUT:
++                timeout = remaining
++        response = self.call_failsafe_member(data, member, timeout)
++        while deadline is not None and not response.answered and not stop.is_set() \
++                and not self.patroni.received_sigterm:
++            time.sleep(max(0.0, min(1.0, deadline - time.monotonic())))
++            remaining = deadline - time.monotonic()
++            if remaining <= 0 or stop.is_set():
++                break
++            logger.info('Asking %s again; %.1f seconds left before its answer could no longer keep the primary',
++                        member.name, remaining)
++            response = self.call_failsafe_member(data, member, remaining)
++        return response
++
++    def _submit_failsafe_round(self, data: Dict[str, Any], members: List[RemoteMember],
++                               repeat: bool) -> _FailsafeRound:
++        """Ask *members* on the global thread pool, without waiting for them.
++
++        :param repeat: ask a member again after a failed request, until PostgreSQL has to be stopped. Otherwise ask
++            once, with the default limits.
++        """
++        start = time.monotonic()
++        deadline = self._covered_until() - DEMOTE_TIME if repeat else None
++        stop = Event()
++        executor = thread_pool.get_executor()
++        futures = {member.name: executor.submit(self._ask_failsafe_member, data, member, deadline, stop)
++                   for member in members}
++
++        def accepted(_: 'concurrent.futures.Future[_FailsafeResponse]') -> None:
++            # Every member accepted before the cover ended, so each stays out of the race until this round's window
++            # ends, whatever this node decides: the watchdog now stops PostgreSQL then.
++            if all(f.done() and f.result().accepted for f in futures.values()) \
++                    and self._extend_cover(start, time.monotonic()):
++                self.watchdog.keepalive_until(self._covered_until())
++        for future in futures.values():
++            future.add_done_callback(accepted)
++        return _FailsafeRound(start, futures, stop)
++
++    def _extend_cover(self, start: float, accepted_at: Optional[float] = None) -> bool:
++        """Extend the cover to *start*: a leader key acquisition or update sent then, or a round started then that every
++        member accepted at *accepted_at*. A round accepted after the cover ended extends nothing: the members were free
++        to race in between.
++
++        :returns: ``True`` if the cover now reaches *start*.
++        """
++        with self._cover_lock:
++            if accepted_at is not None and accepted_at > self._covered_until():
++                return False
++            self._cover = max(self._cover, start)
++            return True
++
++    def _end_failsafe_round(self) -> None:
++        """Drop the round started at this cycle's start, ending its attempts still to come."""
++        if self._failsafe_round:
++            self._failsafe_round.stop.set()
++            self._failsafe_round = None
++
++    def start_failsafe_round(self, request_failed: bool = False) -> None:
++        """On a primary in failsafe mode whose watchdog takes deadlines, start this cycle's round, so that its requests,
++        and the attempts repeating a failed one, run while the HA loop waits for the DCS.
++
++        It starts with the cycle while the failsafe mode keeps the primary, and otherwise at the cycle's first failed
++        DCS request (*request_failed*). While every DCS request answers no round is sent, because a member that accepts
++        one reports failsafe as active.
++
++        Without such a watchdog nothing stops PostgreSQL when the members' acceptance runs out but this loop, and a
++        cycle's DCS calls can together outlast it. The round then starts after the DCS call has failed and each member
++        is asked once.
++        """
++        self._end_failsafe_round()
++        if not (self.watchdog.takes_deadlines and self.is_failsafe_mode() and self.is_leader()
++                and (request_failed or self._failsafe.is_active())):
++            return
++        request = self._failsafe_request()
++        if request and request[1]:
++            self._failsafe_round = self._submit_failsafe_round(request[0], request[1], repeat=True)
++
++    def _dcs_request_failed(self) -> None:
++        """A request to the DCS failed: on the thread running this node's cycle, start the cycle's round now if none
++        started, not once the call gives up. Requests of other threads (a watcher) start nothing."""
++        if self._cycle_thread == get_ident() and self._failsafe_round is None:
++            self.start_failsafe_round(request_failed=True)
+ 
+     def check_failsafe_topology(self) -> bool:
+         """Check whether we could continue to run as a primary by calling all members from the failsafe topology.
+@@ -1536,31 +1706,55 @@ class Ha(object):
+         :returns: ``True`` if all members from the ``/failsafe`` topology agree that this node could continue to
+                   run as a ``primary``, or ``False`` if some of standby nodes are not accessible or don't agree.
+         """
+-        failsafe = self.dcs.failsafe
+-        if not isinstance(failsafe, dict) or self.state_handler.name not in failsafe:
++        request = self._failsafe_request()
++        if request is None:
++            self._end_failsafe_round()
+             return False
+-        data: Dict[str, Any] = {
+-            'name': self.state_handler.name,
+-            'conn_url': self.state_handler.connection_string,
+-            'api_url': self.patroni.api.connection_string,
+-        }
+-        try:
+-            data['slots'] = self.state_handler.slots()
+-        except Exception:
+-            logger.exception('Exception when called state_handler.slots()')
+-
+-        members = [RemoteMember(name, {'api_url': url})
+-                   for name, url in failsafe.items() if name != self.state_handler.name]
++        data, members = request
+         if not members:  # A single node cluster
++            self._end_failsafe_round()
++            # Only a member in the /failsafe key may become the leader.
++            self._extend_cover(time.monotonic())
++            self.watchdog.keepalive_until(self._covered_until())
+             return True
+ 
+-        futures = [thread_pool.get_executor().submit(self.call_failsafe_member, data, member) for member in members]
+-        results = [future.result() for future in concurrent.futures.as_completed(futures)]
+-        ret = all(r.accepted for r in results)
++        failsafe_round, self._failsafe_round = self._failsafe_round, None
++        wait_until = None
++        if failsafe_round is None:
++            # The first round of an outage: no round has been accepted yet, so it is asked once, with the default
++            # limits, as soon as a DCS call has failed.
++            failsafe_round = self._submit_failsafe_round(data, members, repeat=False)
++        else:
++            # The watchdog stops PostgreSQL when the cover ends: leave the time to stop it cleanly.
++            wait_until = self._covered_until() - DEMOTE_TIME
++            if time.monotonic() >= wait_until:
++                failsafe_round.stop.set()
++                logger.warning('No time left to ask the members before any replica may race for the leader lock')
++                return False
++
++        results: Dict[str, _FailsafeResponse] = {}
++        try:
++            timeout = None if wait_until is None else wait_until - time.monotonic()
++            for future in concurrent.futures.as_completed(failsafe_round.futures.values(), timeout):
++                response = future.result()
++                results[response.member_name] = response
++                if response.answered and not response.accepted:
++                    break
++        except concurrent.futures.TimeoutError:
++            logger.warning('%s did not answer before any replica may race for the leader lock',
++                           ', '.join(name for name in failsafe_round.futures if name not in results))
++        finally:
++            failsafe_round.stop.set()
++
++        ret = all(member.name in results and results[member.name].accepted for member in members)
+         if ret:
++            self._extend_cover(failsafe_round.start)
++            # The first round of an outage can be accepted before the cover is known (no key update yet in this
++            # process): the decision moves the watchdog too.
++            self.watchdog.keepalive_until(self._covered_until())
+             # The LSN feedback will be later used to advance position of replication slots
+             # for nodes that are doing cascading replication from other nodes.
+-            self._failsafe.update_slots({r.member_name: r.lsn for r in results if r.lsn})
++            self._failsafe.update_slots({r.member_name: r.lsn for r in results.values() if r.lsn})
+         return ret
+ 
+     def is_lagging(self, wal_position: int) -> bool:
+@@ -2603,6 +2797,7 @@ class Ha(object):
+             self._new_leader_wakeup.clear()
+         try:
+             try:
++                self.start_failsafe_round()
+                 self.load_cluster_from_dcs()
+                 global_config.update(self.cluster)
+                 self.patroni.check_shutdown()
+@@ -2791,6 +2986,9 @@ class Ha(object):
+         except (psycopg.Error, PostgresConnectionException):
+             return 'Error communicating with PostgreSQL. Will try again later'
+         finally:
++            # The round lives through every DCS call of the cycle: a cluster read can succeed from a cache while the
++            # leader key update fails. The decision after a DCS error has taken it; any other end drops it.
++            self._end_failsafe_round()
+             # A safe-point exit still runs this block. Skip the routine heartbeat during shutdown; the normal
+             # shutdown path can publish the final member state after it has verified the stop.
+             if not dcs_failed and not self.patroni.received_sigterm:
+@@ -2822,7 +3020,10 @@ class Ha(object):
+                 self.set_is_leader(True)
+                 self.patroni.check_shutdown()
+                 self._failsafe.set_is_active(time.monotonic())
+-                self.watchdog.keepalive()
++                # A watchdog that takes deadlines was moved to the end of the round's window when the members accepted;
++                # a keepalive would restart its full timeout.
++                if not self.watchdog.takes_deadlines:
++                    self.watchdog.keepalive()
+                 self._sync_replication_slots(True)
+                 return 'continue to run as a leader because failsafe mode is enabled and all members are accessible'
+             # A restart can still launch a primary after the old postmaster has stopped.
+@@ -2867,6 +3068,7 @@ class Ha(object):
+ 
+     def run_cycle(self) -> str:
+         with self._async_executor:
++            self._cycle_thread = get_ident()
+             self._cycle_start = time.monotonic()
+             try:
+                 info = self._run_cycle()
+@@ -2876,6 +3078,8 @@ class Ha(object):
+             except Exception:
+                 logger.exception('Unexpected exception')
+                 return 'Unexpected exception raised, please report it as a BUG'
++            finally:
++                self._cycle_thread = None
+ 
+     def shutdown_fence(self) -> None:
+         """Finish emergency shutdown without HA locks or DCS writes.
+diff --git a/tests/test_etcd.py b/tests/test_etcd.py
+index 961ca0e8..6ad63dd3 100644
+--- a/tests/test_etcd.py
++++ b/tests/test_etcd.py
+@@ -219,6 +219,22 @@ class TestClient(unittest.TestCase):
+             self.client._read_timeout = 0.01
+             self.assertRaises(etcd.EtcdException, self.client.api_execute, '/', 'GET')
+ 
++    @patch('time.sleep', Mock())
++    @patch.object(EtcdClient, '_get_machines_list',
++                  Mock(return_value=['http://localhost:4001', 'http://localhost:2379']))
++    def test_a_failed_request_is_reported_to_the_dcs(self):
++        self.etcd.request_failed = Mock()
++        self.client._base_uri = 'http://localhost:4001'
++        rtry = Retry(deadline=10, max_delay=1, max_tries=-1, retry_exceptions=(etcd.EtcdLeaderElectionInProgress,))
++        # The request to 4001 fails and is reported before the next server answers.
++        rtry(self.client.api_execute, '/', 'POST', timeout=0, params={'retry': rtry})
++        self.etcd.request_failed.assert_called_once_with()
++        # A watch that times out has not failed.
++        self.etcd.request_failed.reset_mock()
++        self.client._machines_cache = ['http://localhost:2379']
++        self.assertRaises(etcd.EtcdWatchTimedOut, self.client.api_execute, '/timeout', 'POST', params={'wait': 'true'})
++        self.etcd.request_failed.assert_not_called()
++
+     def test_get_srv_record(self):
+         self.assertEqual(self.client.get_srv_record('_etcd-server._tcp.blabla'), [])
+         self.assertEqual(self.client.get_srv_record('_etcd-server._tcp.exception'), [])
+diff --git a/tests/test_ha.py b/tests/test_ha.py
+index b47dd365..c908d997 100644
+--- a/tests/test_ha.py
++++ b/tests/test_ha.py
+@@ -1,12 +1,15 @@
++import concurrent.futures
+ import datetime
+ import os
+ import sys
+ 
+-from threading import Event, Thread
++from threading import current_thread, Event, main_thread, Thread
+ from unittest.mock import MagicMock, Mock, mock_open, patch, PropertyMock
+ 
+ import etcd
+ 
++from urllib3.exceptions import MaxRetryError, NewConnectionError
++
+ from patroni import global_config
+ from patroni.collections import CaseInsensitiveSet
+ from patroni.config import Config
+@@ -821,6 +824,7 @@ class TestHa(PostgresInit):
+         self.assertEqual(self.ha.restart({}), (True, 'restarted successfully'))
+ 
+     @patch('patroni.ha.time.monotonic', Mock(return_value=100))
++    @patch('patroni.ha.time.sleep', Mock())
+     def test_check_failsafe_topology(self):
+         self.ha.load_cluster_from_dcs = Mock(side_effect=DCSError('Etcd is not responding properly'))
+         self.ha.cluster = get_cluster_initialized_with_leader_and_failsafe()
+@@ -834,7 +838,9 @@ class TestHa(PostgresInit):
+         self.assertEqual(self.ha.run_cycle(),
+                          'continue to run as a leader because failsafe mode is enabled and all members are accessible')
+         self.assertTrue(self.ha.failsafe_is_active())
+-        with patch.object(Postgresql, 'slots', Mock(side_effect=Exception)):
++        with patch.object(Postgresql, 'slots', Mock(side_effect=Exception)), \
++                patch('patroni.ha.time.monotonic', Mock(side_effect=lambda c=iter([100]): next(c, 130))):
++            # The members accepted the previous round at 100; at 130 ``ttl`` has passed and nobody is asked again.
+             self.ha.patroni.request = Mock(side_effect=Exception)
+             self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
+             self.assertFalse(self.ha.failsafe_is_active())
+@@ -843,6 +849,317 @@ class TestHa(PostgresInit):
+         self.assertEqual(self.ha.run_cycle(),
+                          'continue to run as a leader because failsafe mode is enabled and all members are accessible')
+ 
++    def _primary_in_failsafe(self, takes_deadlines=True):
++        """A primary cut off from the DCS, its watchdog armed with a 25 s timeout."""
++        self.ha.load_cluster_from_dcs = Mock(side_effect=DCSError('Etcd is not responding properly'))
++        self.ha.cluster = get_cluster_initialized_with_leader_and_failsafe()
++        global_config.update(self.ha.cluster)
++        self.ha.dcs._last_failsafe = self.ha.cluster.failsafe
++        self.ha.state_handler.name = self.ha.cluster.leader.name
++        self.p.set_role(PostgresqlRole.PRIMARY)
++        self.ha.watchdog.config.safety_margin = 2
++        watchdog = patch.multiple(Watchdog, takes_deadlines=PropertyMock(return_value=takes_deadlines),
++                                  keepalive_until=Mock(return_value=takes_deadlines), keepalive=Mock())
++        watchdog.start()
++        self.addCleanup(watchdog.stop)
++
++    @staticmethod
++    def _failsafe_response(data, status=200):
++        return Mock(data=data, status=status, headers={})
++
++    def _kept_in_failsafe_at(self, clock, now):
++        """The first round of an outage, accepted at *now*: the primary keeps running in failsafe mode."""
++        clock.now = now
++        self.ha.patroni.request = Mock(return_value=self._failsafe_response(b'Accepted'))
++        self.assertEqual(self.ha.run_cycle(), 'continue to run as a leader because failsafe mode is enabled '
++                                              'and all members are accessible')
++
++    def test_failsafe_round_starts_before_the_dcs_read(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            clock.now = 110
++            started = []
++
++            def dcs_read():
++                started.append(self.ha._failsafe_round is not None)
++                raise DCSError('Etcd is not responding properly')
++            self.ha.load_cluster_from_dcs = Mock(side_effect=dcs_read)
++            self.assertEqual(self.ha.run_cycle(), 'continue to run as a leader because failsafe mode is enabled '
++                                                  'and all members are accessible')
++            self.assertEqual(started, [True])
++
++    def test_failsafe_asks_again_on_the_thread_pool_and_keeps_the_primary(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        sleepers = []
++
++        def sleep(seconds):
++            sleepers.append(current_thread())
++            clock.sleep(seconds)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            clock.now = 110
++            self.ha.patroni.request = Mock(side_effect=[Exception('Remote end closed connection'),
++                                                        self._failsafe_response(b'Accepted')])
++            self.assertEqual(self.ha.run_cycle(), 'continue to run as a leader because failsafe mode is enabled '
++                                                  'and all members are accessible')
++            self.assertEqual(self.ha.patroni.request.call_count, 2)
++            # The repeated attempt ends with the time to stop PostgreSQL before the watchdog does, connection included,
++            # and no attempt of its own is repeated.
++            self.assertEqual(self.ha.patroni.request.call_args[1]['timeout'].total, 100 + 28 - 3 - 111)
++            self.assertIs(self.ha.patroni.request.call_args[1]['retries'], False)
++        self.assertTrue(sleepers)
++        self.assertNotIn(main_thread(), sleepers)
++
++    def test_failsafe_round_carries_the_decision_when_the_leader_update_fails(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            clock.now = 110
++            # The cluster is read from a cache (etcd3's watch); the DCS call that fails is the leader key update,
++            # while the round asks a member again.
++            self.ha.load_cluster_from_dcs = Mock()
++            self.ha.patroni.request = Mock(side_effect=[Exception('Remote end closed connection'),
++                                                        self._failsafe_response(b'Accepted')])
++            rounds = []
++
++            def leader_update_fails(*args):
++                rounds.append(self.ha._failsafe_round)
++                if self.ha._failsafe_round:
++                    concurrent.futures.wait(self.ha._failsafe_round.futures.values())
++                raise DCSError('Etcd is not responding properly')
++            with patch.object(self.ha, 'update_lock', Mock(side_effect=leader_update_fails)):
++                self.assertEqual(self.ha.run_cycle(), 'continue to run as a leader because failsafe mode is enabled '
++                                                      'and all members are accessible')
++            self.assertIsNotNone(rounds[0])
++            self.assertEqual(self.ha.patroni.request.call_count, 2)
++            self.assertIs(self.ha.patroni.request.call_args[1]['retries'], False)
++            self.assertIsNone(self.ha._failsafe_round)
++
++    def test_failsafe_round_every_member_accepted_moves_the_watchdog(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            # ttl less the margin from the round's start; the watchdog's own timeout does not shorten it.
++            Watchdog.keepalive_until.assert_called_with(128)
++            Watchdog.keepalive.assert_not_called()
++            Watchdog.keepalive_until.reset_mock()
++            # A round a member rejects does not move the watchdog.
++            self.ha.patroni.request = Mock(return_value=self._failsafe_response(b'Running as a leader', 500))
++            clock.now = 110
++            self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
++            Watchdog.keepalive_until.assert_not_called()
++
++    def test_failsafe_asks_again_until_the_watchdog_deadline(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            clock.now = 105
++            self.ha.patroni.request = Mock(side_effect=[Exception('Remote end closed connection'),
++                                                        self._failsafe_response(b'Accepted')])
++            self.assertEqual(self.ha.run_cycle(), 'continue to run as a leader because failsafe mode is enabled '
++                                                  'and all members are accessible')
++            # The watchdog stops PostgreSQL at 100 + 28 unless this round is accepted: the attempt asked at 106 ends
++            # by then (without a fence, by 105 + 28 - retry_timeout).
++            self.assertEqual(self.ha.patroni.request.call_args[1]['timeout'].total, 100 + 28 - 3 - 106)
++
++    def test_failsafe_round_accepted_after_the_cover_ended_counts_for_nothing(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            Watchdog.keepalive_until.reset_mock()
++            # The round at 100 covers until 100 + 30 - 2. The next round is accepted only at 129: the members were
++            # free to race in between, so it extends nothing and does not move the watchdog, and a decision at 130 asks
++            # nobody.
++            clock.now = 125
++
++            def late_answer(*args, **kwargs):
++                clock.now = 129
++                return self._failsafe_response(b'Accepted')
++            self.ha.patroni.request = Mock(side_effect=late_answer)
++
++            def slow_dcs_read():
++                concurrent.futures.wait(self.ha._failsafe_round.futures.values())
++                clock.now = 130
++                raise DCSError('Etcd is not responding properly')
++            self.ha.load_cluster_from_dcs = Mock(side_effect=slow_dcs_read)
++            self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
++            Watchdog.keepalive_until.assert_not_called()
++
++    def test_failsafe_decision_counts_the_round_accepted_beside_its_dcs_read(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            # The round started at 110 is accepted at once: the members are covered until 110 + 30 - 2 and the
++            # fence is moved there. The DCS read then takes until 129, past the cover of the round at 100.
++            clock.now = 110
++
++            def slow_dcs_read():
++                concurrent.futures.wait(self.ha._failsafe_round.futures.values())
++                clock.now = 129
++                raise DCSError('Etcd is not responding properly')
++            self.ha.load_cluster_from_dcs = Mock(side_effect=slow_dcs_read)
++            self.assertEqual(self.ha.run_cycle(), 'continue to run as a leader because failsafe mode is enabled '
++                                                  'and all members are accessible')
++
++    def _first_cycle_whose_leader_update_fails(self, request_failed_on, after=lambda: None):
++        """The outage's first cycle: the key was updated at 100, the cluster read at 105 comes from a cache, and the
++        leader key update's first request fails at 106 on the thread *request_failed_on* gives; the update gives up
++        at 117. The first member request fails, the second is accepted. *after* runs once the cycle has ended, at
++        117. Returns the run_cycle result and whether a round had started when the request failed."""
++        self._primary_in_failsafe()
++        self.ha._cover = 100
++        clock = _Clock(105)
++        self.ha.load_cluster_from_dcs = Mock()
++        self.ha.patroni.request = Mock(side_effect=[Exception('The handshake operation timed out'),
++                                                    self._failsafe_response(b'Accepted'),
++                                                    self._failsafe_response(b'Accepted')])
++        started = []
++
++        def leader_update_fails(*args):
++            clock.now = 106
++            request_failed_on(self.ha.dcs.request_failed)
++            started.append(self.ha._failsafe_round is not None)
++            if self.ha._failsafe_round:
++                concurrent.futures.wait(self.ha._failsafe_round.futures.values())
++            clock.now = 117
++            raise DCSError('Etcd is not responding properly')
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep), \
++                patch.object(self.ha, 'update_lock', Mock(side_effect=leader_update_fails)):
++            clock.now = 100
++            self.ha.set_is_leader(True)
++            clock.now = 105
++            result = self.ha.run_cycle()
++            after()
++            return result, started
++
++    def test_failsafe_round_does_not_start_while_the_dcs_answers(self):
++        self._primary_in_failsafe()
++        started = []
++        self.ha.load_cluster_from_dcs = Mock(side_effect=lambda: started.append(self.ha._failsafe_round))
++        self.ha.patroni.request = Mock()
++        self.ha.set_is_leader(True)
++        for _ in range(2):
++            self.ha.run_cycle()
++        self.assertEqual(started, [None, None])
++        self.ha.patroni.request.assert_not_called()
++
++    def test_failsafe_round_starts_at_the_first_failed_dcs_request(self):
++        result, started = self._first_cycle_whose_leader_update_fails(lambda listener: listener())
++        self.assertEqual(started, [True])
++        # The member whose request failed is asked again while the key's cover lasts, and accepts.
++        self.assertEqual(result, 'continue to run as a leader because failsafe mode is enabled '
++                                 'and all members are accessible')
++
++    def test_failsafe_round_is_kept_through_the_cycles_later_failed_requests(self):
++        rounds = []
++
++        def failed_twice(listener):
++            listener()
++            rounds.append(self.ha._failsafe_round)
++            listener()
++            rounds.append(self.ha._failsafe_round)
++        result, started = self._first_cycle_whose_leader_update_fails(failed_twice)
++        self.assertIsNotNone(rounds[0])
++        self.assertIs(rounds[1], rounds[0])
++
++    def test_failsafe_round_does_not_start_at_a_request_failed_between_cycles(self):
++        def between_cycles():
++            # The node still holds the key (updated at 100): only the cycle's end keeps a round from starting.
++            self.assertTrue(self.ha.is_leader())
++            self.ha.dcs.request_failed()
++        self._first_cycle_whose_leader_update_fails(lambda listener: listener(), between_cycles)
++        self.assertIsNone(self.ha._failsafe_round)
++
++    def test_failsafe_round_does_not_start_at_a_request_failed_on_another_thread(self):
++        def on_another_thread(listener):
++            thread = Thread(target=listener)
++            thread.start()
++            thread.join()
++        result, started = self._first_cycle_whose_leader_update_fails(on_another_thread)
++        self.assertEqual(started, [False])
++        self.assertEqual(result, 'demoted self because DCS is not accessible and I was a leader')
++
++    def test_failsafe_round_ends_when_the_dcs_answers(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            clock.now = 110
++            rounds = []
++
++            def dcs_answers():
++                rounds.append(self.ha._failsafe_round)
++            self.ha.load_cluster_from_dcs = Mock(side_effect=dcs_answers)
++            self.ha.run_cycle()
++            self.assertTrue(rounds[0].stop.is_set())
++            self.assertIsNone(self.ha._failsafe_round)
++
++    def test_failsafe_does_not_ask_again_a_member_that_refused(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            clock.now = 110
++            self.ha.patroni.request = Mock(return_value=self._failsafe_response(b'Running as a leader', 500))
++            self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
++            self.assertEqual(self.ha.patroni.request.call_count, 1)
++
++    def test_failsafe_does_not_ask_again_a_member_whose_connection_was_refused(self):
++        self._primary_in_failsafe()
++        try:
++            raise ConnectionRefusedError(111, 'Connection refused')
++        except ConnectionRefusedError as refused:
++            try:
++                raise NewConnectionError(None, 'Failed to establish a new connection') from refused
++            except NewConnectionError as new:
++                error = MaxRetryError(None, '/failsafe', new)
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            clock.now = 110
++            self.ha.patroni.request = Mock(side_effect=error)
++            self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
++            self.assertEqual(self.ha.patroni.request.call_count, 1)
++
++    def test_failsafe_first_round_of_an_outage_is_not_repeated(self):
++        self._primary_in_failsafe()
++        # A round accepted 5 s ago, in an earlier outage that ended when the DCS came back.
++        self.ha._cover = 95
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self.ha.patroni.request = Mock(side_effect=Exception('Remote end closed connection'))
++            self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
++            self.assertEqual(self.ha.patroni.request.call_count, 1)
++
++    def test_failsafe_without_deadlines_asks_once_after_the_dcs_call(self):
++        self._primary_in_failsafe(takes_deadlines=False)
++        clock = _Clock(100)
++        started = []
++
++        def dcs_down():
++            self.ha.dcs.request_failed()
++            started.append(self.ha._failsafe_round is not None)
++            raise DCSError('Etcd is not responding properly')
++        self.ha.load_cluster_from_dcs = Mock(side_effect=dcs_down)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            for now in (100, 110, 135):
++                self._kept_in_failsafe_at(clock, now)
++                self.assertEqual(self.ha.patroni.request.call_args[1], {'timeout': 2, 'retries': 1})
++            self.assertEqual(Watchdog.keepalive.call_count, 3)
++            clock.now = 145
++            self.ha.patroni.request = Mock(side_effect=Exception('Remote end closed connection'))
++            self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
++            self.assertEqual(self.ha.patroni.request.call_count, 1)
++        self.assertEqual(started, [False] * 4)
++
+     def test_watchdog_deadline_counts_from_the_leader_key_request(self):
+         clock = _Clock(100)
+         self.ha.watchdog.config.safety_margin = 2
+@@ -895,6 +1212,148 @@ class TestHa(PostgresInit):
+             self.ha.dcs.acquire_leader_lock.assert_called_once()
+             self.assertEqual(self.ha._covered_until(), 128)
+ 
++    def test_failsafe_single_member_moves_the_watchdog(self):
++        self._primary_in_failsafe()
++        self.ha.dcs._last_failsafe = {self.ha.state_handler.name: ''}
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock):
++            for clock.now in (100, 120, 140):
++                self.assertEqual(self.ha.run_cycle(), 'continue to run as a leader because failsafe mode is enabled '
++                                                      'and all members are accessible')
++                Watchdog.keepalive_until.assert_called_with(clock.now + 28)
++
++    def test_failsafe_leaves_the_time_to_demote_before_the_watchdog(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self._kept_in_failsafe_at(clock, 100)
++            self.ha.patroni.request = Mock(side_effect=Exception('Read timed out'))
++            clock.now = 105
++            self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
++            self.assertEqual(clock.now, 125)
++            Watchdog.keepalive_until.assert_called_with(128)
++
++    def test_failsafe_round_older_than_the_leader_key_keeps_the_deadline(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        with patch('patroni.ha.time.monotonic', clock):
++            self.ha._cover = 90
++            answer = Event()
++
++            def request(*args, **kwargs):
++                answer.wait(5)
++                return self._failsafe_response(b'Accepted')
++            self.ha.patroni.request = request
++            failsafe_round = self.ha._submit_failsafe_round({}, self.ha._failsafe_request()[1], True)
++            self.ha._extend_cover(105)
++            moved = Event()
++            Watchdog.keepalive_until.side_effect = lambda deadline: moved.set()
++            answer.set()
++            concurrent.futures.wait(failsafe_round.futures.values())
++            self.assertTrue(moved.wait(5))
++            Watchdog.keepalive_until.assert_called_once_with(133)
++
++    def _two_slow_dcs_calls(self, takes_deadlines):
++        """Two cycles whose read succeeds late and whose leader key update then fails, each call within its own
++        retry_timeout. The members accept in the first cycle and can't be reached in the second.
++
++        :returns: when they last accepted and when the second cycle decided.
++        """
++        self._primary_in_failsafe(takes_deadlines)
++        clock = _Clock(100)
++        accepted = []
++        reachable = [True]
++
++        def request(*args, **kwargs):
++            if not reachable[0]:
++                raise Exception('Connection timed out')
++            accepted.append(clock.now)
++            return self._failsafe_response(b'Accepted')
++        self.ha.patroni.request = request
++
++        def slow_read():
++            if self.ha._failsafe_round and reachable[0]:
++                concurrent.futures.wait(self.ha._failsafe_round.futures.values())
++            clock.now += 9
++
++        def slow_update(*args, **kwargs):
++            clock.now += 9
++            raise DCSError('Etcd is not responding properly')
++        self.ha.load_cluster_from_dcs = slow_read
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', Mock()), \
++                patch.object(self.ha, 'update_lock', slow_update):
++            self.ha.set_is_leader(True)
++            self.ha._cover = 100
++            self.ha._failsafe.set_is_active(100)
++            kept = 'continue to run as a leader because failsafe mode is enabled and all members are accessible'
++            self.assertEqual(self.ha.run_cycle(), kept)
++            reachable[0] = False
++            self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
++        return max(accepted), clock.now
++
++    def test_failsafe_acceptance_moves_the_watchdog_before_the_decision(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        moved = Event()
++
++        def slow_read():
++            # The HA loop still waits for the DCS when the last member accepts.
++            self.assertTrue(moved.wait(5))
++            Watchdog.keepalive_until.assert_called_with(128)
++            raise DCSError('Etcd is not responding properly')
++        self.ha.load_cluster_from_dcs = Mock(side_effect=slow_read)
++        self.ha.patroni.request = Mock(return_value=self._failsafe_response(b'Accepted'))
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self.ha.set_is_leader(True)
++            self.ha._cover = 90
++            self.ha._failsafe.set_is_active(100)
++            Watchdog.keepalive_until.side_effect = lambda deadline: moved.set()
++            self.ha.run_cycle()
++        self.ha.load_cluster_from_dcs.assert_called_once()
++        self.assertTrue(moved.is_set())
++
++    def test_failsafe_member_that_never_answers(self):
++        self._primary_in_failsafe()
++        clock = _Clock(100)
++        release = Event()
++
++        def request(*args, **kwargs):
++            release.wait(5)
++            raise Exception('Read timed out')
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep), \
++                patch('concurrent.futures.as_completed', Mock(side_effect=concurrent.futures.TimeoutError)):
++            self.ha.patroni.request = request
++            self.ha.set_is_leader(True)
++            self.ha._cover = 100
++            self.ha._failsafe.set_is_active(100)
++            self.assertEqual(self.ha.run_cycle(), 'demoted self because DCS is not accessible and I was a leader')
++            release.set()
++
++    def test_failsafe_round_past_its_deadline_asks_nobody(self):
++        self._primary_in_failsafe()
++        self.ha.patroni.request = Mock()
++        with patch('patroni.ha.time.monotonic', _Clock(100)):
++            response = self.ha._ask_failsafe_member({}, self.ha.cluster.members[0], 100, Event())
++        self.assertEqual((response.accepted, response.answered), (False, False))
++        self.ha.patroni.request.assert_not_called()
++        clock = _Clock(100)
++        self.ha.patroni.request.side_effect = Exception('Read timed out')
++        with patch('patroni.ha.time.monotonic', clock), patch('patroni.ha.time.sleep', clock.sleep):
++            self.ha._ask_failsafe_member({}, self.ha.cluster.members[0], 101, Event())
++        self.ha.patroni.request.assert_called_once()
++
++    def test_failsafe_two_slow_dcs_calls_with_a_deadline(self):
++        accepted, decided = self._two_slow_dcs_calls(True)
++        # The members may race before this loop decides: the watchdog was told to stop PostgreSQL earlier.
++        self.assertGreater(decided, accepted + self.ha.dcs.ttl)
++        self.assertEqual(Watchdog.keepalive_until.call_args[0], (accepted + self.ha.dcs.ttl - 2,))
++        Watchdog.keepalive.assert_not_called()
++
++    def test_failsafe_two_slow_dcs_calls_without_deadlines(self):
++        accepted, decided = self._two_slow_dcs_calls(False)
++        # The members accepted after the first cycle's DCS calls, so this loop decides before they may race.
++        self.assertLess(decided, accepted + self.ha.dcs.ttl)
++
+     def test_no_dcs_connection_primary_failsafe(self):
+         self.ha.load_cluster_from_dcs = Mock(side_effect=DCSError('Etcd is not responding properly'))
+         self.ha.cluster = get_cluster_initialized_with_leader_and_failsafe()

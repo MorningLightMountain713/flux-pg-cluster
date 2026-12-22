@@ -10,18 +10,20 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=
 FROM ubuntu:24.04 AS pythonbuild
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-venv ca-certificates patch \
+    python3 python3-venv ca-certificates git \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements-runtime.txt /tmp/requirements-runtime.txt
 COPY patches/patroni /tmp/patroni-patches
+COPY patroni-drivers /tmp/patroni-drivers
 # Patches to the pinned Patroni apply exactly or fail the build.
 RUN python3 -m venv /opt/patroni \
     && /opt/patroni/bin/python -m pip install --no-cache-dir --upgrade pip==26.2.0 \
     && /opt/patroni/bin/python -m pip install --no-cache-dir --require-hashes -r /tmp/requirements-runtime.txt \
     && /opt/patroni/bin/python -m pip check \
     && site=$(/opt/patroni/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])') \
-    && for p in /tmp/patroni-patches/*.patch; do patch -d "$site" -p1 --forward --fuzz=0 < "$p"; done \
-    && /opt/patroni/bin/python -m compileall -q "$site/patroni" \
+    && cd "$site" && git apply --include="patroni/*" /tmp/patroni-patches/*.patch \
+    && cp /tmp/patroni-drivers/*.py "$site/" \
+    && /opt/patroni/bin/python -m compileall -q "$site/patroni" "$site/flux_fence.py" \
     && /opt/patroni/bin/python -m pip uninstall -y pip setuptools wheel
 
 FROM ubuntu:24.04

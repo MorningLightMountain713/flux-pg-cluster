@@ -38,7 +38,7 @@ CELLS = {
 
 def _patroni_patched(cluster) -> bool:
     out = cluster._container(next(iter(BASE_NODES))).exec_run(
-        ["sh", "-c", "grep -l failsafe_margin /opt/patroni/lib/python3*/site-packages/patroni/global_config.py "
+        ["sh", "-c", "grep -l start_failsafe_round /opt/patroni/lib/python3*/site-packages/patroni/ha.py "
                      "|| true"]).output.decode(errors="replace")
     return bool(out.strip())
 

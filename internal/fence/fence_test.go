@@ -21,9 +21,14 @@ func counting() (*Fence, *atomic.Int32) {
 	return New(func() (int, error) { n.Add(1); return 0, nil }), &n
 }
 
+// at is a command with a deadline d from now.
+func at(command string, d time.Duration) string {
+	return fmt.Sprintf("%s %.6f", command, (Monotonic() + d).Seconds())
+}
+
 func TestArmedFenceFiresOnceAtItsDeadline(t *testing.T) {
 	f, fired := counting()
-	f.Arm(3 * tick)
+	f.Arm(3*tick, Monotonic()+3*tick)
 	time.Sleep(2 * tick)
 	if fired.Load() != 0 {
 		t.Fatal("fired before its deadline")
@@ -39,10 +44,10 @@ func TestArmedFenceFiresOnceAtItsDeadline(t *testing.T) {
 
 func TestKeepaliveMovesTheDeadline(t *testing.T) {
 	f, fired := counting()
-	f.Arm(3 * tick)
+	f.Arm(3*tick, Monotonic()+3*tick)
 	for i := 0; i < 4; i++ {
 		time.Sleep(2 * tick)
-		f.Keepalive(0)
+		f.Keepalive(Monotonic() + time.Hour)
 	}
 	if fired.Load() != 0 {
 		t.Fatal("fired although kept alive")
@@ -55,8 +60,8 @@ func TestKeepaliveMovesTheDeadline(t *testing.T) {
 
 func TestKeepaliveWithAShorterDeadlineFiresAtIt(t *testing.T) {
 	f, fired := counting()
-	f.Arm(100 * tick)
-	f.Keepalive(2 * tick)
+	f.Arm(100*tick, Monotonic()+100*tick)
+	f.Keepalive(Monotonic() + 2*tick)
 	time.Sleep(4 * tick)
 	if fired.Load() != 1 {
 		t.Fatalf("fired %d times by the keepalive's deadline, want 1", fired.Load())
@@ -65,8 +70,8 @@ func TestKeepaliveWithAShorterDeadlineFiresAtIt(t *testing.T) {
 
 func TestKeepaliveDeadlineNeverExceedsTheTimeout(t *testing.T) {
 	f, fired := counting()
-	f.Arm(2 * tick)
-	f.Keepalive(100 * tick)
+	f.Arm(2*tick, Monotonic()+2*tick)
+	f.Keepalive(Monotonic() + 100*tick)
 	time.Sleep(4 * tick)
 	if fired.Load() != 1 {
 		t.Fatalf("fired %d times by the timeout, want 1", fired.Load())
@@ -75,9 +80,9 @@ func TestKeepaliveDeadlineNeverExceedsTheTimeout(t *testing.T) {
 
 func TestDisarmedFenceNeverFiresAndAKeepaliveDoesNotArmIt(t *testing.T) {
 	f, fired := counting()
-	f.Arm(2 * tick)
+	f.Arm(2*tick, Monotonic()+2*tick)
 	f.Disarm()
-	f.Keepalive(tick)
+	f.Keepalive(Monotonic() + tick)
 	time.Sleep(4 * tick)
 	if fired.Load() != 0 {
 		t.Fatal("a disarmed fence fired")
@@ -89,12 +94,12 @@ func TestDisarmedFenceNeverFiresAndAKeepaliveDoesNotArmIt(t *testing.T) {
 
 func TestAKeepaliveToAFenceThatIsNotArmedIsRefused(t *testing.T) {
 	f, fired := counting()
-	if got := f.Handle("ping"); got != "error disarmed" {
+	if got := f.Handle("ping 5"); got != "error disarmed" {
 		t.Fatalf("ping to a disarmed fence answered %q, want error disarmed", got)
 	}
-	f.Arm(2 * tick)
+	f.Arm(2*tick, Monotonic()+2*tick)
 	time.Sleep(4 * tick)
-	for _, line := range []string{"ping", "ping 5"} {
+	for _, line := range []string{"ping 5", at("ping", time.Hour)} {
 		if got := f.Handle(line); got != "error fired" {
 			t.Errorf("%q to a fired fence answered %q, want error fired", line, got)
 		}
@@ -102,14 +107,46 @@ func TestAKeepaliveToAFenceThatIsNotArmedIsRefused(t *testing.T) {
 	if fired.Load() != 1 || f.Status() != "fired" {
 		t.Fatalf("fired %d times, status %q: a refused keepalive must change nothing", fired.Load(), f.Status())
 	}
-	if got := f.Handle("arm 1"); !strings.HasPrefix(got, "ok ") || f.Status() == "fired" {
+	if got := f.Handle(at("arm 1", time.Second)); !strings.HasPrefix(got, "ok ") || f.Status() == "fired" {
 		t.Fatalf("arm after a fire answered %q, status %q: the keeper arms it again", got, f.Status())
+	}
+}
+
+func TestSetTimeoutNeverMovesADeadlineLater(t *testing.T) {
+	f, fired := counting()
+	f.Arm(100*tick, Monotonic()+2*tick)
+	f.SetTimeout(50 * tick)
+	time.Sleep(4 * tick)
+	if fired.Load() != 1 {
+		t.Fatalf("fired %d times by the deadline, want 1: a new timeout says nothing about the cover", fired.Load())
+	}
+}
+
+func TestACommandThatArrivesLateKeepsItsDeadline(t *testing.T) {
+	f, fired := counting()
+	f.Arm(100*tick, Monotonic()+100*tick)
+	ping := at("ping", 3*tick)
+	time.Sleep(2 * tick) // the keeper hangs before it sends the command
+	f.Handle(ping)
+	time.Sleep(2 * tick)
+	if fired.Load() != 1 {
+		t.Fatalf("fired %d times by the deadline its keeper meant, want 1", fired.Load())
+	}
+}
+
+func TestADeadlineThatHasPassedFiresAtOnce(t *testing.T) {
+	f, fired := counting()
+	f.Arm(100*tick, Monotonic()+100*tick)
+	f.Handle(at("ping", -tick))
+	time.Sleep(tick)
+	if fired.Load() != 1 {
+		t.Fatalf("fired %d times, want 1", fired.Load())
 	}
 }
 
 func TestSetTimeoutMovesAnArmedDeadline(t *testing.T) {
 	f, fired := counting()
-	f.Arm(100 * tick)
+	f.Arm(100*tick, Monotonic()+100*tick)
 	f.SetTimeout(2 * tick)
 	time.Sleep(4 * tick)
 	if fired.Load() != 1 {
@@ -154,7 +191,7 @@ func send(t *testing.T, c net.Conn, r *bufio.Reader, line string) string {
 func TestAConnectionClosedWithoutVLeavesTheFenceArmed(t *testing.T) {
 	f, fired := counting()
 	c, r := dial(t, f)
-	if got := send(t, c, r, "arm 0.12"); got != "ok 0.12" {
+	if got := send(t, c, r, at("arm 0.12", time.Second)); got != "ok 0.12" {
 		t.Fatalf("arm answered %q", got)
 	}
 	c.Close()
@@ -167,8 +204,8 @@ func TestAConnectionClosedWithoutVLeavesTheFenceArmed(t *testing.T) {
 func TestVDisarmsOverTheSocket(t *testing.T) {
 	f, fired := counting()
 	c, r := dial(t, f)
-	send(t, c, r, "arm 0.08")
-	if got := send(t, c, r, "ping 0.04"); got != "ok 0.08" {
+	send(t, c, r, at("arm 0.08", time.Second))
+	if got := send(t, c, r, at("ping", tick)); got != "ok 0.08" {
 		t.Fatalf("ping answered %q", got)
 	}
 	if got := send(t, c, r, "V"); got != "ok" {
@@ -183,7 +220,8 @@ func TestVDisarmsOverTheSocket(t *testing.T) {
 
 func TestBadCommandsAreRefused(t *testing.T) {
 	f, _ := counting()
-	for _, line := range []string{"", "arm", "arm -1", "arm x", "ping 0", "reboot"} {
+	for _, line := range []string{"", "arm", "arm 1", "arm -1 5", "arm x 5", "arm 1 5 9", "ping", "ping 0", "ping inf",
+		"ping nan", "ping 1e300", "timeout", "V 1", "reboot"} {
 		if got := f.Handle(line); !strings.HasPrefix(got, "error ") {
 			t.Errorf("%q answered %q, want an error", line, got)
 		}
@@ -305,14 +343,35 @@ func TestListProcessesSkipsExitedProcesses(t *testing.T) {
 
 func TestATimerForAnEarlierDeadlineDoesNothing(t *testing.T) {
 	f, fired := counting()
-	f.Arm(100 * tick)
+	f.Arm(100*tick, Monotonic()+100*tick)
 	f.mu.Lock()
 	stale := f.generation
 	f.mu.Unlock()
-	f.Keepalive(0)
+	f.Keepalive(Monotonic() + time.Hour)
 	// The earlier deadline's timer had already started when the keepalive came.
 	f.expire(stale)
 	if fired.Load() != 0 {
 		t.Fatal("a timer for an earlier deadline fired the fence")
+	}
+}
+
+func TestStopFiresAnArmedFenceOnly(t *testing.T) {
+	f, fired := counting()
+	c, _ := dial(t, f)
+	path := c.RemoteAddr().String()
+	c.Close()
+	if err := Stop(path); err == nil || err.Error() != "error disarmed" || fired.Load() != 0 {
+		t.Fatalf("a disarmed fence: %v, fired %d times", err, fired.Load())
+	}
+	f.Arm(100*tick, Monotonic()+100*tick)
+	if err := Stop(path); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(tick)
+	if fired.Load() != 1 || f.Status() != "fired" {
+		t.Fatalf("fired %d times, status %q", fired.Load(), f.Status())
+	}
+	if err := Stop(path + "-none"); err == nil {
+		t.Fatal("no fence, no error")
 	}
 }

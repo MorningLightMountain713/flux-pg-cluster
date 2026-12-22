@@ -1,18 +1,24 @@
 // Package fence stops PostgreSQL in this container when its keeper stops
 // renewing a deadline: the container-scoped watchdog Patroni drives through
-// its "fence" watchdog driver.
+// patroni-drivers/flux_fence.py.
 //
 // Protocol, one line per command over a Unix socket, each answered with one
 // line:
 //
-//	arm <seconds>      arm with this timeout; the deadline is now + timeout
-//	timeout <seconds>  set the timeout; an armed fence's deadline moves to now + timeout
-//	ping               an armed fence's deadline moves to now + timeout
-//	ping <seconds>     an armed fence's deadline moves to now + min(seconds, timeout)
-//	                   (a fence that is not armed answers "error fired" or
-//	                   "error disarmed": its keeper arms it again)
-//	V                  disarm
+//	arm <seconds> <deadline>  arm with this timeout and deadline
+//	timeout <seconds>         set the timeout; an armed fence's deadline moves
+//	                          only to an earlier one
+//	ping <deadline>           move an armed fence's deadline (a fence that is not
+//	                          armed answers "error fired" or "error disarmed":
+//	                          its keeper arms it again)
+//	stop                      fire an armed fence now: another member replaced
+//	                          this primary
+//	V                         disarm
 //	status             "armed <seconds left>", "disarmed" or "fired"
+//
+// A deadline is a moment of CLOCK_MONOTONIC in seconds, not a time from now, so
+// a command that arrives late cannot move it past what its keeper meant. It is
+// never later than the timeout from the command's arrival.
 //
 // arm, timeout and an accepted ping answer "ok <timeout>". A connection that closes
 // without V leaves the fence armed: a keeper that died cannot renew, so the
@@ -37,12 +43,16 @@ import (
 type Fence struct {
 	mu       sync.Mutex
 	now      func() time.Time
+	mono     func() time.Duration
 	stop     func() (int, error)
 	timer    *time.Timer
 	armed    bool
 	fired    bool
 	timeout  time.Duration
 	deadline time.Time
+	given    time.Duration // the deadline as the keeper gave it
+	detector *pauseDetector
+	pauses   []pause
 	// generation counts deadline changes, so a timer set for an earlier
 	// deadline does nothing when it runs.
 	generation uint64
@@ -51,32 +61,32 @@ type Fence struct {
 // New returns a disarmed fence that calls stop when an armed deadline passes.
 // stop returns how many processes it killed.
 func New(stop func() (int, error)) *Fence {
-	return &Fence{now: time.Now, stop: stop}
+	return &Fence{now: time.Now, mono: Monotonic, stop: stop}
 }
 
-// Arm arms the fence with timeout.
-func (f *Fence) Arm(timeout time.Duration) {
+// Arm arms the fence with timeout and deadline, a moment of the monotonic clock.
+func (f *Fence) Arm(timeout, deadline time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.armed, f.fired, f.timeout = true, false, timeout
-	f.setDeadline(f.now().Add(timeout))
+	f.setDeadline(deadline)
 }
 
-// SetTimeout sets the timeout, and moves an armed fence's deadline to it.
+// SetTimeout sets the timeout, and brings an armed fence's deadline forward to
+// it when that is sooner.
 func (f *Fence) SetTimeout(timeout time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.timeout = timeout
-	if f.armed {
-		f.setDeadline(f.now().Add(timeout))
+	if limit := f.mono() + timeout; f.armed && limit < f.given {
+		f.setDeadline(limit)
 	}
 }
 
-// Keepalive moves an armed fence's deadline to now + timeout, or to
-// now + until when until is positive and shorter. A fence that is not armed
-// stays so, and Keepalive returns "fired" or "disarmed"; it returns "" when
-// the deadline moved.
-func (f *Fence) Keepalive(until time.Duration) string {
+// Keepalive moves an armed fence's deadline. A fence that is not armed stays
+// so, and Keepalive returns "fired" or "disarmed"; it returns "" when the
+// deadline moved.
+func (f *Fence) Keepalive(deadline time.Duration) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.armed {
@@ -85,11 +95,7 @@ func (f *Fence) Keepalive(until time.Duration) string {
 		}
 		return "disarmed"
 	}
-	d := f.timeout
-	if until > 0 && until < d {
-		d = until
-	}
-	f.setDeadline(f.now().Add(d))
+	f.setDeadline(deadline)
 	return ""
 }
 
@@ -125,15 +131,22 @@ func (f *Fence) Status() string {
 	}
 }
 
-// setDeadline must be called with f.mu held.
-func (f *Fence) setDeadline(deadline time.Time) {
-	f.deadline = deadline
+// setDeadline moves the deadline to a moment of the monotonic clock, at most the
+// timeout from now. The keeper counted the timeout from the start of what
+// covers the primary, so a pause of this machine since then brings the deadline
+// forward by its length. The wall clock is read first: a delay between the two
+// reads makes the result earlier. It must be called with f.mu held.
+func (f *Fence) setDeadline(deadline time.Duration) {
+	f.given = deadline
+	now := f.now()
+	left := min(deadline-f.mono(), f.timeout) - f.lostSince(deadline-f.timeout)
+	f.deadline = now.Add(left)
 	f.generation++
 	gen := f.generation
 	if f.timer != nil {
 		f.timer.Stop()
 	}
-	f.timer = time.AfterFunc(deadline.Sub(f.now()), func() { f.expire(gen) })
+	f.timer = time.AfterFunc(left, func() { f.expire(gen) })
 }
 
 func (f *Fence) expire(gen uint64) {
@@ -156,6 +169,29 @@ func (f *Fence) expire(gen uint64) {
 		return
 	}
 	pkglog.Warnf("fence: killed %d PostgreSQL processes at %s UTC, %.3f s after the deadline", n, at, late.Seconds())
+}
+
+// Stop fires the armed fence listening on the Unix socket at path.
+func Stop(path string) error {
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := c.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(c, "stop"); err != nil {
+		return err
+	}
+	reply, err := bufio.NewReader(c).ReadString('\n')
+	if err != nil {
+		return err
+	}
+	if reply = strings.TrimSpace(reply); reply != "ok" {
+		return errors.New(reply)
+	}
+	return nil
 }
 
 // StampLayout is the layout of the time in the fence's kill line.
@@ -188,49 +224,45 @@ func (f *Fence) serveConn(conn net.Conn) {
 
 // Handle runs one protocol line and returns its answer.
 func (f *Fence) Handle(line string) string {
+	// A command can be the first thing to run after a pause.
+	f.mu.Lock()
+	f.noticePause()
+	f.mu.Unlock()
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
 		return "error empty command"
 	}
-	seconds := func() (time.Duration, error) {
-		if len(fields) != 2 {
-			return 0, errors.New("needs one number of seconds")
+	args := make([]time.Duration, 0, 2)
+	for _, field := range fields[1:] {
+		v, err := strconv.ParseFloat(field, 64)
+		if err != nil || !(v > 0 && v < maxSeconds) {
+			return fmt.Sprintf("error not a positive number of seconds: %q", field)
 		}
-		v, err := strconv.ParseFloat(fields[1], 64)
-		if err != nil || v <= 0 {
-			return 0, fmt.Errorf("not a positive number of seconds: %q", fields[1])
-		}
-		return time.Duration(v * float64(time.Second)), nil
+		args = append(args, time.Duration(v*float64(time.Second)))
+	}
+	if want, ok := map[string]int{"arm": 2, "timeout": 1, "ping": 1, "stop": 0, "V": 0, "status": 0}[fields[0]]; ok && len(args) != want {
+		return fmt.Sprintf("error %s takes %d numbers of seconds", fields[0], want)
 	}
 	ok := func() string { return fmt.Sprintf("ok %g", f.Timeout().Seconds()) }
 	switch fields[0] {
 	case "arm":
-		d, err := seconds()
-		if err != nil {
-			return "error " + err.Error()
-		}
-		f.Arm(d)
-		pkglog.Infof("fence: armed, %.3f s", d.Seconds())
+		f.Arm(args[0], args[1])
+		pkglog.Infof("fence: armed, %.3f s", (args[1] - f.mono()).Seconds())
 		return ok()
 	case "timeout":
-		d, err := seconds()
-		if err != nil {
-			return "error " + err.Error()
-		}
-		f.SetTimeout(d)
+		f.SetTimeout(args[0])
 		return ok()
 	case "ping":
-		var d time.Duration
-		if len(fields) > 1 {
-			var err error
-			if d, err = seconds(); err != nil {
-				return "error " + err.Error()
-			}
-		}
-		if state := f.Keepalive(d); state != "" {
+		if state := f.Keepalive(args[0]); state != "" {
 			return "error " + state
 		}
 		return ok()
+	case "stop":
+		if state := f.Keepalive(f.mono()); state != "" {
+			return "error " + state
+		}
+		pkglog.Warnf("fence: told that another member replaced this primary")
+		return "ok"
 	case "V":
 		f.Disarm()
 		pkglog.Infof("fence: disarmed")
@@ -285,3 +317,7 @@ func StopPostgres(list func() ([]Process, error), signal func(pid int, sig sysca
 }
 
 const stopRounds = 50
+
+// maxSeconds is the largest number of seconds a command may carry, which
+// time.Duration holds.
+const maxSeconds = 1 << 33

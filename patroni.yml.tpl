@@ -2,8 +2,8 @@ scope: '__PATRONI_SCOPE__'
 namespace: /patroni/
 name: __MY_NAME__
 # A failsafe round asks every other member on Patroni's pool, and a request
-# still in flight when its round is dropped runs to its own timeout (up to 4 x
-# failsafe_request_timeout, past the next cycles): up to three rounds overlap,
+# still in flight when its round is dropped runs to its own timeout (up to 8
+# seconds, past the next cycles): up to three rounds overlap,
 # beside a leader race asking every member too, and Patroni's own 5.
 thread_pool_size: __PATRONI_THREAD_POOL_SIZE__
 
@@ -134,9 +134,11 @@ __PATRONI_CTL__
 # stops renewing it; a Linux watchdog would reset the whole host.
 watchdog:
   mode: required
-  driver: fence
+  driver: flux_fence.FenceWatchdog
   device: /run/flux-fence/fence.sock
-  safety_margin: 5
+  # The fence stops PostgreSQL within milliseconds; the rest is for differences
+  # between the members' clock rates.
+  safety_margin: 2
 tags:
   nofailover: false
   noloadbalance: false

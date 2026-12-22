@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David White <david@runonflux.io>
+Date: Mon, 21 Dec 2026 07:02:22 +0000
+Subject: [PATCH] A crash recovery that PANICs behind a newer leader fails the
+ rewind
+
+Single-user crash recovery is the first step of the rewind it precedes:
+pg_rewind runs it itself and exits with an error when it fails. When it ends
+in a PANIC (postgres aborted; a FATAL does not count) while another member
+runs as primary on a timeline above this member's last checkpoint, the rewind
+state is FAILED and remove_data_directory_on_rewind_failure applies.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ docs/yaml_configuration.rst  |  2 +-
+ patroni/ha.py                | 22 +++++++++++++++++++
+ patroni/postgresql/rewind.py | 32 +++++++++++++++++++++------
+ tests/test_ha.py             | 42 ++++++++++++++++++++++++++++++++++++
+ tests/test_rewind.py         | 41 +++++++++++++++++++++++++++++++++++
+ 5 files changed, 132 insertions(+), 7 deletions(-)
+
+diff --git a/docs/yaml_configuration.rst b/docs/yaml_configuration.rst
+index 155c37e9..74661385 100644
+--- a/docs/yaml_configuration.rst
++++ b/docs/yaml_configuration.rst
+@@ -362,7 +362,7 @@ PostgreSQL
+              - progress
+              - sync-method: fsync
+ 
+-   -  **remove\_data\_directory\_on\_rewind\_failure**: If this option is enabled, Patroni will remove the PostgreSQL data directory and recreate the replica. Otherwise it will try to follow the new leader. Default value is **false**.
++   -  **remove\_data\_directory\_on\_rewind\_failure**: If this option is enabled, Patroni will remove the PostgreSQL data directory and recreate the replica. Otherwise it will try to follow the new leader. A crash recovery that ends in a PANIC (``postgres`` aborted) while the leader runs on a newer timeline than the member's last checkpoint counts as a failed rewind too: ``pg_rewind`` runs the same recovery itself and fails with it. Default value is **false**.
+    -  **remove\_data\_directory\_on\_diverged\_timelines**: Patroni will remove the PostgreSQL data directory and recreate the replica if it notices that timelines are diverging and the former primary can not start streaming from the new primary. This option is useful when ``pg_rewind`` can not be used. While performing timelines divergence check on PostgreSQL v10 and older Patroni will try to connect with replication credential to the "postgres" database. Hence, such access should be allowed in the pg_hba.conf. Default value is **false**.
+    -  **replica\_method**: for each create_replica_methods other than basebackup, you would add a configuration section of the same name. At a minimum, this should include "command" with a full path to the actual script to be executed. Other configuration parameters will be passed along to the script in the form "parameter=value".
+    -  **pre\_promote**: a fencing script that executes during a failover after acquiring the leader lock but before promoting the replica. If the script exits with a non-zero code, Patroni does not promote the replica and removes the leader key from DCS.
+diff --git a/patroni/ha.py b/patroni/ha.py
+index be16f056..13c2af6b 100644
+--- a/patroni/ha.py
++++ b/patroni/ha.py
+@@ -690,6 +690,25 @@ class Ha(object):
+             msg = 'doing crash recovery in a single user mode'
+             return self._async_executor.try_run_async(msg, self._rewind.ensure_clean_shutdown) or msg
+ 
++    def _handle_failed_crash_recovery(self) -> Optional[str]:
++        """A crash recovery that PANICked while another member runs as primary on a newer timeline than this
++        member's last checkpoint fails the rewind it was the first step of."""
++        leader = self.cluster.leader
++        if not self._rewind.crash_recovery_panicked or not leader or leader.name == self.state_handler.name \
++                or self.is_standby_cluster():
++            return None
++        data = leader.member.data
++        if data.get('role') not in (PostgresqlRole.PRIMARY, 'master') or data.get('state') != PostgresqlState.RUNNING:
++            return None
++        try:
++            local_timeline = int(self.state_handler.controldata().get("Latest checkpoint's TimeLineID", ''))
++        except ValueError:
++            return None
++        if not isinstance(leader.timeline, int) or leader.timeline <= local_timeline:
++            return None
++        self._rewind.fail_after_crash_recovery()
++        return 'crash recovery failed behind leader on a newer timeline'
++
+     def _handle_rewind_or_reinitialize(self) -> Optional[str]:
+         leader = self.get_remote_member() if self.is_standby_cluster() else self.cluster.leader
+         if not self._rewind.rewind_or_reinitialize_needed_and_possible(leader) or not leader:
+@@ -785,6 +804,9 @@ class Ha(object):
+             msg = "starting as readonly because i had the session lock"
+             node_to_follow = None
+         else:
++            msg = self._handle_failed_crash_recovery()
++            if msg:
++                return msg
+             if not self._rewind.executed:
+                 self._rewind.trigger_check_diverged_lsn()
+             msg = self._handle_rewind_or_reinitialize()
+diff --git a/patroni/postgresql/rewind.py b/patroni/postgresql/rewind.py
+index f11dbb74..69051ce7 100644
+--- a/patroni/postgresql/rewind.py
++++ b/patroni/postgresql/rewind.py
+@@ -3,6 +3,7 @@ import os
+ import re
+ import shlex
+ import shutil
++import signal
+ import subprocess
+ 
+ from enum import IntEnum
+@@ -576,16 +577,33 @@ class Rewind(object):
+                 self._state = REWIND_STATUS.FAILED
+ 
+             if self.failed:
+-                for name in ('remove_data_directory_on_rewind_failure', 'remove_data_directory_on_diverged_timelines'):
+-                    if self._postgresql.config.get(name):
+-                        logger.warning('%s is set. removing...', name)
+-                        self._postgresql.remove_data_directory()
+-                        self._state = REWIND_STATUS.INITIAL
+-                        break
++                self._remove_data_directory_on_failure()
+         return False
+ 
++    def _remove_data_directory_on_failure(self) -> None:
++        for name in ('remove_data_directory_on_rewind_failure', 'remove_data_directory_on_diverged_timelines'):
++            if self._postgresql.config.get(name):
++                logger.warning('%s is set. removing...', name)
++                self._postgresql.remove_data_directory()
++                self._state = REWIND_STATUS.INITIAL
++                break
++
++    @property
++    def crash_recovery_panicked(self) -> bool:
++        """Whether the last single-user crash recovery ended in a PANIC (``postgres`` aborted), not a FATAL."""
++        return self._crash_recovery_panicked
++
++    def fail_after_crash_recovery(self) -> None:
++        """Count a crash recovery that PANICked as a failed rewind: it is the first step of the rewind it precedes,
++        as ``pg_rewind`` runs it itself and exits with an error when it fails."""
++        logger.error('Crash recovery failed and the leader runs a newer timeline: a rewind cannot follow')
++        self._crash_recovery_panicked = False
++        self._state = REWIND_STATUS.FAILED
++        self._remove_data_directory_on_failure()
++
+     def reset_state(self) -> None:
+         self._state = REWIND_STATUS.INITIAL
++        self._crash_recovery_panicked = False
+         with self._checkpoint_task_lock:
+             self._checkpoint_task = None
+ 
+@@ -650,6 +668,8 @@ class Rewind(object):
+         self._postgresql.config.remove_recovery_conf()
+         output: Dict[str, bytes] = {}
+         ret = self.single_user_mode(communicate=output, options=opts)
++        # A PANIC aborts PostgreSQL; a FATAL exits with 1.
++        self._crash_recovery_panicked = ret == -signal.SIGABRT
+         if ret != 0:
+             logger.error('Crash recovery finished with code=%s', ret)
+             logger.info(' stdout=%s', output['stdout'].decode('utf-8'))
+diff --git a/tests/test_ha.py b/tests/test_ha.py
+index 3303a995..425f3281 100644
+--- a/tests/test_ha.py
++++ b/tests/test_ha.py
+@@ -420,6 +420,48 @@ class TestHa(PostgresInit):
+             self.ha.cluster.config.data.update({'maximum_lag_on_failover': 10})
+             self.assertEqual(self.ha.run_cycle(), 'terminated crash recovery because of startup timeout')
+ 
++    @patch.object(Rewind, 'fail_after_crash_recovery')
++    @patch.object(Rewind, 'crash_recovery_panicked', PropertyMock(return_value=True))
++    def test_crash_recovery_panic_fails_rewind(self, fail):
++        self.p.is_running = false
++        self.p.controldata = lambda: {'Database cluster state': 'in production', 'Database system identifier': SYSID,
++                                      "Latest checkpoint's TimeLineID": '2'}
++        self.ha._crash_recovery_started = 0
++        self.ha.cluster = get_cluster_initialized_with_leader()
++        self.ha.cluster.leader.member.data['timeline'] = 3
++        self.assertEqual(self.ha.run_cycle(), 'crash recovery failed behind leader on a newer timeline')
++        fail.assert_called_once()
++
++        fail.reset_mock()
++        self.ha.cluster.leader.member.data['timeline'] = 2
++        self.assertNotEqual(self.ha.run_cycle(), 'crash recovery failed behind leader on a newer timeline')
++        fail.assert_not_called()
++
++        self.ha.cluster.leader.member.data.update({'timeline': 3, 'state': 'start failed'})
++        self.assertNotEqual(self.ha.run_cycle(), 'crash recovery failed behind leader on a newer timeline')
++        fail.assert_not_called()
++
++        self.ha.cluster.leader.member.data['state'] = 'running'
++        self.p.controldata = lambda: {'Database cluster state': 'in production', 'Database system identifier': SYSID}
++        self.assertNotEqual(self.ha.run_cycle(), 'crash recovery failed behind leader on a newer timeline')
++        fail.assert_not_called()
++
++        self.ha.cluster = get_cluster_initialized_without_leader()
++        self.assertNotEqual(self.ha.run_cycle(), 'crash recovery failed behind leader on a newer timeline')
++        fail.assert_not_called()
++
++    @patch.object(Rewind, 'fail_after_crash_recovery')
++    @patch.object(Rewind, 'crash_recovery_panicked', PropertyMock(return_value=False))
++    def test_crash_recovery_without_panic(self, fail):
++        self.p.is_running = false
++        self.p.controldata = lambda: {'Database cluster state': 'in production', 'Database system identifier': SYSID,
++                                      "Latest checkpoint's TimeLineID": '2'}
++        self.ha._crash_recovery_started = 0
++        self.ha.cluster = get_cluster_initialized_with_leader()
++        self.ha.cluster.leader.member.data['timeline'] = 3
++        self.assertNotEqual(self.ha.run_cycle(), 'crash recovery failed behind leader on a newer timeline')
++        fail.assert_not_called()
++
+     @patch('patroni.ha.logger.info')
+     def test_crash_recovery_skip_when_backup_label_exists(self, mock_logger_info):
+         self.p.is_running = false
+diff --git a/tests/test_rewind.py b/tests/test_rewind.py
+index 334c68e8..1b0dedf2 100644
+--- a/tests/test_rewind.py
++++ b/tests/test_rewind.py
+@@ -1,3 +1,5 @@
++import signal
++
+ from unittest import mock
+ from unittest.mock import ANY, Mock, mock_open, patch, PropertyMock
+ 
+@@ -37,6 +39,13 @@ def mock_single_user_mode(self, communicate, options):
+     return 1
+ 
+ 
++def single_user_mode_ending(ret):
++    def single_user_mode(self, communicate, options):
++        communicate.update(stdout=b'foo', stderr=b'bar')
++        return ret
++    return single_user_mode
++
++
+ @patch('subprocess.call', Mock(return_value=0))
+ @patch('patroni.psycopg.connect', psycopg_connect)
+ class TestRewind(BaseTestPostgresql):
+@@ -529,6 +538,38 @@ class TestRewind(BaseTestPostgresql):
+     def test_ensure_clean_shutdown(self):
+         self.assertIsNone(self.r.ensure_clean_shutdown())
+ 
++    @patch('os.unlink', Mock())
++    @patch('os.listdir', Mock(return_value=[]))
++    @patch('os.path.isfile', Mock(return_value=True))
++    @patch.object(Rewind, 'read_postmaster_opts', Mock(return_value={}))
++    def test_crash_recovery_panicked(self):
++        with patch.object(Rewind, 'single_user_mode', single_user_mode_ending(-signal.SIGABRT)):
++            self.assertIsNone(self.r.ensure_clean_shutdown())
++            self.assertTrue(self.r.crash_recovery_panicked)
++        with patch.object(Rewind, 'single_user_mode', single_user_mode_ending(1)):
++            self.r.ensure_clean_shutdown()
++            self.assertFalse(self.r.crash_recovery_panicked)
++        with patch.object(Rewind, 'single_user_mode', single_user_mode_ending(-signal.SIGABRT)):
++            self.r.ensure_clean_shutdown()
++        self.r.reset_state()
++        self.assertFalse(self.r.crash_recovery_panicked)
++
++    @patch.object(Postgresql, 'remove_data_directory')
++    def test_fail_after_crash_recovery(self, remove):
++        with patch.object(Rewind, 'single_user_mode', single_user_mode_ending(-signal.SIGABRT)), \
++                patch.object(Rewind, 'read_postmaster_opts', Mock(return_value={})), \
++                patch('os.listdir', Mock(return_value=[])):
++            self.r.ensure_clean_shutdown()
++        self.p.config._config['remove_data_directory_on_rewind_failure'] = False
++        self.r.fail_after_crash_recovery()
++        self.assertTrue(self.r.failed)
++        self.assertFalse(self.r.crash_recovery_panicked)
++        remove.assert_not_called()
++        self.p.config._config['remove_data_directory_on_rewind_failure'] = True
++        self.r.fail_after_crash_recovery()
++        remove.assert_called_once()
++        self.assertFalse(self.r.failed)
++
+     @patch('patroni.thread_pool.get_executor')
+     @patch.object(Postgresql, 'controldata')
+     @patch.object(Postgresql, 'checkpoint')

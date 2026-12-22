@@ -33,6 +33,14 @@ jobs:
       - run: go vet ./...
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
+  patroni:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/development'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Patroni's unit tests on the patched release
+        run: ./scripts/test-patroni.sh
+
   images:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/development'
     runs-on: ubuntu-latest
@@ -62,6 +70,15 @@ jobs:
             --mount "type=bind,src=$PWD/tests/runtime/check_patroni_api_timeouts.py,dst=/tmp/check_patroni_api_timeouts.py,readonly" \
             --entrypoint /opt/patroni/bin/python \
             "flux-pg-package-audit:$IMAGE" /tmp/check_patroni_api_timeouts.py
+      - name: Verify the fence's Patroni driver
+        if: matrix.postgres != ''
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,src=$PWD/tests/runtime/check_flux_fence.py,dst=/tmp/check_flux_fence.py,readonly" \
+            --entrypoint /opt/patroni/bin/python \
+            "flux-pg-package-audit:$IMAGE" /tmp/check_flux_fence.py
       - name: Install verified vulnerability scanner
         run: |
           scanner_url=https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz
