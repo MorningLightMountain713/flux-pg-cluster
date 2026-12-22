@@ -1,16 +1,19 @@
 diff --git a/patroni/dcs/__init__.py b/patroni/dcs/__init__.py
-index ad4fc1c0..52f55720 100644
+index ad4fc1c0..e985b5da 100644
 --- a/patroni/dcs/__init__.py
 +++ b/patroni/dcs/__init__.py
-@@ -1569,6 +1569,7 @@ class AbstractDCS(ClusterSite, abc.ABC):
+@@ -1569,6 +1569,10 @@ class AbstractDCS(ClusterSite, abc.ABC):
          self._last_status: Dict[str, Any] = {'retain_slots': []}
          self._last_retain_slots: Dict[str, float] = {}
          self._last_failsafe: Optional[Dict[str, str]] = {}
 +        self._write_failures = 0
++        # Called on the thread whose request to the DCS failed, before the call retries or gives up. Set by Ha; the
++        # etcd clients call it, the other DCSs never do.
++        self.request_failed: Callable[[], None] = lambda: None
          self.event = Event()
  
      @property
-@@ -1680,6 +1681,11 @@ class AbstractDCS(ClusterSite, abc.ABC):
+@@ -1680,6 +1684,11 @@ class AbstractDCS(ClusterSite, abc.ABC):
          """The recorded value for cluster HA loop wait time in seconds."""
          return self._loop_wait
  
@@ -22,7 +25,7 @@ index ad4fc1c0..52f55720 100644
      @property
      def last_seen(self) -> int:
          """The time recorded when the DCS was last reachable."""
-@@ -1864,8 +1870,11 @@ class AbstractDCS(ClusterSite, abc.ABC):
+@@ -1864,8 +1873,11 @@ class AbstractDCS(ClusterSite, abc.ABC):
          # if the key is present, but the value is None, we will not write such pair.
          value = {k: v for k, v in value.items() if v is not None}
  
@@ -36,7 +39,7 @@ index ad4fc1c0..52f55720 100644
          cluster = self.cluster
          min_version = cluster and cluster.min_version
          if min_version and min_version < (2, 1, 0) and self._last_lsn != value[self._OPTIME]:
-@@ -1886,9 +1895,11 @@ class AbstractDCS(ClusterSite, abc.ABC):
+@@ -1886,9 +1898,11 @@ class AbstractDCS(ClusterSite, abc.ABC):
  
          :param value: dictionary value to set, consisting of the ``name`` and ``api_url`` of members.
          """
@@ -51,6 +54,35 @@ index ad4fc1c0..52f55720 100644
  
      @property
      def failsafe(self) -> Optional[Dict[str, str]]:
+diff --git a/patroni/dcs/etcd.py b/patroni/dcs/etcd.py
+index a58ca020..02698519 100644
+--- a/patroni/dcs/etcd.py
++++ b/patroni/dcs/etcd.py
+@@ -173,6 +173,8 @@ class AbstractEtcdClientWithFailover(abc.ABC, etcd.Client, StaleEtcdNodeGuard):
+         self._comparison_conditions.add('retry')
+         self._read_options.add('retry')
+         self._del_conditions.add('retry')
++        # Called on the requesting thread after each failed request; the DCS sets it.
++        self.request_failed: Callable[[], None] = lambda: None
+ 
+     def _configure_tls(self) -> None:
+         """Apply opt-in TLS verification settings for discovered HTTPS client endpoints.
+@@ -397,6 +399,7 @@ class AbstractEtcdClientWithFailover(abc.ABC, etcd.Client, StaleEtcdNodeGuard):
+                     raise etcd.EtcdWatchTimedOut("Watch timed out: {0}".format(e), cause=e)
+                 logger.error("Request to server %s failed: %r", base_uri, e)
+                 logger.info("Reconnection allowed, looking for another server.")
++                self.request_failed()
+                 if not retry:
+                     raise etcd.EtcdException('{0} {1} request failed'.format(method, path))
+                 some_request_failed = True
+@@ -649,6 +652,7 @@ class AbstractEtcd(AbstractDCS):
+                             retry_exceptions=retry_errors_cls)
+         self._ttl = int(config.get('ttl') or 30)
+         self._abstract_client = self.get_etcd_client(config, client_cls)
++        self._abstract_client.request_failed = lambda: self.request_failed()
+         self.__do_not_watch = False
+         self._has_failed = False
+ 
 diff --git a/patroni/global_config.py b/patroni/global_config.py
 index 8c5e968a..b62d2fa6 100644
 --- a/patroni/global_config.py
@@ -75,14 +107,16 @@ index 8c5e968a..b62d2fa6 100644
      def min_synchronous_nodes(self) -> int:
          """The minimum number of synchronous nodes based on whether ``synchronous_mode_strict`` is enabled or not."""
 diff --git a/patroni/ha.py b/patroni/ha.py
-index be16f056..1c8a4181 100644
+index be16f056..5a244434 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
-@@ -10,7 +10,9 @@ import uuid
+@@ -9,8 +9,10 @@ import uuid
+ 
  from contextlib import suppress
  from enum import Enum
- from threading import Event, RLock
+-from threading import Event, RLock
 -from typing import Any, Callable, cast, Collection, Dict, List, NamedTuple, Optional, Tuple, TYPE_CHECKING, Union
++from threading import Event, get_ident, RLock
 +from typing import Any, Callable, cast, Collection, Dict, List, NamedTuple, Optional, Set, Tuple, TYPE_CHECKING, Union
 +
 +from urllib3 import Timeout
@@ -129,7 +163,7 @@ index be16f056..1c8a4181 100644
  
  
  class Failsafe(object):
-@@ -254,6 +284,18 @@ class Ha(object):
+@@ -254,6 +284,21 @@ class Ha(object):
          self._leader_expiry = float('-inf')
          self._leader_expiry_lock = RLock()
          self._failsafe = Failsafe(patroni.dcs)
@@ -143,12 +177,15 @@ index be16f056..1c8a4181 100644
 +        # or cluster read goes through the failsafe check, which keeps the failsafe mode active or demotes.
 +        self._dcs_call_failed = self._cycle_dcs_call_failed = False
 +        self._write_failures_seen = 0
-+        # The round started at this cycle's start, while the failsafe mode keeps the primary.
++        # The cycle's round: started at the cycle's start, or at its first failed DCS request.
 +        self._failsafe_round: Optional[_FailsafeRound] = None
++        # The thread running this node's cycle, while one runs.
++        self._cycle_thread: Optional[int] = None
++        self.dcs.request_failed = self._dcs_request_failed
          self._was_paused = False
          self._synchronous_strict_mode_activated = False
          self._leader_timeline = None
-@@ -448,6 +490,13 @@ class Ha(object):
+@@ -448,6 +493,13 @@ class Ha(object):
              except Exception:
                  logger.exception('Exception when called state_handler.last_operation()')
          self.patroni.check_shutdown()
@@ -162,7 +199,7 @@ index be16f056..1c8a4181 100644
          try:
              ret = self.dcs.update_leader(self.cluster, last_lsn, slots, self._failsafe_config())
          except DCSError:
-@@ -456,6 +505,9 @@ class Ha(object):
+@@ -456,6 +508,9 @@ class Ha(object):
              logger.exception('Unexpected exception raised from update_leader, please report it as a BUG')
              ret = False
          self.set_is_leader(ret)
@@ -172,7 +209,7 @@ index be16f056..1c8a4181 100644
          self.patroni.check_shutdown()
          if ret:
              self.watchdog.keepalive()
-@@ -604,6 +656,8 @@ class Ha(object):
+@@ -604,6 +659,8 @@ class Ha(object):
                  data['pause'] = True
  
              ret = self.dcs.touch_member(data)
@@ -181,7 +218,7 @@ index be16f056..1c8a4181 100644
              if ret:
                  new_state = (data['state'], data['role'])
                  if self._last_state != new_state and new_state == (PostgresqlState.RUNNING, PostgresqlRole.PRIMARY):
-@@ -690,6 +744,25 @@ class Ha(object):
+@@ -690,6 +747,25 @@ class Ha(object):
              msg = 'doing crash recovery in a single user mode'
              return self._async_executor.try_run_async(msg, self._rewind.ensure_clean_shutdown) or msg
  
@@ -207,7 +244,7 @@ index be16f056..1c8a4181 100644
      def _handle_rewind_or_reinitialize(self) -> Optional[str]:
          leader = self.get_remote_member() if self.is_standby_cluster() else self.cluster.leader
          if not self._rewind.rewind_or_reinitialize_needed_and_possible(leader) or not leader:
-@@ -785,6 +858,9 @@ class Ha(object):
+@@ -785,6 +861,9 @@ class Ha(object):
              msg = "starting as readonly because i had the session lock"
              node_to_follow = None
          else:
@@ -217,7 +254,7 @@ index be16f056..1c8a4181 100644
              if not self._rewind.executed:
                  self._rewind.trigger_check_diverged_lsn()
              msg = self._handle_rewind_or_reinitialize()
-@@ -1445,17 +1521,22 @@ class Ha(object):
+@@ -1445,17 +1524,22 @@ class Ha(object):
      def failsafe_is_active(self) -> bool:
          return self._failsafe.is_active()
  
@@ -242,7 +279,7 @@ index be16f056..1c8a4181 100644
              response_data = response.data.decode('utf-8')
              logger.info('Got response from %s %s: %s', member.name, url, response_data)
              accepted = response.status == 200 and response_data == 'Accepted'
-@@ -1463,7 +1544,149 @@ class Ha(object):
+@@ -1463,7 +1547,157 @@ class Ha(object):
              return _FailsafeResponse(member.name, accepted, parse_int(response.headers.get('lsn')))
          except Exception as e:
              logger.warning("Request failed to %s: POST %s (%s)", member.name, url, e)
@@ -373,15 +410,17 @@ index be16f056..1c8a4181 100644
 +            self._failsafe_round.stop.set()
 +            self._failsafe_round = None
 +
-+    def start_failsafe_round(self) -> None:
-+        """At the cycle's start, on the primary in failsafe mode with no watchdog device armed (a fence takes
-+        deadlines; a device does not), while the failsafe mode keeps it or after a cycle in which a DCS write failed:
-+        start this cycle's round, so that its requests, and the attempts repeating a
-+        failed one, run while the HA loop waits for the DCS. DCS calls that fail slowly, or whose errors are only
-+        logged, must not hold the first round back until the cover ends. While every DCS call answers no round is
-+        sent, however long a cycle takes: a member that accepts one reports failsafe as active."""
++    def start_failsafe_round(self, request_failed: bool = False) -> None:
++        """On the primary in failsafe mode with no watchdog device armed (a fence takes deadlines; a device does
++        not), start this cycle's round, so that its requests, and the attempts repeating a failed one, run while the
++        HA loop waits for the DCS: at the cycle's start while the failsafe mode keeps the primary or after a cycle in
++        which a DCS write failed, or at the cycle's first failed DCS request (*request_failed*). DCS calls that fail
++        slowly, or whose errors are only logged, must not hold the first round back until the cover ends. While every
++        DCS request answers no round is sent, however long a cycle takes: a member that accepts one reports failsafe
++        as active."""
 +        self._end_failsafe_round()
-+        if not (self.is_failsafe_mode() and (self._failsafe.is_active() or self._dcs_call_failed) and self.is_leader()):
++        if not (self.is_failsafe_mode() and (self._failsafe.is_active() or self._dcs_call_failed or request_failed)
++                and self.is_leader()):
 +            return
 +        if self.watchdog.armed_timeout is not None and not self.watchdog.takes_deadlines:
 +            # A device restarts its full timeout at the decision's keepalive, which must expire before the members
@@ -390,10 +429,16 @@ index be16f056..1c8a4181 100644
 +        request = self._failsafe_request()
 +        if request and request[1]:
 +            self._failsafe_round = self._submit_failsafe_round(request[0], request[1], repeat=True)
++
++    def _dcs_request_failed(self) -> None:
++        """A request to the DCS failed: on the thread running this node's cycle, start the cycle's round now if none
++        started, not once the call gives up. Requests of other threads (a watcher) start nothing."""
++        if self._cycle_thread == get_ident() and self._failsafe_round is None:
++            self.start_failsafe_round(request_failed=True)
  
      def check_failsafe_topology(self) -> bool:
          """Check whether we could continue to run as a primary by calling all members from the failsafe topology.
-@@ -1490,31 +1713,65 @@ class Ha(object):
+@@ -1490,31 +1724,65 @@ class Ha(object):
          :returns: ``True`` if all members from the ``/failsafe`` topology agree that this node could continue to
                    run as a ``primary``, or ``False`` if some of standby nodes are not accessible or don't agree.
          """
@@ -477,7 +522,7 @@ index be16f056..1c8a4181 100644
          return ret
  
      def is_lagging(self, wal_position: int) -> bool:
-@@ -2550,6 +2807,8 @@ class Ha(object):
+@@ -2550,6 +2818,8 @@ class Ha(object):
          """
          self._prev_wal_lsn = self._last_wal_lsn
          dcs_failed = False
@@ -486,7 +531,7 @@ index be16f056..1c8a4181 100644
          busy = self._async_executor.busy
          # Members send POST /wakeup after taking the leader key, so the DCS read below makes earlier wakeups obsolete.
          # Busy cycles keep them because an asynchronous graceful demote could be waiting for the new leader.
-@@ -2557,6 +2816,7 @@ class Ha(object):
+@@ -2557,6 +2827,7 @@ class Ha(object):
              self._new_leader_wakeup.clear()
          try:
              try:
@@ -494,7 +539,7 @@ index be16f056..1c8a4181 100644
                  self.load_cluster_from_dcs()
                  global_config.update(self.cluster)
                  self.patroni.check_shutdown()
-@@ -2745,6 +3005,9 @@ class Ha(object):
+@@ -2745,6 +3016,9 @@ class Ha(object):
          except (psycopg.Error, PostgresConnectionException):
              return 'Error communicating with PostgreSQL. Will try again later'
          finally:
@@ -504,7 +549,7 @@ index be16f056..1c8a4181 100644
              # A safe-point exit still runs this block. Skip the routine heartbeat during shutdown; the normal
              # shutdown path can publish the final member state after it has verified the stop.
              if not dcs_failed and not self.patroni.received_sigterm:
-@@ -2776,7 +3039,10 @@ class Ha(object):
+@@ -2776,7 +3050,10 @@ class Ha(object):
                  self.set_is_leader(True)
                  self.patroni.check_shutdown()
                  self._failsafe.set_is_active(time.monotonic())
@@ -516,6 +561,23 @@ index be16f056..1c8a4181 100644
                  self._sync_replication_slots(True)
                  return 'continue to run as a leader because failsafe mode is enabled and all members are accessible'
              # A restart can still launch a primary after the old postmaster has stopped.
+@@ -2821,6 +3098,7 @@ class Ha(object):
+ 
+     def run_cycle(self) -> str:
+         with self._async_executor:
++            self._cycle_thread = get_ident()
+             try:
+                 info = self._run_cycle()
+                 return (self.is_paused() and 'PAUSE: ' or '') + info
+@@ -2829,6 +3107,8 @@ class Ha(object):
+             except Exception:
+                 logger.exception('Unexpected exception')
+                 return 'Unexpected exception raised, please report it as a BUG'
++            finally:
++                self._cycle_thread = None
+ 
+     def shutdown_fence(self) -> None:
+         """Finish emergency shutdown without HA locks or DCS writes.
 diff --git a/patroni/postgresql/rewind.py b/patroni/postgresql/rewind.py
 index f11dbb74..69051ce7 100644
 --- a/patroni/postgresql/rewind.py
