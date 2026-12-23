@@ -19,9 +19,11 @@ import (
 // the leader before it, and Patroni lets the member /sync names promote with
 // no other member answering. A leader that ends within its first cycle so
 // leaves the leader before it free to promote without what the short-lived
-// leader acknowledged. Before a promotion, a member after whose last hold of
-// the leader key another member held it therefore needs other members'
-// answers, as a member that is not /sync's leader does.
+// leader acknowledged. Before a promotion, a member that /sync names, and
+// after whose /sync another member took the leader key, therefore needs other
+// members' answers, as a member that /sync does not name as leader does. Only
+// a leader writes /sync, so a promotion refused here leaves the next attempt
+// the same question.
 
 // syncState is Patroni's /sync key.
 type syncState struct {
@@ -52,22 +54,14 @@ func parseSyncState(raw string) (state syncState, ok bool) {
 	return state, true
 }
 
-// heldSince is the member that held the leader key between member's last hold
-// of it and its present one, the latest such; "" when the history etcd still
-// has shows none. events are the leader key's versions in order, the present
-// hold last.
-func heldSince(events []etcdmgr.KeyEvent, member string) string {
-	var holders []string
-	for _, e := range events {
-		if !e.Delete {
-			holders = append(holders, e.Value)
+// tookKeySince is the member, other than member, that took the leader key
+// last among events, the key's versions since /sync was last written; "" when
+// none did, or when etcd no longer has those versions.
+func tookKeySince(events []etcdmgr.KeyEvent, member string) string {
+	for i := len(events) - 1; i >= 0; i-- {
+		if !events[i].Delete && events[i].Value != member {
+			return events[i].Value
 		}
-	}
-	if n := len(holders); n > 0 && holders[n-1] == member {
-		holders = holders[:n-1]
-	}
-	if n := len(holders); n > 0 && holders[n-1] != member {
-		return holders[n-1]
 	}
 	return ""
 }
@@ -90,19 +84,19 @@ type peerAnswer struct {
 }
 
 // promotionAloneRefused says why member, about to promote from mine, must not,
-// or "". held is heldSince's answer; mineKnown is false when member's own
+// or "". held is tookKeySince's answer; mineKnown is false when member's own
 // position could not be read. A member that /sync does not name as leader has
-// had Patroni's own vote, and one after whose last hold nobody held the key is
-// the leader /sync means. Otherwise the member that held the key since
-// confirmed each of its writes on itself and on some of the other members, so
-// its own answer settles that member lacks nothing, and so do the answers of as
-// many of /sync's members as its quorum asks, at least one. A member that
-// answers from further on refuses the promotion whoever it is.
+// had Patroni's own vote, and one after whose /sync nobody took the key is the
+// leader /sync means. Otherwise the member that took the key confirmed each of
+// its writes on itself and on some of the other members, so its own answer
+// settles that member lacks nothing, and so do the answers of as many of
+// /sync's members as its quorum asks, at least one. A member that answers from
+// further on refuses the promotion whoever it is.
 func promotionAloneRefused(member string, state syncState, held string, mine walAt, mineKnown bool, answers []peerAnswer) string {
 	if held == "" || state.Leader != member {
 		return ""
 	}
-	why := fmt.Sprintf("%s held the leader key after this member and Patroni's /sync still names this member as leader", held)
+	why := fmt.Sprintf("%s took the leader key after Patroni's /sync, which names this member as leader, was last written", held)
 	if !mineKnown {
 		return why + ": this member's own WAL position is unreadable"
 	}
@@ -129,24 +123,25 @@ func promotionAloneRefused(member string, state syncState, held string, mine wal
 	return fmt.Sprintf("%s: it needs the answer of %s or of %d of %s, and has %d", why, held, need, strings.Join(state.Voters, ", "), votes)
 }
 
-// refusePromotionAlone gathers what promotionAloneRefused decides by: the
-// leader key's history and /sync from etcd, this member's position from its
-// own Patroni, and the other members' only when the first two call for them.
+// refusePromotionAlone gathers what promotionAloneRefused decides by: /sync
+// and the leader key's versions since it was written, from etcd, this
+// member's position from its own Patroni, and the other members' only when
+// the first two call for them.
 func refusePromotionAlone(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (string, error) {
 	scope := "/patroni/" + cfg.PatroniScope
-	raw, err := ec.Get(ctx, scope+"/sync")
+	key, err := ec.GetRevisioned(ctx, scope+"/sync")
 	if err != nil {
 		return "", fmt.Errorf("read Patroni's /sync: %w", err)
 	}
-	state, ok := parseSyncState(raw)
+	state, ok := parseSyncState(key.Value)
 	if !ok || state.Leader != cfg.MyName {
 		return "", nil
 	}
-	events, err := ec.KeyHistory(ctx, scope+"/leader", 1)
+	events, err := ec.KeyHistory(ctx, scope+"/leader", key.ModRev+1)
 	if err != nil {
 		return "", fmt.Errorf("read the leader key's history: %w", err)
 	}
-	held := heldSince(events, cfg.MyName)
+	held := tookKeySince(events, cfg.MyName)
 	if held == "" {
 		return "", nil
 	}
