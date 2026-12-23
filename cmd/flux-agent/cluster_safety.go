@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -589,12 +593,83 @@ func runRefuseInitDB() {
 	pkglog.Fatalf("Patroni cannot run initdb; use the opt-in all-empty bootstrap policy, flux-agent create-cluster, or restore the pinned cluster")
 }
 
+// postgresHome is the postgres user's home, which Patroni and PostgreSQL get
+// as HOME.
+const postgresHome = "/var/lib/postgresql"
+
+// adoptClusterEnv gives the environment the cluster environment file's value
+// for every setting the environment already has. Patroni and PostgreSQL
+// inherit it: what init and the cycle settled on stands over what the
+// container was started with, and nothing the container lacks is added.
+func adoptClusterEnv(values [][2]string) {
+	for _, kv := range values {
+		if _, has := os.LookupEnv(kv[0]); has {
+			_ = os.Setenv(kv[0], kv[1])
+		}
+	}
+}
+
+// etcdHealthURL is where this member's etcd answers its health check.
+func etcdHealthURL(cfg *config.Config) string {
+	return fmt.Sprintf("%s://localhost:%d/health", cfg.EtcdProtocol(), cfg.EtcdClientPort)
+}
+
+// etcdAnswersHere reports whether this member's etcd answers its health check
+// at all, healthy or not, with a certificate of the cluster's CA.
+func etcdAnswersHere(cfg *config.Config) bool {
+	var tlsCfg *tls.Config
+	if cfg.SSLEnabled {
+		ca, err := os.ReadFile(paths.ClusterCA)
+		if err != nil {
+			return false
+		}
+		cert, err := tls.LoadX509KeyPair(paths.EtcdClientCert, paths.EtcdClientKey)
+		if err != nil {
+			return false
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(ca) {
+			return false
+		}
+		tlsCfg = &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{cert}}
+	}
+	_, err := httpStatus(etcdHealthURL(cfg), tlsCfg, 5*time.Second)
+	return err == nil
+}
+
+// beforePatroni is what comes before Patroni may be started: the pause in
+// which a promise this member gave another primary runs out, then the wait for
+// this member's etcd. Each stage is a line in Patroni's log.
+func beforePatroni(cfg *config.Config, out io.Writer, promise time.Duration, etcdAnswers func() bool, pause func(time.Duration)) {
+	pause(promise)
+	who := "?"
+	if u, err := user.Current(); err == nil {
+		who = u.Username
+	}
+	fmt.Fprintln(out, "PATRONI STARTING:", time.Now().Format("Mon Jan _2 15:04:05 MST 2006"))
+	fmt.Fprintln(out, "Config file:", paths.PatroniConfig)
+	fmt.Fprintln(out, "User:", who)
+	fmt.Fprintln(out, "Waiting for etcd...")
+	fmt.Fprintln(out, "Checking etcd health at:", etcdHealthURL(cfg))
+	for !etcdAnswers() {
+		fmt.Fprintln(out, "Waiting for etcd...")
+		pause(2 * time.Second)
+	}
+	fmt.Fprintln(out, "etcd ready, starting Patroni")
+}
+
 func runPatroniStart() {
-	_ = os.Remove(paths.PatroniHeld)
 	cfg, err := member.Load()
 	if err != nil {
 		pkglog.Fatalf("load cluster environment: %v", err)
 	}
+	if values, err := config.ClusterEnvValues(); err == nil {
+		adoptClusterEnv(values)
+	}
+	_ = os.Setenv("HOME", postgresHome)
+	beforePatroni(cfg, os.Stdout, time.Duration(promiseSeconds(cfg, pgDataDir(), paths.PatroniTTL))*time.Second,
+		func() bool { return etcdAnswersHere(cfg) }, time.Sleep)
+	_ = os.Remove(paths.PatroniHeld)
 	for {
 		if err := config.LoadClusterEnv(cfg); err != nil {
 			pkglog.Fatalf("reload cluster environment: %v", err)

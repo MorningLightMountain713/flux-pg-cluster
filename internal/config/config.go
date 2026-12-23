@@ -240,12 +240,23 @@ func FromEnv() *Config {
 // written by `flux-agent init` so subsequent subcommands inherit consistent
 // values even across container restarts.
 func LoadClusterEnv(c *Config) error {
+	values, err := ClusterEnvValues()
+	for _, kv := range values {
+		c.applyKV(kv[0], kv[1])
+	}
+	return err
+}
+
+// ClusterEnvValues are the settings in the cluster environment file, each a
+// name and its value, in the file's order.
+func ClusterEnvValues() ([][2]string, error) {
 	f, err := os.Open(ClusterEnvFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
 
+	var values [][2]string
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -256,14 +267,11 @@ func LoadClusterEnv(c *Config) error {
 		if !ok {
 			continue
 		}
-		c.applyKV(key, decodeShellValue(val))
+		values = append(values, [2]string{key, decodeShellValue(val)})
 	}
-	return scanner.Err()
+	return values, scanner.Err()
 }
 
-// shellQuoteValue returns a value that is safe to source from a POSIX shell.
-// cluster_env is consumed both by Go and by Supervisor's shell commands, so
-// credentials must not be allowed to introduce operators such as &, *, or ;.
 func shellQuoteValue(val string) string {
 	return "'" + strings.ReplaceAll(val, "'", "'\"'\"'") + "'"
 }
