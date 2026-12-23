@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
+	"os/user"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
@@ -26,6 +29,8 @@ const (
 	outsideLoginEvery  = time.Hour
 	outsideLoginForget = 30 * 24 * time.Hour
 	outsideLoginMax    = 100
+	// outsideLoginLook is how long one psql looks before the members and the mode are read again.
+	outsideLoginLook = time.Minute
 )
 
 // outsideLogin is one kind of login that would be refused.
@@ -147,41 +152,70 @@ func ownNetworks() []netip.Prefix {
 }
 
 // watchOutsideLogins runs for the agent's life. One psql keeps looking; it ends
-// with PostgreSQL and is started again.
+// with PostgreSQL or at follow's limit and is started again, at once when it
+// looked for most of that limit.
 func watchOutsideLogins() {
 	o := &outsideLogins{seen: map[string]*outsideLogin{}, logged: map[string]time.Time{}}
 	for {
+		started := time.Now()
 		cfg := config.FromEnv()
 		if err := config.LoadClusterEnv(cfg); err == nil && clientAccessMode(cfg, pgDataDir()) == accessAny {
 			o.follow(cfg)
 		}
-		time.Sleep(10 * time.Second)
+		if time.Since(started) < outsideLoginLook/2 {
+			time.Sleep(10 * time.Second)
+		}
 	}
 }
 
-// follow reads one psql's output for up to a minute, after which the members'
-// addresses and the mode are read again.
+// follow reads one psql's output for outsideLoginLook, after which the
+// members' addresses and the mode are read again.
 func (o *outsideLogins) follow(cfg *config.Config) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), outsideLoginLook)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "su", "-s", "/bin/bash", "postgres", "-c",
-		"exec psql -X -q -At -v ON_ERROR_STOP=1 -h /var/run/postgresql -d postgres -p "+strconv.Itoa(cfg.PostgresPort))
+	ownNets, addresses := ownNetworks(), accessAddresses(cfg)
+	readLines(ctx, loginWatch(ctx, cfg.PostgresPort), outsideLoginQuery, func(line string) {
+		l, ok := parseLoginSeen(line)
+		if !ok || !refusedUnderMembers(l, cfg.SSLEnabled, ownNets, addresses) || !o.note(l, time.Now()) {
+			return
+		}
+		l.role = "role " + l.role
+		logOutsideLogin(l)
+		o.store(cfg)
+	})
+}
+
+// loginWatch is the psql that looks, run as postgres by the agent itself, so
+// that ctx ends psql and with it its session. Under su or runuser ctx ends
+// that program and psql goes on.
+func loginWatch(ctx context.Context, port int) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1",
+		"-h", "/var/run/postgresql", "-d", "postgres", "-p", strconv.Itoa(port))
+	cmd.Dir = "/tmp"
+	if u, err := user.Lookup("postgres"); err == nil && os.Geteuid() == 0 {
+		uid, _ := strconv.Atoi(u.Uid)
+		gid, _ := strconv.Atoi(u.Gid)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+	}
+	return cmd
+}
+
+// readLines starts cmd with input and gives handle each line it writes, until
+// cmd ends or ctx does, whatever still holds cmd's output open.
+func readLines(ctx context.Context, cmd *exec.Cmd, input string, handle func(string)) {
 	cmd.WaitDelay = time.Second
-	cmd.Stdin = strings.NewReader(outsideLoginQuery)
+	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return
 	}
 	defer cmd.Wait()
-	ownNets, addresses := ownNetworks(), accessAddresses(cfg)
+	go func() {
+		<-ctx.Done()
+		out.Close()
+	}()
 	for lines := bufio.NewScanner(out); lines.Scan(); {
-		l, ok := parseLoginSeen(lines.Text())
-		if !ok || !refusedUnderMembers(l, cfg.SSLEnabled, ownNets, addresses) || !o.note(l, time.Now()) {
-			continue
-		}
-		l.role = "role " + l.role
-		logOutsideLogin(l)
-		o.store(cfg)
+		handle(lines.Text())
 	}
 }
 

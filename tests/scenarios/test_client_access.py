@@ -164,6 +164,20 @@ def test_the_setting_opens_and_closes_a_running_cluster(cluster, faults, outside
         assert time.time() < deadline, f"etcd does not name the outsider under {missing}"
         time.sleep(2)
 
+    # Each member's watch is one psql at a time, started again at its limit: the members and the setting are read anew.
+    watches = "ps -eo pid=,comm=,args= | awk '$2 == \"psql\" && / -X -q -At / {print $1}'"
+    first: dict[str, str] = {}
+    again: set[str] = set()
+    deadline = time.time() + 180
+    while len(again) < len(BASE_NODES):
+        for name in BASE_NODES:
+            pids = cluster._container(name).exec_run(["sh", "-c", watches]).output.decode().split()
+            assert len(pids) <= 1, f"{name} runs {len(pids)} watches at once"
+            if pids and first.setdefault(name, pids[0]) != pids[0]:
+                again.add(name)
+        assert time.time() < deadline, f"the watch was not started again in 3 minutes on {sorted(set(BASE_NODES) - again)}"
+        time.sleep(2)
+
     give(CLIENT_ACCESS="members", CLIENT_ADDRESSES=HOST)
     _wait_for_rules(cluster, "CLIENT_ACCESS=members", _strict)
     _set_apart(cluster, faults)

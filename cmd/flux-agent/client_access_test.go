@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -206,6 +208,33 @@ func TestAnOutsideLoginIsLoggedOnceAnHourAndForgottenAfterAMonth(t *testing.T) {
 	}
 	if len(o.list()) != outsideLoginMax {
 		t.Fatalf("%d kept", len(o.list()))
+	}
+}
+
+// The limit ends the reading although a program the command started still
+// holds its output, and the command of the watch is psql itself, which the
+// limit then ends.
+func TestTheLoginWatchEndsAtItsLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	var lines []string
+	done := make(chan struct{})
+	go func() {
+		readLines(ctx, exec.CommandContext(ctx, "sh", "-c", "read line; echo $line; sleep 20 & wait"), "seen\n", func(line string) {
+			lines = append(lines, line)
+		})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watch still reads 5 s after its limit of 0.3 s")
+	}
+	if strings.Join(lines, " ") != "seen" {
+		t.Fatalf("read %q before the limit, want the one line", lines)
+	}
+	if cmd := loginWatch(ctx, 5432); cmd.Args[0] != "psql" {
+		t.Fatalf("the watch runs %q: the limit would end that program and leave psql", cmd.Args)
 	}
 }
 
