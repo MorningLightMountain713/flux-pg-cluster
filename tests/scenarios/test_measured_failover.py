@@ -25,6 +25,7 @@ from tests.helpers.measure import MeasuredRun, node_for_member
 
 CLIENT_SLACK = 15  # reconnect, proxy poll and connect timeouts
 PROMOTION_BOUND = 5  # PostgreSQL's promotion, from the request to accepting connections
+GONE_PEER_SECONDS = 5  # how long a member's WAL lookup waits for a member whose address no longer answers
 
 
 @pytest.fixture
@@ -94,6 +95,30 @@ def test_kill_primary(cluster, faults, pg_password, timers, synchronous):
     _restore(cluster, faults, node)
     for result in run.results.values():
         assert result.rto_seconds <= _failover_bound(timers), f"{result.writer} RTO {result.rto_seconds}s"
+    _check_promotion(cluster, run)
+    _check_rpo(run, synchronous)
+
+
+def test_primary_stopped_and_gone(cluster, faults, pg_password, timers, synchronous):
+    """The primary's Patroni is stopped, which stops PostgreSQL and gives the leader key back, and its container is
+    gone the moment after, as when its node is taken down: another member takes over at once, while the old
+    primary's address no longer answers. Its promotion asks the members for WAL three times in a row."""
+    cluster.wait_for_healthy(expected_members=3, timeout=300)
+    leader = cluster.get_leader()
+    node = node_for_member(leader)
+    with MeasuredRun(cluster, pg_password, "primary-stopped-and-gone") as run:
+        run.settle(10)
+        t_fault = run.timeline.mark("fault", action="supervisorctl stop patroni; docker kill", member=leader)
+        assert cluster._container(node).exec_run(["supervisorctl", "stop", "patroni"]).exit_code == 0
+        faults.kill(BASE_NODES[node].container_name)
+        run.wait_for_writes_after(t_fault, timeout=300)
+        run.timeline.mark("writes resumed")
+        run.settle(10)
+    _restore(cluster, faults, node)
+    # No leader key to wait out: two cycles, and one WAL lookup that waits for the address that is gone.
+    bound = 2 * timers["loop_wait"] + GONE_PEER_SECONDS + CLIENT_SLACK
+    for result in run.results.values():
+        assert result.rto_seconds <= bound, f"{result.writer} RTO {result.rto_seconds}s, bound {bound}s"
     _check_promotion(cluster, run)
     _check_rpo(run, synchronous)
 

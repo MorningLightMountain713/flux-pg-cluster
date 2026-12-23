@@ -30,6 +30,13 @@ import (
 // walPeersLookupTimeout bounds one lookup, every peer included.
 const walPeersLookupTimeout = 60 * time.Second
 
+// errSessionEnded is a session that ended instead of answering: its peer took
+// no connection, or dropped the one it had.
+var errSessionEnded = errors.New("psql ended")
+
+// errPeerAway is the answer for a peer whose last session never answered.
+var errPeerAway = errors.New("took no connection, dialled again beside this lookup")
+
 // peerSession runs queries on one peer over a connection it keeps open.
 type peerSession interface {
 	Query(q string, timeout time.Duration) (string, error)
@@ -80,14 +87,14 @@ func (s *psqlSession) Query(q string, timeout time.Duration) (string, error) {
 		script := fmt.Sprintf("%s;\n\\if :ERROR\n\\echo %s error :LAST_ERROR_MESSAGE\n\\else\n\\echo %s\n\\endif\n",
 			strings.TrimRight(q, "; \n"), marker, marker)
 		if _, err := io.WriteString(s.stdin, script); err != nil {
-			done <- answer{err: err}
+			done <- answer{err: fmt.Errorf("%w: %v", errSessionEnded, err)}
 			return
 		}
 		var rows []string
 		for {
 			line, err := s.stdout.ReadString('\n')
 			if err != nil {
-				done <- answer{err: fmt.Errorf("psql ended: %v", err)}
+				done <- answer{err: fmt.Errorf("%w: %v", errSessionEnded, err)}
 				return
 			}
 			line = strings.TrimRight(line, "\n")
@@ -129,6 +136,12 @@ type walPeers struct {
 type peerSlot struct {
 	mu sync.Mutex
 	s  peerSession
+	// away: the session last opened for this peer ended without an answer.
+	away bool
+	// dialing: a session is being opened for this peer beside the lookups.
+	dialing bool
+	// dropped: the peer is no longer listed, and gets no session.
+	dropped bool
 }
 
 func newWALPeers(open func(peer string) (peerSession, error)) *walPeers {
@@ -152,6 +165,7 @@ func (w *walPeers) keep(peers []string) map[string]*peerSlot {
 			go func(slot *peerSlot) {
 				slot.mu.Lock()
 				defer slot.mu.Unlock()
+				slot.dropped = true
 				if slot.s != nil {
 					slot.s.Close()
 					slot.s = nil
@@ -167,24 +181,63 @@ func (w *walPeers) keep(peers []string) map[string]*peerSlot {
 	return out
 }
 
-// query runs q on peer's session, opening one if it has none. A failed query
-// drops the session.
+// query runs q on peer's session, opening one if it has none, and a failed
+// query drops the session. A lookup waits for a peer's session to open once:
+// when the session opened for a peer ends without an answer, the lookups
+// after it answer for that peer at once and have it dialled beside them. A
+// promotion asks three times in a row, and a peer whose address no longer
+// answers keeps each dial for libpq's connect_timeout.
 func (w *walPeers) query(slot *peerSlot, peer, q string, timeout time.Duration) (string, error) {
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
+	opened := false
 	if slot.s == nil {
+		if slot.away {
+			w.dialBeside(slot, peer)
+			return "", errPeerAway
+		}
 		s, err := w.open(peer)
 		if err != nil {
 			return "", err
 		}
-		slot.s = s
+		slot.s, opened = s, true
 	}
 	rows, err := slot.s.Query(q, timeout)
 	if err != nil {
 		slot.s.Close()
 		slot.s = nil
+		slot.away = opened && errors.Is(err, errSessionEnded)
 	}
 	return rows, err
+}
+
+// dialBeside opens a session for peer without a lookup waiting for it, one
+// dial at a time; the caller holds slot.mu. A session that answers is the
+// peer's from then on.
+func (w *walPeers) dialBeside(slot *peerSlot, peer string) {
+	if slot.dialing {
+		return
+	}
+	slot.dialing = true
+	go func() {
+		s, err := w.open(peer)
+		if err == nil {
+			if _, err = s.Query("SELECT 1", walPeersLookupTimeout); err != nil {
+				s.Close()
+			}
+		}
+		slot.mu.Lock()
+		defer slot.mu.Unlock()
+		slot.dialing = false
+		if err != nil {
+			return
+		}
+		if slot.dropped || slot.s != nil {
+			s.Close()
+			return
+		}
+		slot.s, slot.away = s, false
+	}()
 }
 
 // lookup asks every listed peer for path at once over their sessions.

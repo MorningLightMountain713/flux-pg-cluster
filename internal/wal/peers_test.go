@@ -3,6 +3,7 @@ package wal
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -235,4 +236,174 @@ func TestPsqlSessionAgainstPostgreSQL(t *testing.T) {
 			t.Fatalf("a query on a terminated connection answered %q", rows)
 		}
 	}
+}
+
+// gatedPeers are peers whose sessions answer when the test lets them: each
+// query of a session waits for a word on its peer's gate.
+type gatedPeers struct {
+	mu     sync.Mutex
+	opened int
+	closed int
+	gate   chan error // what the next query answers with: nil for the segment
+}
+
+type gatedSession struct{ gp *gatedPeers }
+
+func (g *gatedPeers) open(string) (peerSession, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.opened++
+	return &gatedSession{gp: g}, nil
+}
+
+func (s *gatedSession) Query(string, time.Duration) (string, error) {
+	if err := <-s.gp.gate; err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString([]byte("segment")), nil
+}
+
+func (s *gatedSession) Close() {
+	s.gp.mu.Lock()
+	defer s.gp.mu.Unlock()
+	s.gp.closed++
+}
+
+func (g *gatedPeers) counts() (opened, closed int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.opened, g.closed
+}
+
+// lookupWithin runs one lookup and fails the test when it has not answered
+// in a second: it waited for a session.
+func lookupWithin(t *testing.T, w *walPeers, what string) (data []byte, answers []string) {
+	t.Helper()
+	type result struct {
+		data    []byte
+		answers []string
+	}
+	done := make(chan result, 1)
+	go func() {
+		d, _, a := w.lookup([]string{"10.0.0.2"}, "/a/x")
+		done <- result{d, a}
+	}()
+	select {
+	case r := <-done:
+		return r.data, r.answers
+	case <-time.After(time.Second):
+		t.Fatalf("%s: the lookup waited for the peer's session", what)
+		return nil, nil
+	}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+	}
+}
+
+func TestALookupWaitsOnceForAPeerThatTakesNoConnection(t *testing.T) {
+	gp := &gatedPeers{gate: make(chan error)}
+	w := newWALPeers(gp.open)
+	gone := fmt.Errorf("%w: EOF", errSessionEnded)
+
+	// The first lookup opens a session and waits until it ends unanswered.
+	first := make(chan []string, 1)
+	go func() {
+		_, _, answers := w.lookup([]string{"10.0.0.2"}, "/a/x")
+		first <- answers
+	}()
+	gp.gate <- gone
+	if answers := <-first; !reflect.DeepEqual(answers, []string{"10.0.0.2: psql ended: EOF"}) {
+		t.Fatalf("the first lookup: %q", answers)
+	}
+
+	// The next two answer at once, with one dial beside them, still unanswered.
+	for _, what := range []string{"the second lookup", "the third lookup"} {
+		if data, answers := lookupWithin(t, w, what); data != nil || !reflect.DeepEqual(answers, []string{"10.0.0.2: " + errPeerAway.Error()}) {
+			t.Fatalf("%s: %q %q", what, data, answers)
+		}
+	}
+	waitFor(t, "no session was dialled beside the lookups", func() bool { o, _ := gp.counts(); return o == 2 })
+	time.Sleep(50 * time.Millisecond)
+	if o, _ := gp.counts(); o != 2 {
+		t.Fatalf("%d sessions opened: every lookup dialled", o)
+	}
+
+	// The peer is back: the dial's session answers, and serves the next lookup.
+	gp.gate <- nil
+	waitFor(t, "the dialled session was not taken", func() bool {
+		slot := w.keep([]string{"10.0.0.2"})["10.0.0.2"]
+		slot.mu.Lock()
+		defer slot.mu.Unlock()
+		return slot.s != nil
+	})
+	served := make(chan []byte, 1)
+	go func() {
+		data, _, _ := w.lookup([]string{"10.0.0.2"}, "/a/x")
+		served <- data
+	}()
+	gp.gate <- nil
+	if data := <-served; string(data) != "segment" {
+		t.Fatalf("after the peer came back: %q", data)
+	}
+	if o, c := gp.counts(); o != 2 || c != 1 {
+		t.Fatalf("opened %d, closed %d: want the dialled session kept and the first one closed", o, c)
+	}
+}
+
+func TestALookupWaitsForAPeerWhoseSessionHadAnswered(t *testing.T) {
+	gp := &gatedPeers{gate: make(chan error, 1)}
+	w := newWALPeers(gp.open)
+	gp.gate <- nil
+	if data, _, _ := w.lookup([]string{"10.0.0.2"}, "/a/x"); string(data) != "segment" {
+		t.Fatalf("the first lookup: %q", data)
+	}
+	// Its session ends: that lookup has the error, and the next one opens a
+	// session and waits for it.
+	gp.gate <- fmt.Errorf("%w: EOF", errSessionEnded)
+	if data, _, _ := w.lookup([]string{"10.0.0.2"}, "/a/x"); data != nil {
+		t.Fatalf("a lookup on an ended session: %q", data)
+	}
+	waited := make(chan []byte, 1)
+	go func() {
+		data, _, _ := w.lookup([]string{"10.0.0.2"}, "/a/x")
+		waited <- data
+	}()
+	select {
+	case data := <-waited:
+		t.Fatalf("the lookup did not wait for the session it opened: %q", data)
+	case <-time.After(100 * time.Millisecond):
+	}
+	gp.gate <- nil
+	if data := <-waited; string(data) != "segment" {
+		t.Fatalf("after waiting: %q", data)
+	}
+}
+
+func TestAPeerNoLongerListedKeepsNoSessionADialBringsUp(t *testing.T) {
+	gp := &gatedPeers{gate: make(chan error)}
+	w := newWALPeers(gp.open)
+	first := make(chan struct{})
+	go func() {
+		w.lookup([]string{"10.0.0.2"}, "/a/x")
+		close(first)
+	}()
+	gp.gate <- fmt.Errorf("%w: EOF", errSessionEnded)
+	<-first
+	lookupWithin(t, w, "the second lookup")
+	waitFor(t, "no session was dialled beside the lookup", func() bool { o, _ := gp.counts(); return o == 2 })
+	slot := w.keep([]string{"10.0.0.2"})["10.0.0.2"]
+	w.keep(nil)
+	waitFor(t, "the peer no longer listed kept its slot", func() bool {
+		slot.mu.Lock()
+		defer slot.mu.Unlock()
+		return slot.dropped
+	})
+	gp.gate <- nil
+	waitFor(t, "the session of a peer no longer listed was kept", func() bool { _, c := gp.counts(); return c == 2 })
 }
