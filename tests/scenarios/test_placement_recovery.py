@@ -24,7 +24,9 @@ def rolling_spec(project_dir, compose_cmd, rollout_images):
     override.parent.mkdir(exist_ok=True)
     spec = {"services": {name: {
         "image": old_id,
-        "environment": {"REPLACE_LOST_MAJORITY": "true"},
+        # The spec of a deployment on that image: the setting under the name that image reads, which is a former name
+        # of REPLACE_LOST_MAJORITY for the image the cluster is rolled onto.
+        "environment": {"FLUX_PLACEMENT_RECOVERY": "true"},
     } for name in BASE_NODES}}
     override.write_text(json.dumps(spec))
     return override, spec
