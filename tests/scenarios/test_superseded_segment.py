@@ -26,19 +26,11 @@ import pytest
 
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.measure import member_name, node_for_member
+from tests.helpers.shell import sh
+from tests.helpers.wal import lsn_to_int
 
 ARCHIVE = "/var/lib/postgresql/data/wal-archive"
 SEGMENT = 16 << 20
-
-
-def _sh(cluster, node: str, script: str) -> str:
-    out = cluster._container(node).exec_run(["sh", "-c", script])
-    return out.output.decode(errors="replace").strip()
-
-
-def _lsn(text: str) -> int:
-    hi, lo = text.split("/")
-    return (int(hi, 16) << 32) + int(lo, 16)
 
 
 def _segment_name(timeline: int, lsn: int) -> str:
@@ -69,12 +61,12 @@ def test_replica_never_replays_a_former_primary_past_the_switch(cluster, faults,
         time.sleep(2)
 
     # C stops having received everything, the table included.
-    written = _lsn(cluster.exec_sql("SELECT pg_current_wal_lsn()::text")[0][0])
+    written = lsn_to_int(cluster.exec_sql("SELECT pg_current_wal_lsn()::text")[0][0])
     deadline = time.time() + 60
     while (((cluster.patroni_status(away) or {}).get("xlog") or {}).get("received_location") or 0) < written:
         assert time.time() < deadline, f"{away} never received {written:X}"
         time.sleep(1)
-    _sh(cluster, away, "supervisorctl stop patroni")
+    sh(cluster, away, "supervisorctl stop patroni")
 
     # The row's commit is written on A and waits for a standby that never answers.
     # B is cut off at the network: a paused container's sockets still take data.
@@ -107,7 +99,7 @@ def test_replica_never_replays_a_former_primary_past_the_switch(cluster, faults,
         time.sleep(2)
     timeline = cluster.exec_sql("SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)")[0][0]
     history = cluster.exec_sql(f"SELECT pg_read_file('pg_wal/{timeline}.history')")[0][0]
-    old_tli, switch = [(int(f[0]), _lsn(f[1])) for f in (l.split() for l in history.splitlines()) if len(f) >= 2][-1]
+    old_tli, switch = [(int(f[0]), lsn_to_int(f[1])) for f in (l.split() for l in history.splitlines()) if len(f) >= 2][-1]
     superseded = _segment_name(old_tli, switch)
     newer = _segment_name(int(timeline, 16), switch)
 
@@ -116,16 +108,16 @@ def test_replica_never_replays_a_former_primary_past_the_switch(cluster, faults,
     assert cluster.exec_sql("SELECT count(*) FROM superseded_probe") == [(0,)], "the leader holds the unacknowledged row"
     # Precondition: A archived its old timeline's last segment whole.
     deadline = time.time() + 120
-    while _sh(cluster, first, f"test -f {ARCHIVE}/{system_id}/{superseded} && echo yes") != "yes":
+    while sh(cluster, first, f"test -f {ARCHIVE}/{system_id}/{superseded} && echo yes") != "yes":
         assert time.time() < deadline, f"{first} never archived {superseded}: the case proves nothing"
         time.sleep(5)
     # The new timeline's copy of the segment is not archived yet.
     for node in (first, successor):
-        _sh(cluster, node, f"rm -f {ARCHIVE}/{system_id}/{newer}")
+        sh(cluster, node, f"rm -f {ARCHIVE}/{system_id}/{newer}")
 
     log = "/var/log/supervisor/patroni.err.log"
-    rewinds = int(_sh(cluster, away, f"grep -c 'running pg_rewind from' {log} || true") or 0)
-    _sh(cluster, away, "supervisorctl start patroni")
+    rewinds = int(sh(cluster, away, f"grep -c 'running pg_rewind from' {log} || true") or 0)
+    sh(cluster, away, "supervisorctl start patroni")
     deadline = time.time() + 300
     while (cluster.patroni_status(away) or {}).get("replication_state") != "streaming":
         assert time.time() < deadline, f"{away} did not stream within 300 s"
@@ -145,8 +137,8 @@ def test_replica_never_replays_a_former_primary_past_the_switch(cluster, faults,
     # ... as the replica it was: nothing replayed past the switch, nothing rewound.
     held = _count_on(away, pg_password, "superseded_probe")
     assert held == 0, f"{away} holds the unacknowledged row: it replayed {superseded} from {first}'s archive"
-    prev_link = _sh(cluster, away, f"grep -c 'incorrect prev-link' {log} || true")
+    prev_link = sh(cluster, away, f"grep -c 'incorrect prev-link' {log} || true")
     assert prev_link in ("", "0"), f"{away} replayed WAL past the switch ({superseded}) and found the prev-link wrong"
-    after = int(_sh(cluster, away, f"grep -c 'running pg_rewind from' {log} || true") or 0)
+    after = int(sh(cluster, away, f"grep -c 'running pg_rewind from' {log} || true") or 0)
     assert after == rewinds, f"{away}, only behind, was rewound: it replayed {superseded} past the switch"
     assert cluster.get_pg_system_id(away) == system_id

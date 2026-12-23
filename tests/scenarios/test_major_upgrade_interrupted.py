@@ -21,14 +21,14 @@ from pathlib import Path
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.dcs import patroni_scope
 from tests.helpers.layout import DATA_DIR
+from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import MeasuredRun, member_name, node_for_member
 from tests.helpers.mock_api import MockApiClient
+from tests.helpers.shell import sh
+from tests.helpers.upgrade import deliver_target, run_major_upgrade, TARGET, upgrade_record, watch_upgrade
 from tests.helpers.workload import TABLE, _analyse
-from tests.scenarios.test_major_upgrade import (
-    TARGET, _record, _scope, _sh, deliver_target, run_major_upgrade, watch_upgrade,
-)
 
 SCHEMA_TABLES = 3000
 VERIFY_DIR = "/tmp/flux-verify-kept"
@@ -50,9 +50,9 @@ def running_cluster(project_dir, compose_cmd, built_image):
 def cluster(source_major, running_cluster, docker_client):
     manager = ClusterManager(docker_client)
     manager.wait_for_healthy(expected_members=3, timeout=480)
-    assert _record(manager) is None, "a new cluster carries an upgrade record"
+    assert upgrade_record(manager) is None, "a new cluster carries an upgrade record"
     for name in BASE_NODES:
-        assert _sh(manager, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
+        assert sh(manager, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
     yield manager
     manager.cleanup_dynamic()
 
@@ -98,7 +98,7 @@ class KillLeaderOnce:
 
 def _dcs_paused(cluster) -> bool:
     node = next(n for n in BASE_NODES if cluster._container(n).status == "running")
-    raw = cluster.etcd_cmd(node, "get", "--print-value-only", f"/patroni/{_scope(cluster)}/config", retries=1)
+    raw = cluster.etcd_cmd(node, "get", "--print-value-only", f"/patroni/{patroni_scope(cluster)}/config", retries=1)
     return bool(raw.strip()) and json.loads(raw).get("pause") is True
 
 
@@ -146,7 +146,7 @@ def test_leader_killed_before_it_seals_aborts_to_the_old_major(
     assert not _dcs_paused(cluster), "an aborted upgrade resumes failover"
     for name in BASE_NODES:
         assert cluster.get_pg_system_id(name) == old_id, name
-        assert _sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
+        assert sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
 
@@ -184,12 +184,12 @@ def test_upgrade_waits_until_every_member_spec_asks_for_it(
 
     deadline = time.time() + 90
     while time.time() < deadline:
-        assert _record(cluster) is None, "the upgrade began before every member's spec asked for it"
+        assert upgrade_record(cluster) is None, "the upgrade began before every member's spec asked for it"
         time.sleep(5)
     # Held by the rule, not by anything else: the cluster stayed healthy and
     # the primary's agent named the members whose spec lacks the target.
     cluster.wait_for_healthy(expected_members=3, timeout=60)
-    log = _sh(cluster, first, "cat /var/log/supervisor/updater.out.log")
+    log = sh(cluster, first, "cat /var/log/supervisor/updater.out.log")
     assert "spec does not yet ask for PostgreSQL" in log, log[-2000:]
 
     others = [n for n in BASE_NODES if n != first]
@@ -202,7 +202,7 @@ def test_upgrade_waits_until_every_member_spec_asks_for_it(
         run.wait_for_writes_after(time.time(), timeout=300)
         run.settle(10)
     for name in BASE_NODES:
-        assert _sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == TARGET, name
+        assert sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == TARGET, name
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
 
@@ -244,7 +244,7 @@ def test_replica_restarted_before_the_seal_aborts_at_once(
     assert not _dcs_paused(cluster), "an aborted upgrade resumes failover"
     for name in BASE_NODES:
         assert cluster.get_pg_system_id(name) == old_id, name
-        assert _sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
+        assert sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"
 
@@ -276,7 +276,7 @@ def test_leader_killed_while_checking_the_new_major_resumes_the_upgrade(
         if record["step"] != "stopping" or not record.get("stop_lsn"):
             return False
         node = node_for_member(record["leader"])
-        return _sh(cluster, node, f"test -f /var/lib/postgresql/data/pg{TARGET}/PG_VERSION && echo yes") == "yes"
+        return sh(cluster, node, f"test -f /var/lib/postgresql/data/pg{TARGET}/PG_VERSION && echo yes") == "yes"
 
     def on_record_for(run):
         kills.append(KillLeaderOnce(faults, run, new_major_present))
@@ -320,8 +320,8 @@ def test_leader_killed_while_linking_fails_safe(
     assert _dcs_paused(cluster), "a failed upgrade keeps failover paused"
 
     keep = node_for_member(record["keep"])
-    assert _sh(cluster, keep, f"cat $({DATA_DIR})/PG_VERSION") == source_major, keep
-    control = _sh(cluster, keep, f"/usr/lib/postgresql/{source_major}/bin/pg_controldata $({DATA_DIR})")
+    assert sh(cluster, keep, f"cat $({DATA_DIR})/PG_VERSION") == source_major, keep
+    control = sh(cluster, keep, f"/usr/lib/postgresql/{source_major}/bin/pg_controldata $({DATA_DIR})")
     fields = {k.strip(): v.strip() for k, _, v in (line.partition(":") for line in control.splitlines())}
     assert fields.get("Database system identifier") == old_id, control
     present = _rows_in_copy(cluster, keep, source_major)

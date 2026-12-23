@@ -12,6 +12,7 @@ import pytest
 
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.measure import node_for_member
+from tests.helpers.waiting import wait_until
 
 DIR = "/var/lib/postgresql/backups"
 INTERVAL = 120
@@ -29,14 +30,6 @@ def _dump_time(name: str) -> datetime:
     return datetime.strptime(name, "pgdumpall-%Y%m%dT%H%M%SZ.sql.gz").replace(tzinfo=timezone.utc)
 
 
-def _wait(what: str, timeout: float, check):
-    deadline = time.time() + timeout
-    while not (found := check()):
-        assert time.time() < deadline, what
-        time.sleep(5)
-    return found
-
-
 @pytest.mark.timeout(1800)
 def test_every_member_holds_the_primarys_dumps(cluster):
     enabled = cluster._container("postgres-node1").exec_run(["printenv", "BACKUP_ENABLED"]).output.decode().strip()
@@ -46,21 +39,21 @@ def test_every_member_holds_the_primarys_dumps(cluster):
     primary = node_for_member(cluster.get_leader())
     replicas = [n for n in BASE_NODES if n != primary]
 
-    newest = _wait("the primary took no dump", 300, lambda: max(_dumps(cluster, primary), default=None))
+    newest = wait_until("the primary took no dump", lambda: max(_dumps(cluster, primary), default=None), timeout=300, every=5)
     digest = _dumps(cluster, primary)[newest]
     for n in replicas:
-        _wait(f"{n} holds no copy of {newest}", 300, lambda n=n: _dumps(cluster, n).get(newest) == digest)
+        wait_until(f"{n} holds no copy of {newest}", lambda n=n: _dumps(cluster, n).get(newest) == digest, timeout=300, every=5)
 
     # A failover: the new primary's next dump follows the schedule of the newest dump it holds.
     cluster._container(primary).stop(timeout=10)
-    new_primary = node_for_member(_wait("no member took over", 180,
-                                        lambda: (lambda l: l if l and node_for_member(l) != primary else None)(
-                                            cluster.get_leader())))
+    new_primary = node_for_member(wait_until(
+        "no member took over", lambda: (lambda l: l if l and node_for_member(l) != primary else None)(cluster.get_leader()),
+        timeout=180, every=5))
     promoted_at = time.time()
     held = max(_dumps(cluster, new_primary))
     due = _dump_time(held).timestamp() + INTERVAL
-    following = _wait("the new primary took no dump", 600,
-                      lambda: next((d for d in sorted(_dumps(cluster, new_primary)) if d > held), None))
+    following = wait_until("the new primary took no dump",
+                           lambda: next((d for d in sorted(_dumps(cluster, new_primary)) if d > held), None), timeout=600, every=5)
     taken = _dump_time(following).timestamp()
     assert taken >= due - 5, f"the new primary dumped at {following}, before {held} was an interval old"
     assert taken <= max(due, promoted_at) + CHECK + 60, f"{following} came long after it was due"
@@ -70,4 +63,4 @@ def test_every_member_holds_the_primarys_dumps(cluster):
     cluster.wait_for_healthy(expected_members=3, timeout=600)
     newest = max(_dumps(cluster, new_primary))
     digest = _dumps(cluster, new_primary)[newest]
-    _wait(f"{primary} holds no copy of {newest}", 300, lambda: _dumps(cluster, primary).get(newest) == digest)
+    wait_until(f"{primary} holds no copy of {newest}", lambda: _dumps(cluster, primary).get(newest) == digest, timeout=300, every=5)

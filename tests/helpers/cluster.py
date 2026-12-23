@@ -58,6 +58,13 @@ EXTRA_NODES = {
 }
 
 NETWORK_NAME = f"{PROJECT}_cluster_network"
+
+
+def peer_ips(node: str) -> list[str]:
+    """The addresses of the base members other than ``node``."""
+    return [cfg.ip for name, cfg in BASE_NODES.items() if name != node]
+
+
 # What an extra member started with keep_data keeps across containers: the paths a compose member has volumes for.
 KEPT_VOLUMES = {"data": "/var/lib/postgresql/data", "etcd": "/var/lib/etcd", "certs": "/etc/ssl/cluster"}
 

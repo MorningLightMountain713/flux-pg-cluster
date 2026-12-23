@@ -10,27 +10,14 @@ identifier.
 """
 from __future__ import annotations
 
-import json
 import time
 
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.dcs import set_dcs
 from tests.helpers.measure import member_name, node_for_member
-from tests.scenarios.test_major_upgrade import _scope
-
-
-def _sh(cluster, node: str, script: str) -> str:
-    out = cluster._container(node).exec_run(["sh", "-c", script])
-    return out.output.decode(errors="replace").strip()
-
-
-def _set_dcs(cluster, node: str, **values) -> None:
-    key = f"/patroni/{_scope(cluster)}/config"
-    config = json.loads(cluster.etcd_cmd(node, "get", "--print-value-only", key))
-    config.update({k: v for k, v in values.items() if k != "parameters"})
-    config.setdefault("postgresql", {}).setdefault("parameters", {}).update(values.get("parameters", {}))
-    cluster.etcd_cmd(node, "put", key, json.dumps(config))
+from tests.helpers.shell import sh
 
 
 @pytest.mark.timeout(3000)
@@ -40,9 +27,9 @@ def test_replica_without_its_wal_is_cloned_again(cluster, pg_password):
     leader = node_for_member(cluster.get_leader())
     replica = next(n for n in BASE_NODES if n != leader)
 
-    _set_dcs(cluster, leader, member_slots_ttl=0, parameters={"wal_keep_size": "16MB"})
+    set_dcs(cluster, leader, member_slots_ttl=0, parameters={"wal_keep_size": "16MB"})
     time.sleep(15)  # every Patroni applies the DCS config within a loop
-    _sh(cluster, replica, "supervisorctl stop patroni")
+    sh(cluster, replica, "supervisorctl stop patroni")
 
     # No slot may keep the stopped replica's WAL.
     slot = member_name(BASE_NODES[replica].ip).replace("-", "_")
@@ -59,12 +46,12 @@ def test_replica_without_its_wal_is_cloned_again(cluster, pg_password):
         cluster.exec_sql("CHECKPOINT")
     # WAL older than every member's archive retention: emptied here.
     for n in BASE_NODES:
-        _sh(cluster, n, "rm -rf /var/lib/postgresql/data/wal-archive/*")
-    _sh(cluster, replica, "supervisorctl start patroni")
+        sh(cluster, n, "rm -rf /var/lib/postgresql/data/wal-archive/*")
+    sh(cluster, replica, "supervisorctl start patroni")
 
     # The replica must be starved: the leader no longer has the WAL it asks for.
     deadline = time.time() + 300
-    while _sh(cluster, replica, "grep -c 'has already been removed' /var/log/supervisor/patroni.err.log") in ("", "0"):
+    while sh(cluster, replica, "grep -c 'has already been removed' /var/log/supervisor/patroni.err.log") in ("", "0"):
         assert time.time() < deadline, "the replica was never refused WAL: the test proved nothing"
         time.sleep(5)
 
@@ -72,7 +59,7 @@ def test_replica_without_its_wal_is_cloned_again(cluster, pg_password):
     reinit = ""
     while time.time() < deadline:
         state = (cluster.patroni_status(replica) or {}).get("replication_state")
-        reinit = _sh(cluster, replica, "grep -c 'REPLICA RECLONE' /var/log/supervisor/updater.out.log")
+        reinit = sh(cluster, replica, "grep -c 'REPLICA RECLONE' /var/log/supervisor/updater.out.log")
         if state == "streaming" and reinit not in ("", "0"):
             break
         time.sleep(15)

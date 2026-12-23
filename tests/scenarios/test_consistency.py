@@ -18,17 +18,13 @@ import time
 
 import pytest
 
-from tests.helpers.cluster import BASE_NODES
+from tests.helpers.cluster import BASE_NODES, peer_ips
 from tests.helpers.elle import History, Worker, build_elle_image, ensure_table, run_elle
 from tests.helpers.measure import node_for_member
 from tests.helpers.timeline import RESULTS_DIR
 from tests.helpers.workload import dsn
 
 KEYS = 8
-
-
-def _peers(node: str) -> list[str]:
-    return [cfg.ip for name, cfg in BASE_NODES.items() if name != node]
 
 
 class Nemesis(threading.Thread):
@@ -58,7 +54,7 @@ class Nemesis(threading.Thread):
                 elif fault == "postmaster":
                     self.faults.kill_postmaster(container)
                 elif fault == "partition":
-                    self.faults.partition(container, _peers(node))
+                    self.faults.partition(container, peer_ips(node))
                     self.stop_event.wait(40)
                     self.faults.heal(container)
                 else:

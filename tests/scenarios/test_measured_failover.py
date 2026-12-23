@@ -19,7 +19,7 @@ from datetime import datetime
 
 import pytest
 
-from tests.helpers.cluster import BASE_NODES
+from tests.helpers.cluster import BASE_NODES, peer_ips
 from tests.helpers.layout import DATA_DIR
 from tests.helpers.measure import MeasuredRun, node_for_member
 
@@ -64,10 +64,6 @@ def _check_promotion(cluster, run) -> None:
     seconds = _promotion_seconds(cluster, node)
     run.extra["promotion_seconds"] = seconds
     assert seconds <= PROMOTION_BOUND, f"{node} took {seconds}s to promote"
-
-
-def _peers(node: str) -> list[str]:
-    return [cfg.ip for name, cfg in BASE_NODES.items() if name != node]
 
 
 def _check_rpo(run: MeasuredRun, synchronous: bool) -> None:
@@ -222,7 +218,7 @@ def test_partition_primary(cluster, faults, pg_password, timers, synchronous):
     with MeasuredRun(cluster, pg_password, "partition-primary", first=BASE_NODES[node].ip) as run:
         run.settle(10)
         t_fault = run.timeline.mark("fault", action="partition from peers", member=leader)
-        faults.partition(container, _peers(node))
+        faults.partition(container, peer_ips(node))
         try:
             demoted = None
             deadline = time.time() + 300

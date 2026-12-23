@@ -25,13 +25,9 @@ import pytest
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.layout import DATA_DIR
 from tests.helpers.measure import PG_PORT, node_for_member
+from tests.helpers.shell import sh
 
 REJOIN_SECONDS = 600  # under the agent's 15-minute stuck window: Patroni's own clone
-
-
-def _sh(cluster, node: str, script: str, user: str = "root") -> str:
-    out = cluster._container(node).exec_run(["sh", "-c", script], user=user)
-    return out.output.decode(errors="replace").strip()
 
 
 @pytest.mark.timeout(REJOIN_SECONDS + 900)
@@ -75,29 +71,29 @@ def test_member_whose_rewind_fails_is_cloned_again(cluster, faults, pg_password,
         if stop == "immediate":
             # Patroni frozen first, so it cannot shut PostgreSQL down cleanly; supervisord then kills it.
             faults.freeze_patroni(BASE_NODES[old].container_name)
-            _sh(cluster, old, pg_ctl_stop + "; supervisorctl stop patroni")
+            sh(cluster, old, pg_ctl_stop + "; supervisorctl stop patroni")
         else:
-            _sh(cluster, old, "supervisorctl stop patroni; sleep 2; " + pg_ctl_stop)
-        state = _sh(cluster, old, f"D=$({DATA_DIR}); /usr/lib/postgresql/$(cat $D/PG_VERSION)/bin/pg_controldata $D"
-                                  " | grep 'Database cluster state'")
+            sh(cluster, old, "supervisorctl stop patroni; sleep 2; " + pg_ctl_stop)
+        state = sh(cluster, old, f"D=$({DATA_DIR}); /usr/lib/postgresql/$(cat $D/PG_VERSION)/bin/pg_controldata $D"
+                                 " | grep 'Database cluster state'")
         assert ("in production" in state) == (stop == "immediate"), f"stopped {stop}: {state}"
-        control = _sh(cluster, old, f"D=$({DATA_DIR}); /usr/lib/postgresql/$(cat $D/PG_VERSION)/bin/pg_controldata $D")
+        control = sh(cluster, old, f"D=$({DATA_DIR}); /usr/lib/postgresql/$(cat $D/PG_VERSION)/bin/pg_controldata $D")
         wal_file = next(line.split(":", 1)[1].strip() for line in control.splitlines()
                         if line.startswith("Latest checkpoint's REDO WAL file"))
-        removed = _sh(cluster, old, f"D=$({DATA_DIR}); rm -v $D/pg_wal/{wal_file}")
+        removed = sh(cluster, old, f"D=$({DATA_DIR}); rm -v $D/pg_wal/{wal_file}")
         assert wal_file in removed, removed
     finally:
         faults.heal(BASE_NODES[old].container_name)
-    _sh(cluster, old, "supervisorctl start patroni")
+    sh(cluster, old, "supervisorctl start patroni")
 
     cluster.wait_for_healthy(expected_members=3, timeout=REJOIN_SECONDS)
     assert cluster.get_pg_system_id(old) == system_id
-    rewind = _sh(cluster, old, "grep -cE 'pg_rewind exit code=1|Failed to rewind|removing data directory|"
-                               "Removing data directory' /var/log/supervisor/patroni.err.log")
+    rewind = sh(cluster, old, "grep -cE 'pg_rewind exit code=1|Failed to rewind|removing data directory|"
+                              "Removing data directory' /var/log/supervisor/patroni.err.log")
     assert rewind not in ("", "0"), "the member rejoined without the rewind failing: the test proved nothing"
     if stop == "immediate":
-        crash = _sh(cluster, old, "grep -c -e 'Crash recovery finished with code=-6' "
-                                  "-e 'Crash recovery failed and the leader runs a newer timeline' "
-                                  "/var/log/supervisor/patroni.err.log")
+        crash = sh(cluster, old, "grep -c -e 'Crash recovery finished with code=-6' "
+                                 "-e 'Crash recovery failed and the leader runs a newer timeline' "
+                                 "/var/log/supervisor/patroni.err.log")
         assert crash not in ("", "0", "1"), "the crash recovery's PANIC did not fail the rewind: " + crash
     assert cluster.exec_sql("SELECT count(*) FROM rewind_probe WHERE v = -1") == [(1,)]

@@ -15,13 +15,11 @@ import json
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.dcs import patroni_scope
+from tests.helpers.failsafe import ETCD_PORTS, MAX_GAP_SECONDS, OUTAGE_SECONDS
 from tests.helpers.faults import Link
 from tests.helpers.measure import MeasuredRun, node_for_member
-from tests.scenarios.test_major_upgrade import _scope
 
-ETCD_PORTS = "2379:2384"  # client and peer ports, container and host mappings
-OUTAGE_SECONDS = 120
-MAX_GAP_SECONDS = 15
 
 CELLS = [pytest.param(1, 0, id="rtt1ms-loss0pct"), pytest.param(300, 5, id="rtt300ms-loss5pct")]
 
@@ -43,7 +41,7 @@ def _uncut_etcd(faults, name: str) -> None:
 @pytest.mark.parametrize("rtt_ms,loss_pct", CELLS)
 def test_primary_survives_etcd_without_quorum(cluster, faults, pg_password, rtt_ms, loss_pct):
     cluster.wait_for_healthy(expected_members=3, timeout=480)
-    config = json.loads(cluster.etcd_cmd("postgres-node1", "get", "--print-value-only", f"/patroni/{_scope(cluster)}/config"))
+    config = json.loads(cluster.etcd_cmd("postgres-node1", "get", "--print-value-only", f"/patroni/{patroni_scope(cluster)}/config"))
     assert config.get("failsafe_mode") is True, f"failsafe_mode is not on: {config.get('failsafe_mode')!r}"
     link = Link(delay_ms=rtt_ms / 2, jitter_ms=rtt_ms / 20, loss_pct=loss_pct)
     leader = cluster.get_leader()

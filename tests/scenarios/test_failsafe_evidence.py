@@ -24,9 +24,9 @@ from datetime import datetime
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.failsafe import assert_no_overlap, one_sided_outage, OUTAGE_SECONDS
 from tests.helpers.faults import Link
 from tests.helpers.timeline import RESULTS_DIR
-from tests.scenarios.test_failsafe_one_sided import OUTAGE_SECONDS, _assert_no_overlap, _one_sided_outage
 
 # One-way delay per member (the round trip is twice it) and loss on every link.
 CELLS = {
@@ -75,10 +75,10 @@ def test_failsafe_outages(cluster, faults, pg_password, request, cell):
     samples = []
     try:
         for i in range(outages):
-            run, primary, stopped, promoted = _one_sided_outage(
+            run, primary, stopped, promoted = one_sided_outage(
                 cluster, faults, pg_password, f"failsafe-evidence-{cell}-{i}", CELLS[cell], rest_cut=False)
             samples.append(_sample(run, primary, stopped, promoted))
-            _assert_no_overlap(run, primary, stopped, promoted)
+            assert_no_overlap(run, primary, stopped, promoted)
     finally:
         RESULTS_DIR.mkdir(exist_ok=True)
         (RESULTS_DIR / f"failsafe-evidence-{cell}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json").write_text(

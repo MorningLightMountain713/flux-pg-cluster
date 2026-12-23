@@ -18,9 +18,9 @@ import time
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
+from tests.helpers.dcs import patroni_scope
+from tests.helpers.failsafe import ETCD_PORTS, MAX_GAP_SECONDS, OUTAGE_SECONDS
 from tests.helpers.measure import MeasuredRun, member_name, node_for_member
-from tests.scenarios.test_failsafe import ETCD_PORTS, MAX_GAP_SECONDS, OUTAGE_SECONDS
-from tests.scenarios.test_major_upgrade import _scope
 
 NEW = "test-node4"
 
@@ -65,7 +65,7 @@ def test_primary_survives_etcd_without_quorum_after_a_replacement(cluster, fault
         while not all("\n  verify_client: optional\n" in _patroni_yml(cluster, n) for n in members):
             assert time.time() < deadline, "the members did not all require the cluster's certificate"
             time.sleep(5)
-        failsafe = json.loads(cluster.etcd_cmd(leader, "get", "--print-value-only", f"/patroni/{_scope(cluster)}/failsafe"))
+        failsafe = json.loads(cluster.etcd_cmd(leader, "get", "--print-value-only", f"/patroni/{patroni_scope(cluster)}/failsafe"))
 
         with MeasuredRun(cluster, pg_password, "failsafe-after-replacement") as run:
             run.extra["failsafe_topology"] = failsafe

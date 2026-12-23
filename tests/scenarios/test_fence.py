@@ -17,8 +17,8 @@ from datetime import datetime, timezone
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.failsafe import pg_log_times, stops
 from tests.helpers.measure import MeasuredRun, node_for_member
-from tests.scenarios.test_failsafe_one_sided import _pg_log_times, stops
 
 PROMOTION_WAIT_SECONDS = 120
 
@@ -39,7 +39,7 @@ def test_stalled_patroni_on_the_primary_is_fenced_before_a_replica_promotes(clus
             deadline = time.time() + PROMOTION_WAIT_SECONDS
             while time.time() < deadline and not any(promoted.values()):
                 time.sleep(1)
-                promoted = {n: [t for t in _pg_log_times(cluster, n, "selected new timeline ID") if t >= frozen_at]
+                promoted = {n: [t for t in pg_log_times(cluster, n, "selected new timeline ID") if t >= frozen_at]
                             for n in BASE_NODES if n != primary}
             run.settle(10)
             stopped = stops(cluster, primary, frozen_at)

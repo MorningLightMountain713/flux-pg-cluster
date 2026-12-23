@@ -19,20 +19,12 @@ from __future__ import annotations
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
-from tests.helpers.faults import Link
 from tests.helpers.measure import MeasuredRun, member_name, node_for_member
+from tests.helpers.topology import shape_topology, TOPOLOGIES
 
 STEADY_SECONDS = 90
 BASELINE_SECONDS = 30
 
-# Pair RTT (ms) and loss (%) for roles a, b, c: a and b are "near" each other.
-TOPOLOGIES = {
-    "two-near-one-far": {("a", "b"): (15, 0), ("a", "c"): (110, 0), ("b", "c"): (110, 0)},
-    "triangle": {("a", "b"): (20, 0), ("a", "c"): (80, 0), ("b", "c"): (150, 0)},
-    "far-and-lossy": {("a", "b"): (15, 0), ("a", "c"): (150, 2), ("b", "c"): (150, 2)},
-    "near-and-overseas": {("a", "b"): (20, 0), ("a", "c"): (165, 1), ("b", "c"): (180, 1)},
-    "intercontinental": {("a", "b"): (90, 0), ("a", "c"): (180, 0), ("b", "c"): (250, 0)},
-}
 CASES = [pytest.param(t, where, id=f"{t}-primary-{where}") for t in TOPOLOGIES for where in ("near", "far")]
 
 
@@ -47,20 +39,6 @@ def _roles(primary_node: str, where: str) -> dict[str, str]:
     if where == "near":
         return {"a": primary_node, "b": others[0], "c": others[1]}
     return {"a": others[0], "b": others[1], "c": primary_node}
-
-
-def _shape(faults, roles: dict[str, str], topology) -> dict:
-    links: dict[str, dict[str, Link]] = {node: {} for node in roles.values()}
-    described = {}
-    for (x, y), (rtt, loss) in topology.items():
-        nx, ny = roles[x], roles[y]
-        link = Link(delay_ms=rtt / 2, jitter_ms=rtt / 20, loss_pct=loss)
-        links[nx][BASE_NODES[ny].ip] = link
-        links[ny][BASE_NODES[nx].ip] = link
-        described[f"{nx}<->{ny}"] = {"rtt_ms": rtt, "loss_pct": loss}
-    for node, peers in links.items():
-        faults.shape_links(BASE_NODES[node].container_name, peers)
-    return described
 
 
 def _replica_rtts(primary_role: str, topology) -> dict[str, int]:
@@ -97,7 +75,7 @@ def test_topology(cluster, faults, pg_password, topology_name, where):
     with MeasuredRun(cluster, pg_password, f"topology-{topology_name}-primary-{where}-baseline") as baseline:
         baseline.settle(BASELINE_SECONDS)
     try:
-        links = _shape(faults, roles, TOPOLOGIES[topology_name])
+        links = shape_topology(faults, roles, TOPOLOGIES[topology_name])
         with MeasuredRun(cluster, pg_password, f"topology-{topology_name}-primary-{where}-steady") as steady:
             steady.extra.update(links=links, roles={r: member_name(BASE_NODES[n].ip) for r, n in roles.items()})
             steady.settle(STEADY_SECONDS)

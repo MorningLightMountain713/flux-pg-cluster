@@ -22,18 +22,10 @@ import pytest
 
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.measure import member_name, node_for_member
+from tests.helpers.shell import sh
+from tests.helpers.wal import lsn_to_int
 
 SEGMENT_BITS = 24  # 16 MB WAL segments
-
-
-def _sh(cluster, node: str, script: str) -> str:
-    out = cluster._container(node).exec_run(["sh", "-c", script])
-    return out.output.decode(errors="replace").strip()
-
-
-def _lsn(text: str) -> int:
-    hi, lo = text.split("/")
-    return (int(hi, 16) << 32) + int(lo, 16)
 
 
 def _fail_over_to(cluster, killed: str, successor: str) -> None:
@@ -65,7 +57,7 @@ def _switch_points(cluster) -> list[tuple[int, int]]:
     for line in history.splitlines():
         fields = line.split()
         if len(fields) >= 2 and fields[0].isdigit():
-            points.append((int(fields[0]), _lsn(fields[1])))
+            points.append((int(fields[0]), lsn_to_int(fields[1])))
     return points
 
 
@@ -81,13 +73,13 @@ def test_replica_away_through_two_promotions_streams_again(cluster):
     cluster.exec_sql("CHECKPOINT")
     deadline = time.time() + 60
     while True:
-        written = _lsn(cluster.exec_sql("SELECT pg_current_wal_lsn()::text")[0][0])
+        written = lsn_to_int(cluster.exec_sql("SELECT pg_current_wal_lsn()::text")[0][0])
         received = ((cluster.patroni_status(away) or {}).get("xlog") or {}).get("received_location") or 0
         if received >= written:
             break
         assert time.time() < deadline, f"{away} never received {written:X} (at {received:X})"
         time.sleep(1)
-    _sh(cluster, away, "supervisorctl stop patroni")
+    sh(cluster, away, "supervisorctl stop patroni")
     assert cluster.patroni_status(away) is None, f"{away}'s Patroni still answers"
 
     _fail_over_to(cluster, first, second)
@@ -102,16 +94,16 @@ def test_replica_away_through_two_promotions_streams_again(cluster):
         f"{away} stopped at {received:X}, outside the first switch's segment {points}: the case proves nothing")
     segments = [lsn >> SEGMENT_BITS for _, lsn in points]
 
-    _sh(cluster, away, "supervisorctl start patroni")
+    sh(cluster, away, "supervisorctl start patroni")
     started = time.time()
     deadline = started + 300
     while (cluster.patroni_status(away) or {}).get("replication_state") != "streaming":
         if time.time() > deadline:
-            refused = _sh(cluster, away, "grep -c 'has already been removed' /var/log/supervisor/patroni.err.log")
+            refused = sh(cluster, away, "grep -c 'has already been removed' /var/log/supervisor/patroni.err.log")
             pytest.fail(f"{away} did not stream within 300 s; switch segments {segments}, "
                         f"'already been removed' refusals: {refused}")
         time.sleep(5)
     assert segments[0] != segments[1], f"both switches fell in segment {segments[0]:X}"
     assert cluster.get_pg_system_id(away) == system_id
-    assert "REPLICA RECLONE" not in _sh(cluster, away, "cat /var/log/supervisor/updater.out.log")
+    assert "REPLICA RECLONE" not in sh(cluster, away, "cat /var/log/supervisor/updater.out.log")
     cluster.wait_for_healthy(expected_members=3, timeout=300)

@@ -13,7 +13,8 @@ import pytest
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.layout import DATA_DIR
 from tests.helpers.measure import MeasuredRun
-from tests.scenarios.test_major_upgrade import TARGET, _record, _sh
+from tests.helpers.shell import sh
+from tests.helpers.upgrade import TARGET, upgrade_record
 
 
 @pytest.fixture(scope="module")
@@ -22,7 +23,6 @@ def source_major(request):
     if int(major) >= int(TARGET):
         pytest.skip(f"run with --postgres-major below {TARGET}")
     return major
-
 
 
 @pytest.mark.timeout(3600)
@@ -47,7 +47,7 @@ def test_refused_upgrade_restores_the_old_major(cluster, project_dir, compose_cm
         deadline, record = time.time() + 1200, None
         while time.time() < deadline:
             try:
-                record = _record(cluster)
+                record = upgrade_record(cluster)
             except Exception:  # noqa: BLE001
                 record = None
             if record and record["step"] in ("aborted", "done", "failed"):
@@ -63,6 +63,6 @@ def test_refused_upgrade_restores_the_old_major(cluster, project_dir, compose_cm
 
     for name in BASE_NODES:
         assert cluster.get_pg_system_id(name) == old_id, name
-        assert _sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
+        assert sh(cluster, name, f"cat $({DATA_DIR})/PG_VERSION") == source_major, name
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"

@@ -21,8 +21,8 @@ from datetime import datetime, timezone
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.failsafe import pg_log_times
 from tests.helpers.measure import MeasuredRun, node_for_member
-from tests.scenarios.test_failsafe_one_sided import _pg_log_times
 
 PROMOTION_WAIT_SECONDS = 180
 WATCH_SECONDS = 90
@@ -106,7 +106,7 @@ def test_a_primary_frozen_past_ttl_does_not_take_the_cluster_back(cluster, fault
 
     assert old_member not in holders, (
         f"the woken primary {old_member} took the leader key back (holders seen: {sorted(set(holders))})")
-    restarted = [t for t in _pg_log_times(cluster, old, "starting primary after failure") if t >= woke]
+    restarted = [t for t in pg_log_times(cluster, old, "starting primary after failure") if t >= woke]
     assert not restarted, f"the woken primary started PostgreSQL as primary again at {restarted}"
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"

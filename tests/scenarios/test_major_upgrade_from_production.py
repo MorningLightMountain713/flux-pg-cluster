@@ -17,7 +17,7 @@ import pytest
 from tests.helpers.cluster import BASE_NODES, MOCK_API_URL, NODE_IMAGE, ip
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.mock_api import MockApiClient
-from tests.scenarios.test_major_upgrade import TARGET, run_major_upgrade
+from tests.helpers.upgrade import run_major_upgrade, TARGET
 
 
 @pytest.fixture(scope="module")

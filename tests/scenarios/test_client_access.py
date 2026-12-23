@@ -20,8 +20,8 @@ import pytest
 
 from tests.helpers.access import ANYBODY, LOGIN_BY_CERTIFICATE, REPLICATION_BY_CERTIFICATE, wait_for_rules
 from tests.helpers.cluster import BASE_NODES, ip
+from tests.helpers.dcs import patroni_scope
 from tests.helpers.measure import PG_PORT, member_name, node_for_member
-from tests.scenarios.test_major_upgrade import _scope
 
 OUTSIDER = "203.0.113.5"
 PROXY_PORT = 5433
@@ -157,7 +157,7 @@ def test_the_setting_opens_and_closes_a_running_cluster(cluster, faults, outside
     assert f"role postgres from {OUTSIDER} over TLS" in logs[primary], "the primary did not name the outsider"
     for name in BASE_NODES:
         assert f"a client of the proxy from {OUTSIDER} without TLS" in logs[name], f"{name}'s proxy did not name the outsider"
-    kept = f"/flux-pg/{_scope(cluster)}/outside_logins/"
+    kept = f"/flux-pg/{patroni_scope(cluster)}/outside_logins/"
     keys = [kept + member_name(BASE_NODES[primary].ip)] + [kept + member_name(node.ip) + "/proxy" for node in BASE_NODES.values()]
     deadline = time.time() + 30
     while missing := [k for k in keys if OUTSIDER not in cluster.etcd_cmd(primary, "get", "--print-value-only", k)]:

@@ -10,7 +10,7 @@ import docker
 import pytest
 import urllib3
 
-from tests.helpers.cluster import ClusterManager, MOCK_API_URL
+from tests.helpers.cluster import ClusterManager, MOCK_API_URL, NODE_IMAGE
 from tests.helpers.faults import Faults, build_tools_image
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.mock_api import MockApiClient
@@ -148,6 +148,16 @@ def built_image(project_dir: Path, compose_cmd: list[str], request):
     if not request.config.getoption("--skip-image-build") and not request.config.getoption("--cluster-image"):
         subprocess.run(compose_cmd + ["build"], cwd=project_dir, check=True)
     return True
+
+
+@pytest.fixture(scope="module")
+def rollout_images(request, docker_client, built_image):
+    source = request.config.getoption("--rollout-from-image")
+    if not source:
+        pytest.skip("provide --rollout-from-image with the image a deployment runs today")
+    old, new = docker_client.images.get(source), docker_client.images.get(NODE_IMAGE)
+    assert old.id != new.id
+    return old.id, new.id
 
 
 @pytest.fixture(scope="module")

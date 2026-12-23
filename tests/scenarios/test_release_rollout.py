@@ -27,22 +27,12 @@ import docker
 import pytest
 
 from tests.helpers.access import ANYBODY, REPLICATION_BY_CERTIFICATE, wait_for_rules
-from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL, NODE_IMAGE
+from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL
 from tests.helpers.evidence import save_member_logs
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import MeasuredRun, node_for_member
 from tests.helpers.mock_api import MockApiClient
 from tests.helpers.timeline import RESULTS_DIR
-
-
-@pytest.fixture(scope="module")
-def rollout_images(request, docker_client, built_image):
-    source = request.config.getoption("--rollout-from-image")
-    if not source:
-        pytest.skip("provide --rollout-from-image with the image a deployment runs today")
-    old, new = docker_client.images.get(source), docker_client.images.get(NODE_IMAGE)
-    assert old.id != new.id
-    return old.id, new.id
 
 
 # Every case starts from a fresh cluster on the old image, so these fixtures

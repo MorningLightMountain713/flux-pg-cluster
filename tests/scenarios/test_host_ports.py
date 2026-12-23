@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import json
 import subprocess
-import time
 
 import psycopg2
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.waiting import wait_until
 
 # container port, host port
 PORTS = [(6432, 15432), (6433, 15439), (7008, 18008), (4379, 12379), (4380, 12380)]
@@ -71,14 +71,6 @@ def _listed(container) -> list[dict]:
         return []
 
 
-def _wait(what, check, timeout):
-    deadline = time.time() + timeout
-    while not (found := check()):
-        assert time.time() < deadline, what
-        time.sleep(3)
-    return found
-
-
 @pytest.mark.timeout(1800)
 def test_a_cluster_forms_serves_and_fails_over_through_its_host_ports(members, pg_password):
     names = list(members)
@@ -87,11 +79,12 @@ def test_a_cluster_forms_serves_and_fails_over_through_its_host_ports(members, p
         listed = _listed(container)
         return listed if sum(m["state"] in ("running", "streaming") for m in listed) == count else None
 
-    listed = _wait("the three members never ran", lambda: streaming(members[names[0]], 3), 600)
+    listed = wait_until("the three members never ran", lambda: streaming(members[names[0]], 3), timeout=600, every=3)
     assert {m["port"] for m in listed} == {15432}, listed
     assert all(":18008/" in m["api_url"] for m in listed), listed
     for name in names:  # every member's proxy, at its host port
-        _wait(f"the proxy on {name} never routed", lambda n=name: _tries(lambda: _write(BASE_NODES[n].ip, 15439, pg_password, 1)), 90)
+        wait_until(f"the proxy on {name} never routed",
+                   lambda n=name: _tries(lambda: _write(BASE_NODES[n].ip, 15439, pg_password, 1)), timeout=90, every=3)
     # Its own etcd over loopback at the container port, the others' at their host ports.
     for name in names:
         hosts = members[name].exec_run(["grep", "-m1", "hosts:", "/etc/patroni/patroni.yml"]).output.decode()
@@ -102,9 +95,11 @@ def test_a_cluster_forms_serves_and_fails_over_through_its_host_ports(members, p
     primary = next(n for n, cfg in BASE_NODES.items() if "node-" + cfg.ip.replace(".", "-") == leader)
     rest = [n for n in names if n != primary]
     members[primary].kill()
-    _wait("no member took over", lambda: next((m for m in _listed(members[rest[0]]) if m["role"] == "leader" and m["name"] != leader
-                                               and m["state"] == "running"), None), 180)
-    _wait("no write through a surviving member's proxy", lambda: _tries(lambda: _write(BASE_NODES[rest[0]].ip, 15439, pg_password, 2)), 90)
+    wait_until("no member took over",
+               lambda: next((m for m in _listed(members[rest[0]]) if m["role"] == "leader" and m["name"] != leader
+                             and m["state"] == "running"), None), timeout=180, every=3)
+    wait_until("no write through a surviving member's proxy",
+               lambda: _tries(lambda: _write(BASE_NODES[rest[0]].ip, 15439, pg_password, 2)), timeout=90, every=3)
 
 
 def _tries(action) -> bool:

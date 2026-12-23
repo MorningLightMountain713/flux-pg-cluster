@@ -11,7 +11,6 @@ from tests.helpers.layout import DATA_DIR, MOUNT, NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.waiting import wait_until
-from tests.scenarios.test_release_rollout import rollout_images
 
 
 COHORT = "/var/lib/etcd/.flux-placement-cohort.json"

@@ -19,7 +19,7 @@ import pytest
 
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.measure import member_name, node_for_member
-from tests.scenarios.test_network_topologies import TOPOLOGIES, _shape
+from tests.helpers.topology import shape_topology, TOPOLOGIES
 
 # Nine measurements, one per UPDATE_INTERVAL_SECONDS (5), then the hold, then slack for slow cycles.
 SETTLE_SECONDS = 45 + 60 + 75
@@ -81,7 +81,7 @@ def test_off_keeps_a_far_primary(request, cluster, faults):
     far = node_for_member(cluster.get_leader())
     near = [n for n in BASE_NODES if n != far]
     try:
-        _shape(faults, {"a": near[0], "b": near[1], "c": far}, TOPOLOGIES["near-and-overseas"])
+        shape_topology(faults, {"a": near[0], "b": near[1], "c": far}, TOPOLOGIES["near-and-overseas"])
         assert _commit_ms(cluster, far) > 100, "the primary is not far from the others: the case proves nothing"
         time.sleep(2 * SETTLE_SECONDS + 60)
         assert cluster.get_leader() == member_name(BASE_NODES[far].ip), "the primary handed over with PRIMARY_PLACEMENT=off"
@@ -100,7 +100,7 @@ def test_a_far_primary_hands_over_once_and_not_away_from_its_clients(request, cl
     near = [n for n in BASE_NODES if n != far]
     password = f"export PGPASSWORD='{pg_password}'; "
     try:
-        _shape(faults, {"a": near[0], "b": near[1], "c": far}, TOPOLOGIES["near-and-overseas"])
+        shape_topology(faults, {"a": near[0], "b": near[1], "c": far}, TOPOLOGIES["near-and-overseas"])
 
         # Clients beside the primary: an app's connection on this host.
         _sh(cluster, far, password + "exec psql -h 127.0.0.1 -U postgres -c 'select pg_sleep(3000)' -c x", detach=True)

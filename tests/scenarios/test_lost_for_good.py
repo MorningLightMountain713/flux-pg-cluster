@@ -21,8 +21,8 @@ import time
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
+from tests.helpers.dcs import patroni_scope
 from tests.helpers.measure import MeasuredRun, member_name, node_for_member
-from tests.scenarios.test_major_upgrade import _scope
 
 ALL = {**BASE_NODES, **EXTRA_NODES}
 RECOVERY_SECONDS = 900
@@ -155,7 +155,7 @@ def test_five_members_losing_the_primary_and_a_replica_at_once_keep_writing(fres
         time.sleep(3)
     with MeasuredRun(cluster, pg_password, "primary-and-replica-of-five",
                      also=tuple(EXTRA_NODES[n].ip for n in grown)) as run:
-        run.extra["sync"] = cluster.etcd_cmd(primary, "get", "--print-value-only", f"/patroni/{_scope(cluster)}/sync")
+        run.extra["sync"] = cluster.etcd_cmd(primary, "get", "--print-value-only", f"/patroni/{patroni_scope(cluster)}/sync")
         run.settle(20)
         t = run.timeline.mark("fault", action="docker kill", members=[primary, replica])
         for name in (primary, replica):

@@ -21,10 +21,10 @@ import time
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.dcs import patroni_scope
 from tests.helpers.faults import PATRONI_COMMAND_LINE
 from tests.helpers.measure import member_name, node_for_member
 from tests.helpers.waiting import wait_until
-from tests.scenarios.test_major_upgrade import _scope
 
 PSQL = "psql -X -h /var/run/postgresql -d postgres -Atc"
 # Stops Patroni as soon as this member's PostgreSQL is a primary. It runs as
@@ -59,7 +59,7 @@ def test_the_leader_before_a_short_lived_one_does_not_promote_on_its_own_word(cl
     others = [n for n in BASE_NODES if n != first]
     cluster.exec_sql("CREATE TABLE short_lived_leader (v int PRIMARY KEY)")
     cluster.exec_sql("INSERT INTO short_lived_leader VALUES (1)")
-    sync_key = f"/patroni/{_scope(cluster)}/sync"
+    sync_key = f"/patroni/{patroni_scope(cluster)}/sync"
     # Patroni takes the replicas into /sync one after the other: wait for both.
     names = sorted(member_name(BASE_NODES[n].ip) for n in others)
     before = wait_until("/sync names the primary and both replicas", lambda: next(
