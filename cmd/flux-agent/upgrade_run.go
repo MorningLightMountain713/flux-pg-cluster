@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
@@ -219,11 +219,11 @@ func beginUpgrade(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw str
 	if err != nil {
 		return fmt.Errorf("read template1 locale: %v: %s", err, row)
 	}
-	control, err := pgControlData(filepath.Join(postgresRoot, from, "bin"), pgDataDir())
+	control, err := pg.ReadControl(filepath.Join(postgresRoot, from, "bin"), pgDataDir())
 	if err != nil {
 		return err
 	}
-	locale, err := parseLocaleRow(string(row), control["Data page checksum version"] != "0")
+	locale, err := parseLocaleRow(string(row), control.Fields["Data page checksum version"] != "0")
 	if err != nil {
 		return err
 	}
@@ -300,14 +300,14 @@ func sealLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw strin
 	if err := stopPatroni(); err != nil {
 		return err
 	}
-	control, err := pgControlData(filepath.Join(postgresRoot, r.From, "bin"), pgDataDir())
+	control, err := pg.ReadControl(filepath.Join(postgresRoot, r.From, "bin"), pgDataDir())
 	if err != nil {
 		return err
 	}
-	if state := control["Database cluster state"]; state != "shut down" {
+	if state := control.State; state != "shut down" {
 		return setStep(cfg, ec, raw, r, stepAborted, "the leader's PostgreSQL was not shut down cleanly: "+state)
 	}
-	r.StopLSN = control["Latest checkpoint location"]
+	r.StopLSN = control.CheckpointLSN
 	pkglog.Infof("leader shut down at %s", r.StopLSN)
 	return setStepRecord(cfg, ec, raw, r, stepStopping, "")
 }
@@ -327,13 +327,13 @@ func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecor
 		}
 		at = strings.TrimSpace(string(out))
 	} else {
-		control, err := pgControlData(filepath.Join(postgresRoot, r.From, "bin"), pgDataDir())
+		control, err := pg.ReadControl(filepath.Join(postgresRoot, r.From, "bin"), pgDataDir())
 		if err != nil {
 			return err
 		}
-		at = control["Latest checkpoint location"]
+		at = control.CheckpointLSN
 	}
-	reached, err := lsnAtLeast(at, r.StopLSN)
+	reached, err := pg.LSNAtLeast(at, r.StopLSN)
 	if err != nil {
 		return err
 	}
@@ -348,35 +348,6 @@ func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecor
 		return err
 	}
 	return setAck(cfg, ec, "stopped")
-}
-
-// lsnAtLeast compares two PostgreSQL LSNs written as hi/lo hex.
-func lsnAtLeast(lsn, target string) (bool, error) {
-	a, err := parseLSN(lsn)
-	if err != nil {
-		return false, err
-	}
-	b, err := parseLSN(target)
-	if err != nil {
-		return false, err
-	}
-	return a >= b, nil
-}
-
-func parseLSN(s string) (uint64, error) {
-	hi, lo, ok := strings.Cut(strings.TrimSpace(s), "/")
-	if !ok {
-		return 0, fmt.Errorf("LSN %q", s)
-	}
-	h, err := strconv.ParseUint(hi, 16, 32)
-	if err != nil {
-		return 0, fmt.Errorf("LSN %q: %w", s, err)
-	}
-	l, err := strconv.ParseUint(lo, 16, 32)
-	if err != nil {
-		return 0, fmt.Errorf("LSN %q: %w", s, err)
-	}
-	return h<<32 | l, nil
 }
 
 func patroniConfigKey(cfg *config.Config) string { return "/patroni/" + cfg.PatroniScope + "/config" }
@@ -500,11 +471,11 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	if out, err := runAsPostgres(pgUpgradeArgs(oldBin, newBin, oldDir, newDir, socketDir, false)); err != nil {
 		return setStep(cfg, ec, raw, r2, stepFailed, fmt.Sprintf("pg_upgrade --link: %v: %s", err, tail(out)))
 	}
-	control, err := pgControlData(newBin, newDir)
+	control, err := pg.ReadControl(newBin, newDir)
 	if err != nil {
 		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
 	}
-	newSID := control["Database system identifier"]
+	newSID := control.SystemID
 	// Patroni logs in to the new cluster before it applies its own rules, as
 	// at a normal creation.
 	if err := os.WriteFile(filepath.Join(newDir, "pg_hba.conf"), []byte(strings.Join(initialRules(cfg, pgDataDir()), "\n")+"\n"), 0o600); err != nil {
@@ -737,20 +708,6 @@ func runAsPostgresContext(ctx context.Context, args []string) ([]byte, error) {
 	cmd.WaitDelay = time.Second // runuser's child can keep the output open
 	cmd.Dir = "/tmp"
 	return cmd.CombinedOutput()
-}
-
-func pgControlData(bin, dir string) (map[string]string, error) {
-	out, err := exec.Command(filepath.Join(bin, "pg_controldata"), dir).Output()
-	if err != nil {
-		return nil, fmt.Errorf("pg_controldata %s: %w", dir, err)
-	}
-	fields := map[string]string{}
-	for _, line := range strings.Split(string(out), "\n") {
-		if k, val, ok := strings.Cut(line, ":"); ok {
-			fields[strings.TrimSpace(k)] = strings.TrimSpace(val)
-		}
-	}
-	return fields, nil
 }
 
 func preUpgradeDump(cfg *config.Config, from, to string) (string, error) {

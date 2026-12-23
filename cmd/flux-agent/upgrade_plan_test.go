@@ -203,27 +203,6 @@ func TestPatroniIsHeldWhileTheLeaderUpgrades(t *testing.T) {
 	}
 }
 
-func TestLSNsCompareAcrossTheirHighWord(t *testing.T) {
-	for _, c := range []struct {
-		lsn, target string
-		want        bool
-	}{
-		{"0/3000028", "0/3000028", true},
-		{"0/30000A0", "0/3000028", true},
-		{"0/2FFFFFF", "0/3000028", false},
-		{"1/0", "0/FFFFFFFF", true},
-		{"0/FFFFFFFF", "1/0", false},
-	} {
-		got, err := lsnAtLeast(c.lsn, c.target)
-		if err != nil || got != c.want {
-			t.Errorf("%s >= %s: %v %v", c.lsn, c.target, got, err)
-		}
-	}
-	if _, err := lsnAtLeast("", "0/1"); err == nil {
-		t.Error("an empty LSN must not compare")
-	}
-}
-
 func TestUpgradeWaitsForEveryMemberToLeaveTheRoot(t *testing.T) {
 	v := readyView("node-a", true)
 	a := v.Adverts["node-c"]

@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // pg_control says how far a server had come at its last checkpoint, or for a
@@ -22,27 +24,23 @@ var walSegmentName = regexp.MustCompile(`^[0-9A-F]{24}$`)
 
 // durablePosition is how far the data in dataDir reaches without its server:
 // the end of its WAL, or pg_control's position where that is further.
-func durablePosition(control postgresControlData, binDir, dataDir string) (postgresRecoveryPosition, error) {
-	recorded, err := control.recoveryPosition()
+func durablePosition(control pg.Control, binDir, dataDir string) (pg.Position, error) {
+	recorded, err := control.RecoveryPosition()
 	end, found := walEnd(filepath.Join(dataDir, "pg_wal"), func(segment string) (uint64, bool) {
 		return lastRecordEnd(exec.Command(filepath.Join(binDir, "pg_waldump"), segment))
 	})
-	if found && end.after(recorded) {
+	if found && end.After(recorded) {
 		return end, nil
 	}
 	return recorded, err
 }
 
-func (p postgresRecoveryPosition) after(q postgresRecoveryPosition) bool {
-	return p.Timeline > q.Timeline || p.Timeline == q.Timeline && p.LSN > q.LSN
-}
-
 // walEnd is the end of the last record on the newest timeline in walDir, as
 // recordEnd finds it in a segment.
-func walEnd(walDir string, recordEnd func(segment string) (uint64, bool)) (postgresRecoveryPosition, bool) {
+func walEnd(walDir string, recordEnd func(segment string) (uint64, bool)) (pg.Position, bool) {
 	entries, err := os.ReadDir(walDir)
 	if err != nil {
-		return postgresRecoveryPosition{}, false
+		return pg.Position{}, false
 	}
 	slices.Reverse(entries) // by name: the newest timeline first, its last segment first
 	for _, e := range entries {
@@ -52,10 +50,10 @@ func walEnd(walDir string, recordEnd func(segment string) (uint64, bool)) (postg
 		}
 		if end, ok := recordEnd(segment); ok {
 			timeline, _ := strconv.ParseUint(e.Name()[:8], 16, 32)
-			return postgresRecoveryPosition{Timeline: timeline, LSN: end}, true
+			return pg.Position{Timeline: timeline, LSN: pg.LSN(end)}, true
 		}
 	}
-	return postgresRecoveryPosition{}, false
+	return pg.Position{}, false
 }
 
 // holdsItsOwnWAL reports whether a segment was written since it got its name.
@@ -111,8 +109,8 @@ func lastRecordEndIn(dump io.Reader) (uint64, bool) {
 		return 0, false
 	}
 	length, _ := strconv.ParseUint(string(m[1]), 10, 32)
-	start, err := parsePostgresLSN(string(m[2]))
-	return start + (length+7)&^7, err == nil // a record starts at a multiple of 8
+	start, err := pg.ParseLSN(string(m[2]))
+	return uint64(start) + (length+7)&^7, err == nil // a record starts at a multiple of 8
 }
 
 // selectNewest is the copy a recovery starts the cluster from: on the highest
@@ -123,7 +121,7 @@ func selectNewest(copies []peerIdentityResult) (recoveryAuthority, bool, string)
 		return recoveryAuthority{}, false, fmt.Sprintf(format, args...)
 	}
 	var best peerIdentityResult
-	var at postgresRecoveryPosition
+	var at pg.Position
 	for _, node := range copies {
 		p := node.Identity
 		if p.PostgresSystemIdentifier != copies[0].Identity.PostgresSystemIdentifier {
@@ -132,11 +130,11 @@ func selectNewest(copies []peerIdentityResult) (recoveryAuthority, bool, string)
 		if p.PostgresDurableRole != "primary" && p.PostgresDurableRole != "replica" {
 			return refused("node %s has PostgreSQL data but durable role %q is ambiguous", node.IP, p.PostgresDurableRole)
 		}
-		lsn, err := parsePostgresLSN(p.PostgresWALPosition)
+		lsn, err := pg.ParseLSN(p.PostgresWALPosition)
 		if err != nil || lsn == 0 || p.PostgresTimeline == 0 {
 			return refused("node %s has no readable durable WAL position", node.IP)
 		}
-		pos := postgresRecoveryPosition{Timeline: p.PostgresTimeline, LSN: lsn}
+		pos := pg.Position{Timeline: p.PostgresTimeline, LSN: lsn}
 		leads, bestLeads := p.PostgresDurableRole == "primary", best.Identity.PostgresDurableRole == "primary"
 		newer := false
 		switch {
@@ -159,5 +157,5 @@ func selectNewest(copies []peerIdentityResult) (recoveryAuthority, bool, string)
 	}
 	return recoveryAuthority{IP: best.IP, NodeName: best.Identity.NodeName, SystemID: best.Identity.PostgresSystemIdentifier}, true,
 		fmt.Sprintf("of %d copies %s holds the newest data: %s, timeline %d LSN %s",
-			len(copies), best.Identity.NodeName, best.Identity.PostgresDurableRole, at.Timeline, formatPostgresLSN(at.LSN))
+			len(copies), best.Identity.NodeName, best.Identity.PostgresDurableRole, at.Timeline, at.LSN.String())
 }

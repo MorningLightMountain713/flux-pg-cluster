@@ -53,20 +53,6 @@ func TestATargetIsPinnedToTheSourcesPrimaryAlone(t *testing.T) {
 	}
 }
 
-func TestLSNsCompareAsPositions(t *testing.T) {
-	for _, c := range []struct {
-		a, b string
-		ge   bool
-	}{{"0/5000060", "0/5000060", true}, {"1/0", "0/FFFFFFFF", true}, {"0/A0", "0/1A0", false}, {"2/10", "10/0", false}} {
-		if got, err := lsnAtLeast(c.a, c.b); err != nil || got != c.ge {
-			t.Errorf("%s >= %s: %v %v", c.a, c.b, got, err)
-		}
-	}
-	if _, err := lsnAtLeast("x", "0/0"); err == nil {
-		t.Fatal("a malformed LSN must fail")
-	}
-}
-
 func TestACutoverResumesAfterItsLastRecordedStep(t *testing.T) {
 	rec := moveRecord{Step: moveStepClaimed}
 	for step, want := range map[string]bool{moveStepPinned: true, moveStepClaimed: true, moveStepDemoted: false, moveStepDone: false} {

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 const testSegmentSize = 1 << 20
@@ -36,7 +38,7 @@ func TestTheWALEndsInTheNewestSegmentThatHoldsARecord(t *testing.T) {
 		asked = append(asked, filepath.Base(segment))
 		return 777, strings.HasSuffix(segment, "2")
 	})
-	if !ok || end != (postgresRecoveryPosition{Timeline: 3, LSN: 777}) {
+	if !ok || end != (pg.Position{Timeline: 3, LSN: 777}) {
 		t.Fatalf("%+v %v", end, ok)
 	}
 	if got := strings.Join(asked, " "); got != "000000030000000100000003 000000030000000100000002" {
@@ -57,18 +59,6 @@ rmgr: Transaction len (rec/tot):     34/    34, tx:        758, lsn: 1/0462C3C0,
 	}
 	if _, ok := lastRecordEndIn(strings.NewReader("pg_waldump: error: could not find a valid record\n")); ok {
 		t.Fatal("a dump without a record has an end")
-	}
-}
-
-func TestAPositionIsAfterAnotherByTimelineThenWAL(t *testing.T) {
-	at := func(timeline, lsn uint64) postgresRecoveryPosition { return postgresRecoveryPosition{timeline, lsn} }
-	for _, c := range []struct {
-		p, q postgresRecoveryPosition
-		want bool
-	}{{at(3, 5), at(2, 9), true}, {at(2, 9), at(3, 5), false}, {at(3, 6), at(3, 5), true}, {at(3, 5), at(3, 5), false}} {
-		if got := c.p.after(c.q); got != c.want {
-			t.Errorf("%v after %v: %v", c.p, c.q, got)
-		}
 	}
 }
 

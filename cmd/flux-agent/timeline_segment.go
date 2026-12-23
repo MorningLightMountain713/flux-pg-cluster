@@ -10,6 +10,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // A primary's timeline leaves the WAL segment it began in as soon as it is
@@ -39,7 +40,8 @@ func historySwitchLSN(history string) (uint64, error) {
 	if last == "" {
 		return 0, fmt.Errorf("timeline history has no entry")
 	}
-	return parseLSN(last)
+	at, err := pg.ParseLSN(last)
+	return uint64(at), err
 }
 
 // timelineStillInFirstSegment reports whether WAL is still being inserted in
@@ -85,7 +87,7 @@ func switchOutOfTimelineStart(cfg *config.Config) (inRecovery bool, err error) {
 	if timeline == "00000001" {
 		return false, nil
 	}
-	insert, err := parseLSN(wal[1])
+	insert, err := pg.ParseLSN(wal[1])
 	if err != nil {
 		return false, err
 	}
@@ -101,7 +103,7 @@ func switchOutOfTimelineStart(cfg *config.Config) (inRecovery bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if !timelineStillInFirstSegment(insert, began, segmentSize) {
+	if !timelineStillInFirstSegment(uint64(insert), began, segmentSize) {
 		return false, nil
 	}
 	if _, err := localSQL(cfg, "SELECT pg_switch_wal()"); err != nil {

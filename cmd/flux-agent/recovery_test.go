@@ -301,37 +301,6 @@ func recoveryReplicaIdentity(cfg *config.Config, ip, systemID string, timeline u
 	return identity
 }
 
-func TestPostgresControlDataSelectsGreatestDurablePosition(t *testing.T) {
-	control := parsePostgresControlData(`
-Database system identifier:           7673588256370979449
-Database cluster state:               shut down in recovery
-Latest checkpoint location:           0/500
-Latest checkpoint's TimeLineID:       7
-Minimum recovery ending location:     0/900
-Min recovery ending loc's timeline:   7
-`)
-	if control.SystemID != "7673588256370979449" || control.State != "shut down in recovery" {
-		t.Fatalf("unexpected control data: %#v", control)
-	}
-	position, err := control.recoveryPosition()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if position.Timeline != 7 || formatPostgresLSN(position.LSN) != "0/900" {
-		t.Fatalf("recovery position = %#v, want timeline 7 LSN 0/900", position)
-	}
-}
-
-func TestPostgresLSNRoundTrip(t *testing.T) {
-	parsed, err := parsePostgresLSN("16/B374D848")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := formatPostgresLSN(parsed); got != "16/B374D848" {
-		t.Fatalf("formatted LSN = %s", got)
-	}
-}
-
 func TestRecoveryAuthorityBlocksUnreachableOrInconsistentPeer(t *testing.T) {
 	cfg := recoveryTestConfig()
 	local := recoveryIdentity(cfg, cfg.MyIP, true, "")

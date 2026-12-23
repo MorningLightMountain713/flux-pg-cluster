@@ -122,7 +122,7 @@ func positionedIdentity(cfg *config.Config) nodeIdentity {
 	if control, binDir, err := readLocalPGControlData(); err == nil {
 		if position, err := durablePosition(control, binDir, pgDataDir()); err == nil {
 			identity.PostgresTimeline = position.Timeline
-			identity.PostgresWALPosition = formatPostgresLSN(position.LSN)
+			identity.PostgresWALPosition = position.LSN.String()
 		}
 	}
 	return identity

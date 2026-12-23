@@ -13,6 +13,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // Budgets of the cutover's waits: each longer than what it waits for.
@@ -261,7 +262,7 @@ func (m *moveCutover) run() error {
 				return false
 			}
 			out, err := peerSQL(m.cfg, leader, "SELECT pg_last_wal_replay_lsn()")
-			ok, lsnErr := lsnAtLeast(strings.TrimSpace(out), rec.CheckpointLSN)
+			ok, lsnErr := pg.LSNAtLeast(strings.TrimSpace(out), rec.CheckpointLSN)
 			return err == nil && lsnErr == nil && ok
 		}); err != nil {
 			return m.abort(rec, err)

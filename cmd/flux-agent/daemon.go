@@ -22,6 +22,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
@@ -707,98 +708,18 @@ func checkPatroniSystemID(cfg *config.Config, ec *etcdmgr.Client, _ []string, _ 
 	// legacy ALLOW_PG_DATA_WIPE flag authorizes deleting a different database.
 }
 
-type postgresControlData struct {
-	SystemID                string
-	State                   string
-	CheckpointLSN           string
-	CheckpointTimeline      uint64
-	MinimumRecoveryLSN      string
-	MinimumRecoveryTimeline uint64
-}
-
-type postgresRecoveryPosition struct {
-	Timeline uint64
-	LSN      uint64
-}
-
-func parsePostgresLSN(value string) (uint64, error) {
-	parts := strings.Split(strings.TrimSpace(value), "/")
-	if len(parts) != 2 {
-		return 0, fmt.Errorf("invalid PostgreSQL LSN %q", value)
-	}
-	high, err := strconv.ParseUint(parts[0], 16, 32)
-	if err != nil {
-		return 0, fmt.Errorf("invalid PostgreSQL LSN %q: %w", value, err)
-	}
-	low, err := strconv.ParseUint(parts[1], 16, 32)
-	if err != nil {
-		return 0, fmt.Errorf("invalid PostgreSQL LSN %q: %w", value, err)
-	}
-	return high<<32 | low, nil
-}
-
-func formatPostgresLSN(value uint64) string {
-	return fmt.Sprintf("%X/%X", value>>32, value&0xffffffff)
-}
-
-func parsePostgresControlData(out string) postgresControlData {
-	var control postgresControlData
-	for _, raw := range strings.Split(out, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(raw), ":")
-		if !ok {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		switch strings.TrimSpace(key) {
-		case "Database system identifier":
-			control.SystemID = value
-		case "Database cluster state":
-			control.State = value
-		case "Latest checkpoint location":
-			control.CheckpointLSN = value
-		case "Latest checkpoint's TimeLineID":
-			control.CheckpointTimeline, _ = strconv.ParseUint(value, 10, 64)
-		case "Minimum recovery ending location":
-			control.MinimumRecoveryLSN = value
-		case "Min recovery ending loc's timeline":
-			control.MinimumRecoveryTimeline, _ = strconv.ParseUint(value, 10, 64)
-		}
-	}
-	return control
-}
-
-func (control postgresControlData) recoveryPosition() (postgresRecoveryPosition, error) {
-	var best postgresRecoveryPosition
-	consider := func(timeline uint64, lsnText string) {
-		lsn, err := parsePostgresLSN(lsnText)
-		if err != nil || timeline == 0 || lsn == 0 {
-			return
-		}
-		if timeline > best.Timeline || (timeline == best.Timeline && lsn > best.LSN) {
-			best = postgresRecoveryPosition{Timeline: timeline, LSN: lsn}
-		}
-	}
-	consider(control.CheckpointTimeline, control.CheckpointLSN)
-	consider(control.MinimumRecoveryTimeline, control.MinimumRecoveryLSN)
-	if best.Timeline == 0 || best.LSN == 0 {
-		return postgresRecoveryPosition{}, fmt.Errorf("no durable PostgreSQL recovery position in pg_controldata")
-	}
-	return best, nil
-}
-
 // readLocalPGControlData reads durable PostgreSQL identity and recovery
 // progress, and the binaries of its version, without starting PostgreSQL. This remains available while etcd and
 // Patroni are down during control-plane recovery.
-func readLocalPGControlData() (control postgresControlData, binDir string, err error) {
+func readLocalPGControlData() (control pg.Control, binDir string, err error) {
 	binDir, err = discoverPostgresBinDir()
 	if err != nil {
 		return control, "", err
 	}
-	out, err := exec.Command(filepath.Join(binDir, "pg_controldata"), pgDataDir()).Output()
+	control, err = pg.ReadControl(binDir, pgDataDir())
 	if err != nil {
-		return control, "", fmt.Errorf("pg_controldata: %w", err)
+		return control, "", err
 	}
-	control = parsePostgresControlData(string(out))
 	if control.SystemID == "" {
 		return control, "", fmt.Errorf("system identifier not found in pg_controldata output")
 	}

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // A timeline's last segment, when the timeline ended inside it, is never
@@ -40,8 +42,8 @@ func supersededEnd(name string, histories []string, segmentSize uint64) bool {
 			if t, err := strconv.ParseUint(fields[0], 10, 32); err != nil || t != tli {
 				continue
 			}
-			end, err := parseLSN(fields[1])
-			if err == nil && end%segmentSize != 0 && end/segmentSize == segno {
+			at, err := pg.ParseLSN(fields[1])
+			if end := uint64(at); err == nil && end%segmentSize != 0 && end/segmentSize == segno {
 				return true
 			}
 		}
@@ -87,13 +89,13 @@ func walSegmentSize(path string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	fields, err := pgControlData(filepath.Join(postgresRoot, strings.TrimSpace(string(major)), "bin"), dataDir)
+	control, err := pg.ReadControl(filepath.Join(postgresRoot, strings.TrimSpace(string(major)), "bin"), dataDir)
 	if err != nil {
 		return 0, err
 	}
-	size, err := strconv.ParseUint(fields["Bytes per WAL segment"], 10, 64)
+	size, err := strconv.ParseUint(control.Fields["Bytes per WAL segment"], 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("Bytes per WAL segment %q: %w", fields["Bytes per WAL segment"], err)
+		return 0, fmt.Errorf("Bytes per WAL segment %q: %w", control.Fields["Bytes per WAL segment"], err)
 	}
 	return size, nil
 }

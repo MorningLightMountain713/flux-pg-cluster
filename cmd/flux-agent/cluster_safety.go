@@ -25,6 +25,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 const patroniDCSIdentityFile = "/tmp/patroni-dcs-identity"
@@ -148,17 +149,14 @@ func readPGSystemID(dataDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := exec.Command(filepath.Join(bin, "pg_controldata"), dataDir).Output()
+	control, err := pg.ReadControl(bin, dataDir)
 	if err != nil {
 		return "", fmt.Errorf("read PostgreSQL control data: %w", err)
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		key, val, ok := strings.Cut(line, ":")
-		if ok && strings.TrimSpace(key) == "Database system identifier" && validSystemID(strings.TrimSpace(val)) {
-			return strings.TrimSpace(val), nil
-		}
+	if !validSystemID(control.SystemID) {
+		return "", errors.New("PostgreSQL system identifier unreadable")
 	}
-	return "", errors.New("PostgreSQL system identifier unreadable")
+	return control.SystemID, nil
 }
 
 func expectedSystemIDAt(cfg *config.Config, dataDir string) (string, error) {
