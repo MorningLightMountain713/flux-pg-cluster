@@ -74,10 +74,15 @@ def test_a_cluster_forms_serves_and_fails_over_through_its_host_ports(members, p
     for name in names:  # every member's proxy, at its host port
         wait_until(f"the proxy on {name} never routed",
                    lambda n=name: _tries(lambda: _write(BASE_NODES[n].ip, 15439, pg_password, 1)), timeout=90, every=3)
-    # Its own etcd over loopback at the container port, the others' at their host ports.
+    # Its own etcd over loopback at the container port, the others' at their host ports. A member lists another
+    # once that one votes in etcd, in the cycle after.
     for name in names:
-        hosts = members[name].exec_run(["grep", "-m1", "hosts:", "/etc/patroni/patroni.yml"]).output.decode()
-        assert "127.0.0.1:4379" in hosts and all(f"{BASE_NODES[o].ip}:12379" in hosts for o in names if o != name), hosts
+        def complete_hosts_line(n=name):
+            line = members[n].exec_run(["grep", "-m1", "hosts:", "/etc/patroni/patroni.yml"]).output.decode()
+            listed = "127.0.0.1:4379" in line and all(f"{BASE_NODES[o].ip}:12379" in line for o in names if o != n)
+            return line if listed else None
+        hosts = wait_until(f"{name}'s Patroni never had its own etcd at the container port and the others' at their host ports",
+                           complete_hosts_line, timeout=60, every=2)
         assert f"{BASE_NODES[name].ip}:" not in hosts, f"{name} would ask itself at its public address: {hosts}"
 
     leader = next(m["name"] for m in listed if m["role"] == "leader")
