@@ -17,7 +17,7 @@ def reset_mock_api():
 
 
 def _read_by_the_image() -> set[str]:
-    call = re.compile(r'\b(?:env|envInt|envBool|env(?:Str|Int|Int64|Bool)Or|os\.Getenv|os\.LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"')
+    call = re.compile(r'\b(?:env|envInt|envBool|Env(?:Str|Int|Int64|Bool)Or|os\.Getenv|os\.LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"')
     sources = [p for d in ("cmd", "internal") for p in (ROOT / d).rglob("*.go") if not p.name.endswith("_test.go")]
     return {name for p in sources for name in call.findall(p.read_text())}
 

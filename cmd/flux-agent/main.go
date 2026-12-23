@@ -7,9 +7,17 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/RunOnFlux/flux-pg-cluster/internal/backup"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/cycle"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdboot"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/guard"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/move"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/proxy"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/settings"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/version"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/wal"
 )
 
 func usage() {
@@ -42,43 +50,43 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "create-cluster":
-		runCreateCluster(os.Args[2:])
+		etcdboot.RunCreateCluster(os.Args[2:])
 	case "refuse-initdb":
-		runRefuseInitDB()
+		etcdboot.RunRefuseInitDB()
 	case "promise-seconds":
-		cmdPromiseSeconds()
+		settings.CmdPromiseSeconds()
 	case "patroni-start":
-		runPatroniStart()
+		etcdboot.RunPatroniStart()
 	case "move-cutover":
-		runMoveCutover(os.Args[2:])
+		move.RunMoveCutover(os.Args[2:])
 	case "move-clone":
-		runMoveClone(os.Args[2:])
+		move.RunMoveClone(os.Args[2:])
 	case "verify-promotion":
-		runVerifyPromotion()
+		wal.RunVerifyPromotion()
 	case "supervise":
-		runSupervise()
+		guard.RunSupervise()
 	case "init":
-		runInit(os.Args[2:])
+		etcdboot.RunInit(os.Args[2:])
 	case "etcd-start":
-		runEtcdStart(os.Args[2:])
+		etcdboot.RunEtcdStart(os.Args[2:])
 	case "daemon":
-		runDaemon(os.Args[2:])
+		cycle.RunDaemon(os.Args[2:])
 	case "proxy":
-		runProxy(os.Args[2:])
+		proxy.RunProxy(os.Args[2:])
 	case "backup":
-		runBackup(os.Args[2:])
+		backup.RunBackup(os.Args[2:])
 	case "fence":
 		runFence()
 	case "wal-archive":
-		runWALArchive(os.Args[2:])
+		wal.RunWALArchive(os.Args[2:])
 	case "wal-restore":
-		runWALRestore(os.Args[2:])
+		wal.RunWALRestore(os.Args[2:])
 	case "wal-peers":
-		runWALPeers()
+		wal.RunWALPeers()
 	case "on-role-change":
-		runOnRoleChange(os.Args[2:])
+		wal.RunOnRoleChange(os.Args[2:])
 	case "healthcheck":
-		runHealthcheck()
+		cycle.RunHealthcheck()
 	case "version", "--version", "-v":
 		fmt.Println(version.Number)
 	case "help", "--help", "-h":

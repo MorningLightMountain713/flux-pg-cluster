@@ -655,7 +655,11 @@ and frozen-primary scenarios.
 - **patroni.yml.tpl**: Template for Patroni configuration
 - **patches/patroni/**, **patroni-drivers/**: Changes to Patroni, and the fence's watchdog driver
 - **supervisord.conf**: Process management configuration (etcd, fence, wal-peers, patroni, updater, proxy, backup)
-- **cmd/flux-agent/**: Go source for the agent binary (init, daemon, etcd bootstrap, proxy)
+- **cmd/flux-agent/**: the agent binary's table of subcommands
+- **internal/**: the agent, a package per concern. A package imports only packages before it in this list: the tools
+  (`log`, `errors`, `version`, `files`, `keys`, `paths`, `config`, `fluxapi`, `etcdmgr`, `patroni`, `fence`, `proc`, `pg`),
+  then `member`, `pgdata`, `settings`, `identity`, `access`, `placement`, `patronicfg`, `wal`, `backup`, `move`, `upgrade`,
+  `proxy`, `etcdboot`, `guard`, `cycle`. `testkit` holds what the packages' tests share.
 
 ### Local Testing
 

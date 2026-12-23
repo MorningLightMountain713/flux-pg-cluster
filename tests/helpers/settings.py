@@ -6,7 +6,6 @@ when a test named here is gone or no longer sets or names the setting.
 """
 
 S = "tests/scenarios/"
-G = "cmd/flux-agent/"
 _SETTINGS = S + "test_settings.py::"
 _PATRONI = _SETTINGS + "test_patronis_settings_reach_its_live_configuration"
 _FOLLOWS = S + "test_spec_change.py::test_the_cluster_takes_a_new_spec_once_every_member_runs_it"
@@ -78,7 +77,7 @@ PROVEN_BY = {
     "RETIRED_CLUSTER_IPS": _RECOVERY + "test_retired_addresses_in_the_spec_bring_a_cluster_back_from_one_member",
     "SSL_CERT_VALIDITY_DAYS": _SETTINGS + "test_certificates_last_as_long_as_set",
     "SSL_ENABLED": S + "test_tls.py::test_replication_runs_over_tls",
-    "SSL_PASSPHRASE": G + "move_certs_test.go",
+    "SSL_PASSPHRASE": "internal/member/move_certs_test.go",
     "UPDATE_INTERVAL_SECONDS": _SETTINGS + "test_the_agent_reconciles_as_set",
     "WAL_ARCHIVE_MAX_BYTES": S + "test_wal_archive_cap.py::test_every_archive_stays_within_its_cap",
 }
