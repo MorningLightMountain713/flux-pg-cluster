@@ -705,6 +705,13 @@ func runVerifyPromotion() {
 	if err != nil {
 		pkglog.Fatalf("promotion refused: %v", err)
 	}
+	aloneCtx, aloneCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer aloneCancel()
+	if why, err := refusePromotionAlone(aloneCtx, cfg, ec); err != nil {
+		pkglog.Fatalf("promotion refused: %v", err)
+	} else if why != "" {
+		pkglog.Fatalf("promotion refused: %s", why)
+	}
 	claimCtx, claimCancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer claimCancel()
 	tli, err := claimTimeline(etcdTimelines{ec: ec, ctx: claimCtx}, cfg.PatroniScope, systemID, cfg.MyName,

@@ -1,0 +1,95 @@
+"""A leader that ends within its first cycle, and the leader before it.
+
+Under quorum commit a member that takes over writes itself into Patroni's
+/sync key only in its next cycle; until then /sync names the leader before it,
+which Patroni lets promote with no other member answering. Here the primary is
+stopped, the member that takes over acknowledges a row and is killed with the
+third member before that next cycle, and the first primary comes back while
+the other's Patroni does not yet run. It must not promote on its own word: the
+member that holds the row takes over once its Patroni runs, and the row is
+there.
+
+Run with --timers production: the cycle is then 5 s, time enough to stop the
+new leader's Patroni before its second one.
+"""
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from tests.helpers.cluster import BASE_NODES
+from tests.helpers.measure import member_name, node_for_member
+from tests.helpers.waiting import wait_until
+from tests.scenarios.test_major_upgrade import _scope
+
+PSQL = "psql -X -h /var/run/postgresql -d postgres -Atc"
+
+
+def _sql(cluster, node: str, statement: str) -> tuple[int, str]:
+    out = cluster._container(node).exec_run(["sh", "-c", f'{PSQL} "{statement}"'], user="postgres")
+    return out.exit_code, out.output.decode(errors="replace").strip()
+
+
+def _reads(cluster, node: str, key: str) -> bool:
+    """Whether node's etcd answers a read of key, which takes a quorum."""
+    try:
+        return bool(cluster.etcd_cmd(node, "get", "--print-value-only", key, retries=1))
+    except Exception:
+        return False
+
+
+def _role(cluster, node: str) -> str:
+    return (cluster.patroni_status(node) or {}).get("role", "")
+
+
+@pytest.mark.timeout(1500)
+def test_the_leader_before_a_short_lived_one_does_not_promote_on_its_own_word(cluster, faults):
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    first = node_for_member(cluster.get_leader())
+    others = [n for n in BASE_NODES if n != first]
+    cluster.exec_sql("CREATE TABLE short_lived_leader (v int PRIMARY KEY)")
+    cluster.exec_sql("INSERT INTO short_lived_leader VALUES (1)")
+    sync_key = f"/patroni/{_scope(cluster)}/sync"
+    before = json.loads(cluster.etcd_cmd(first, "get", "--print-value-only", sync_key))
+    assert before["leader"] == member_name(BASE_NODES[first].ip) and before.get("quorum") == 1, before
+
+    # The primary goes; the member that takes over has its Patroni stopped at
+    # once, so it never reaches the cycle that writes it into /sync.
+    cluster._container(first).stop(timeout=30)
+    second = wait_until("another member takes over", lambda: next((n for n in others if _role(cluster, n) in ("primary", "master")), None),
+                        timeout=120, every=0.1)
+    faults.freeze_patroni(cluster._container(second).name)
+    third = next(n for n in others if n != second)
+    code, out = _sql(cluster, second, "INSERT INTO short_lived_leader VALUES (2)")
+    assert code == 0, f"the member that took over did not acknowledge the row: {out}"
+    still = json.loads(cluster.etcd_cmd(second, "get", "--print-value-only", sync_key))
+    assert still["leader"] == before["leader"], f"/sync already names the new leader, the case tests nothing: {still}"
+    faults.kill(cluster._container(third).name)
+    faults.kill(cluster._container(second).name)
+
+    # The first primary comes back, and the second member's etcd with it, so
+    # etcd has its quorum; the second member's Patroni is held.
+    faults.start(cluster._container(first).name)
+    faults.start(cluster._container(second).name)
+    wait_until("the second member's Patroni is held",
+               lambda: cluster._container(second).exec_run(["supervisorctl", "stop", "patroni"]).exit_code == 0, timeout=60, every=1)
+    wait_until("the first primary's Patroni answers", lambda: cluster.patroni_status(first), timeout=300, every=1)
+    wait_until("etcd has its quorum again", lambda: _reads(cluster, first, sync_key), timeout=180, every=2)
+    watched = time.time()
+    while time.time() < watched + 60:
+        assert _role(cluster, first) not in ("primary", "master"), \
+            f"the first primary promoted on its own word {time.time() - watched:.0f} s after etcd had its quorum, without row 2"
+        time.sleep(1)
+    refused = cluster._container(first).exec_run(
+        ["sh", "-c", "cat /var/log/supervisor/patroni.*.log | grep -c 'held the leader key after this member'"]).output.decode().strip()
+    assert refused.isdigit() and int(refused) > 0, "the first primary did not promote, and was never refused: the case tests nothing"
+
+    # With its Patroni running, the member that holds the row takes over.
+    assert cluster._container(second).exec_run(["supervisorctl", "start", "patroni"]).exit_code == 0
+    wait_until("the member that held the row leads", lambda: _role(cluster, second) in ("primary", "master"), timeout=300, every=2)
+    assert _sql(cluster, second, "SELECT v FROM short_lived_leader ORDER BY v") == (0, "1\n2")
+    faults.start(cluster._container(third).name)
+    cluster.wait_for_healthy(expected_members=3, timeout=600)
+    assert cluster.exec_sql("SELECT v FROM short_lived_leader ORDER BY v") == [(1,), (2,)]
