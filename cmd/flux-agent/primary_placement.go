@@ -14,6 +14,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
@@ -221,7 +222,7 @@ func reconcilePrimaryPlacement(cfg *config.Config, ec *etcdmgr.Client, stable bo
 }
 
 func checkPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) placementCheck {
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	v, ok := gatherPlacement(ctx, cfg, ec, pc)
 	if !ok {

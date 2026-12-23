@@ -14,7 +14,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 )
 
 // Who may log in to PostgreSQL, whose port every member publishes to the
@@ -279,7 +279,7 @@ func runningMembers(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client)
 	if err != nil {
 		return v, err
 	}
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	c, err := pc.Cluster(ctx, "127.0.0.1")
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 )
 
 // proxyAccess decides who may use this member's proxy. The proxy's port is
@@ -37,8 +38,7 @@ func newProxyAccess() *proxyAccess {
 	return &proxyAccess{
 		outside: outsideLogins{seen: map[string]*outsideLogin{}, logged: map[string]time.Time{}},
 		load: func() (*config.Config, error) {
-			cfg := config.FromEnv()
-			return cfg, config.LoadClusterEnv(cfg)
+			return member.Load()
 		},
 		dataDir: pgDataDir,
 		store: func(cfg *config.Config, seen []outsideLogin) {

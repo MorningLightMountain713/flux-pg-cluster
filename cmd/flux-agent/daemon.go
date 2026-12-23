@@ -22,6 +22,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
@@ -46,8 +47,8 @@ func runDaemon(args []string) {
 	pkglog.Section("CLUSTER UPDATE DAEMON STARTING (Go agent)")
 	pkglog.Infof("time: %s", time.Now().Format(time.RFC3339))
 
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Fatalf("cannot load %s: %v", config.ClusterEnvFile, err)
 	}
 	pkglog.Infof("MY_NAME=%s MY_IP=%s SSL=%v UPDATE_INTERVAL=%ds STABILITY=%d",
@@ -56,7 +57,7 @@ func runDaemon(args []string) {
 	fnfCooldownSecs := envIntOr("FNF_COOLDOWN_SECS", 300)
 	pgWipeCooldownSecs := envIntOr("PG_WIPE_COOLDOWN_SECS", 300)
 
-	sslOpts := etcdSSLOpts(cfg)
+	sslOpts := member.EtcdTLS(cfg)
 	fc := fluxapi.New(cfg.FluxAPIURL)
 
 	go watchMemberLinks(cfg, sslOpts)
@@ -653,7 +654,7 @@ func checkPatroniSystemID(cfg *config.Config, ec *etcdmgr.Client, _ []string, _ 
 	if err != nil || old == "" || old == expected {
 		return
 	}
-	pc := patroni.New(cfg.SSLEnabled, cfg.HostPatroniAPIPort)
+	pc := member.PeerPatroni(cfg)
 	defer pc.Close()
 	primaries := map[string]string{}
 	for _, ip := range candidateIPs(cfg) {
@@ -974,7 +975,7 @@ func applyDCSConfigThroughPeers(cfg *config.Config) {
 		if err != nil || host == cfg.MyIP {
 			continue
 		}
-		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), hostPort), etcdSSLOpts(cfg))
+		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), hostPort), member.EtcdTLS(cfg))
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		specs, err := memberSpecs(ctx, cfg, ec)
 		if err != nil {

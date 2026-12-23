@@ -14,8 +14,8 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
@@ -176,7 +176,7 @@ func readRemoteChunk(cfg *config.Config, peer, path string, offset, length int64
 // localReplicaOf returns the leader's address when this member is a running
 // replica, else "".
 func localReplicaOf(cfg *config.Config) string {
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

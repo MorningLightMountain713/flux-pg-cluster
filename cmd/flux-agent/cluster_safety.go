@@ -26,8 +26,8 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
@@ -414,7 +414,7 @@ func clusterMemberReachable(cfg *config.Config, ip string) bool {
 	}
 	// Positive legacy Patroni liveness also prevents eviction during rollout;
 	// an unsigned response can never authorize recovery or identity adoption.
-	pc := patroni.New(cfg.SSLEnabled, cfg.HostPatroniAPIPort)
+	pc := member.PeerPatroni(cfg)
 	defer pc.Close()
 	return pc.IsAlive(ctx, ip)
 }
@@ -425,7 +425,7 @@ func anyDCSQuorum(cfg *config.Config) bool {
 		if ip == cfg.MyIP {
 			host, port = "127.0.0.1", cfg.EtcdClientPort
 		}
-		ec := etcdmgr.New(fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), host, port), etcdSSLOpts(cfg))
+		ec := member.EtcdAt(cfg, host, port)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, err := ec.Get(ctx, keys.QuorumProbe)
 		cancel()
@@ -591,8 +591,8 @@ func runRefuseInitDB() {
 
 func runPatroniStart() {
 	_ = os.Remove(paths.PatroniHeld)
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Fatalf("load cluster environment: %v", err)
 	}
 	for {
@@ -614,7 +614,7 @@ func runPatroniStart() {
 		break
 	}
 	_ = os.Remove(paths.PatroniHeld)
-	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
+	ec := member.Etcd(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	id, err := ec.ClusterID(ctx)
 	cancel()
@@ -647,14 +647,14 @@ func runPatroniStart() {
 }
 
 func runVerifyPromotion() {
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Fatalf("promotion config: %v", err)
 	}
 	if !files.Exists(filepath.Join(pgDataDir(), "global", "pg_control")) {
 		pkglog.Fatalf("promotion requires existing PostgreSQL data")
 	}
-	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
+	ec := member.Etcd(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := validatePeerCluster(ctx, cfg, ec); err != nil {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
@@ -268,8 +269,7 @@ func askWALPeers(socket, system, name string, timeout time.Duration) (data []byt
 
 // runWALPeers serves wal-restore's peer lookups over sessions kept open.
 func runWALPeers() {
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	if _, err := member.Load(); err != nil {
 		pkglog.Fatalf("wal-peers: cannot load %s: %v", config.ClusterEnvFile, err)
 	}
 	l, err := listenOwnerOnly(paths.WALPeersSocket, "postgres")
@@ -279,8 +279,8 @@ func runWALPeers() {
 	// The superuser's password can change while this runs: each new session and
 	// each lookup's peer list read the cluster environment afresh.
 	current := func() *config.Config {
-		c := config.FromEnv()
-		if err := config.LoadClusterEnv(c); err != nil {
+		c, err := member.Load()
+		if err != nil {
 			pkglog.Warnf("wal-peers: cannot load %s: %v", config.ClusterEnvFile, err)
 		}
 		return c

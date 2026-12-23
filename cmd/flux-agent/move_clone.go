@@ -16,6 +16,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
@@ -151,8 +152,8 @@ func runMoveClone(args []string) {
 	if dataDir == "" || connstring == "" {
 		pkglog.Fatalf("move-clone needs --datadir and --connstring")
 	}
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Fatalf("move-clone config: %v", err)
 	}
 	src, moving, err := cfg.MoveSource()

@@ -10,7 +10,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 )
 
 // memberHealth is what the image's HEALTHCHECK observes about this member.
@@ -38,8 +38,8 @@ func healthVerdict(h memberHealth) error {
 }
 
 func runHealthcheck() {
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "unhealthy: %s not loaded: %v\n", config.ClusterEnvFile, err)
 		os.Exit(1)
 	}
@@ -54,14 +54,14 @@ func runHealthcheck() {
 
 func observeMemberHealth(ctx context.Context, cfg *config.Config) memberHealth {
 	var h memberHealth
-	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
+	ec := member.Etcd(cfg)
 	h.EtcdHealthy = ec.EndpointHealthy(ctx)
 	if members, err := ec.MemberList(ctx); err == nil {
 		if m := etcdmgr.FindByName(members, cfg.MyName); m != nil {
 			h.EtcdVoter = !m.IsLearner && !m.Unstarted
 		}
 	}
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	status, err := pc.Status(ctx, "127.0.0.1", "/readiness")
 	switch {

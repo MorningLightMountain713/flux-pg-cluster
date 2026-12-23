@@ -15,6 +15,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
@@ -151,8 +152,8 @@ func waitFor(budget time.Duration, what string, done func() bool) error {
 // source acknowledged; otherwise it gives the source back its writes.
 func runMoveCutover(args []string) {
 	params := moveCloneArgs(args)
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Fatalf("cutover config: %v", err)
 	}
 	if params["confirm"] != cfg.AppName {
@@ -163,7 +164,7 @@ func runMoveCutover(args []string) {
 		pkglog.Fatalf("this app moves from no other: %v", err)
 	}
 	m := &moveCutover{cfg: cfg, src: src,
-		local: etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))}
+		local: member.Etcd(cfg)}
 	if cfg.MoveFromIPs, err = discoverAppIPs(cfg, src.App); err != nil {
 		pkglog.Fatalf("the source's members: %v", err)
 	}

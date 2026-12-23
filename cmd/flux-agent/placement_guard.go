@@ -22,6 +22,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
@@ -106,8 +107,8 @@ func runSupervise() {
 	if os.Getpid() != 1 {
 		pkglog.Fatalf("placement guard must run as PID 1")
 	}
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Fatalf("placement guard configuration: %v", err)
 	}
 

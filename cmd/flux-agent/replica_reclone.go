@@ -10,8 +10,8 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
 // stuckReplicaAfter is how long a replica may replay nothing while behind its
@@ -85,9 +85,9 @@ func replicaStuck(v replicaView, st stuckState, now time.Time) (bool, stuckState
 // up, and Patroni re-clones on its own only after a failed rewind or a
 // diverged timeline it can see.
 func reconcileStuckReplica(cfg *config.Config) {
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
-	remote := patroni.New(cfg.SSLEnabled, cfg.HostPatroniAPIPort) // peers answer on the host port
+	remote := member.PeerPatroni(cfg) // peers answer on the host port
 	defer remote.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -15,6 +15,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
@@ -116,7 +117,7 @@ func moveEtcdLeaderOffPrimary(cfg *config.Config, ec *etcdmgr.Client) {
 		pkglog.Warnf("etcd leader: member list: %v", err)
 		return
 	}
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	c, err := pc.Cluster(ctx, "127.0.0.1")
 	if err != nil {
@@ -171,7 +172,7 @@ func etcdFollowers(ctx context.Context, cfg *config.Config, st etcdmgr.Status, m
 		wg.Add(1)
 		go func(id, endpoint string) {
 			defer wg.Done()
-			got, err := etcdmgr.New(endpoint, etcdSSLOpts(cfg)).Status(ctx)
+			got, err := etcdmgr.New(endpoint, member.EtcdTLS(cfg)).Status(ctx)
 			if err != nil || got.MemberID != id || got.LeaderID != st.MemberID {
 				return
 			}
@@ -195,11 +196,6 @@ func moveToFirstTaker(ids []string, move func(id string) error) string {
 		return id
 	}
 	return ""
-}
-
-// localEtcd is this member's etcd client endpoint.
-func localEtcd(cfg *config.Config) *etcdmgr.Client {
-	return etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
 }
 
 // quorumSettled reports whether Patroni's synchronous replication state needs

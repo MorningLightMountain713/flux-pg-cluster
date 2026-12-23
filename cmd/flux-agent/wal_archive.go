@@ -18,6 +18,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
@@ -261,8 +262,8 @@ func runWALRestore(args []string) {
 		clearRestoreMiss(paths.WALRestoreMiss)
 		return
 	}
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Warnf("wal-restore %s: cluster configuration: %v", name, err)
 		os.Exit(1)
 	}
@@ -361,7 +362,7 @@ func restoreMissMessage(name string, answers []string) string {
 // leader key expired, so a promotion never waits on it. Without an answer
 // from Patroni it is every member the cluster was configured with.
 func restorePeers(cfg *config.Config) []string {
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

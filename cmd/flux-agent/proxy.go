@@ -17,6 +17,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
@@ -30,8 +31,8 @@ func runProxy(args []string) {
 	targetPort := fs.Int("target-port", 0, "PostgreSQL port on primary (default HOST_POSTGRES_PORT)")
 	_ = fs.Parse(args)
 
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Warnf("proxy: could not load %s (will rely on env): %v", config.ClusterEnvFile, err)
 	}
 

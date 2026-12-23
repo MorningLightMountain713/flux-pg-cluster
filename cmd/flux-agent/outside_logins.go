@@ -12,6 +12,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
@@ -144,8 +145,7 @@ func watchOutsideLogins() {
 	o := &outsideLogins{seen: map[string]*outsideLogin{}, logged: map[string]time.Time{}}
 	for {
 		started := time.Now()
-		cfg := config.FromEnv()
-		if err := config.LoadClusterEnv(cfg); err == nil && clientAccessMode(cfg, pgDataDir()) == accessAny {
+		if cfg, err := member.Load(); err == nil && clientAccessMode(cfg, pgDataDir()) == accessAny {
 			o.follow(cfg)
 		}
 		if time.Since(started) < outsideLoginLook/2 {
@@ -190,5 +190,5 @@ func putOutsideLogins(cfg *config.Config, key string, seen []outsideLogin) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = localEtcd(cfg).Set(ctx, key, string(b))
+	_ = member.Etcd(cfg).Set(ctx, key, string(b))
 }

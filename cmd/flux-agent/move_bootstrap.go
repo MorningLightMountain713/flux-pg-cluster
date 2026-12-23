@@ -12,6 +12,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
@@ -72,7 +73,7 @@ func reconcileMoveInitialize(cfg *config.Config, ec *etcdmgr.Client) {
 
 // holdMoveCloneLease renews the copier's lease until stop is closed.
 func holdMoveCloneLease(cfg *config.Config, stop <-chan struct{}) {
-	ec := localEtcd(cfg)
+	ec := member.Etcd(cfg)
 	renew := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

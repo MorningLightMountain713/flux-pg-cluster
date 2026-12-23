@@ -17,8 +17,8 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
 // backupFilePrefix and backupFileSuffix bracket the names this agent creates and
@@ -62,8 +62,8 @@ func runBackup(args []string) {
 		}
 	}
 
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Warnf("could not load %s: %v — continuing with env-derived values", config.ClusterEnvFile, err)
 	}
 
@@ -206,7 +206,7 @@ func localIsHealthyPrimary(cfg *config.Config) bool {
 		pkglog.Errorf("backup blocked: %v", err)
 		return false
 	}
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

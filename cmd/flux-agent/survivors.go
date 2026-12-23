@@ -13,6 +13,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 )
 
 // A cluster that lost a majority for good can have several survivors: two of
@@ -80,7 +81,7 @@ func rebuiltWithoutUs(cfg *config.Config) string {
 		if ip == cfg.MyIP {
 			continue
 		}
-		ec := etcdmgr.New(fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdClientPort), etcdSSLOpts(cfg))
+		ec := member.EtcdAt(cfg, ip, cfg.HostEtcdClientPort)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, err := ec.Get(ctx, keys.QuorumProbe) // linearizable: answered by a quorum only
 		var members []etcdmgr.Member

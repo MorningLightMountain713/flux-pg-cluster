@@ -24,8 +24,8 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
 const clusterIdentityPath = "/cluster-identity"
@@ -311,7 +311,7 @@ func probePeerIdentityWithJoin(ctx context.Context, cfg *config.Config, ip strin
 	// Compatibility/safety fallback for a peer still running an older image:
 	// Patroni can prove that PGDATA is non-empty, which is sufficient to block a
 	// fresh bootstrap. It can never provide positive "empty" evidence.
-	pc := patroni.New(cfg.SSLEnabled, cfg.HostPatroniAPIPort)
+	pc := member.PeerPatroni(cfg)
 	defer pc.Close()
 	patroniCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.BootstrapPeerProbeTimeout)*time.Second)
 	defer cancel()

@@ -9,7 +9,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
@@ -111,13 +111,13 @@ func runOnRoleChange(args []string) {
 	if len(args) < 2 || (args[1] != "primary" && args[1] != "master") {
 		return
 	}
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Warnf("on_role_change: cannot load %s: %v", config.ClusterEnvFile, err)
 	}
 	// A new primary hands etcd's leadership away as soon as it leads, not only
 	// at the daemon's next reconcile.
-	defer moveEtcdLeaderOffPrimary(cfg, localEtcd(cfg))
+	defer moveEtcdLeaderOffPrimary(cfg, member.Etcd(cfg))
 	deadline := time.Now().Add(timelineSwitchWait)
 	for {
 		inRecovery, err := switchOutOfTimelineStart(cfg)
@@ -139,7 +139,7 @@ func runOnRoleChange(args []string) {
 // reconcileTimelineSegment is the daemon's pass of the same rule, on a member
 // its Patroni reports primary.
 func reconcileTimelineSegment(cfg *config.Config) {
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

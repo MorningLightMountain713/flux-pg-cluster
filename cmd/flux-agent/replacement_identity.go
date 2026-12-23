@@ -21,6 +21,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
@@ -127,12 +128,12 @@ func localReplacementProof(ctx context.Context, cfg *config.Config, identity nod
 	if identity.IdentityError != "" || !validSystemID(identity.PostgresSystemIdentifier) {
 		return nil
 	}
-	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
+	ec := member.Etcd(cfg)
 	p, err := readReplacementDCS(ctx, cfg, ec)
 	if err != nil || p.SystemID != identity.PostgresSystemIdentifier {
 		return nil
 	}
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	info, err := pc.GetInfo(ctx, "127.0.0.1")
 	if err != nil || !runningReplacementDatabase(info, p.SystemID) {
@@ -291,7 +292,7 @@ func learnReplacementIdentity(ctx context.Context, cfg *config.Config, seed *etc
 		}
 	}
 	proofs, err := gatherReplacementProofs(ctx, seedIP, others, func(ctx context.Context, ip string) (replacementProof, error) {
-		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), net.JoinHostPort(ip, fmt.Sprint(cfg.HostEtcdClientPort))), etcdSSLOpts(cfg))
+		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), net.JoinHostPort(ip, fmt.Sprint(cfg.HostEtcdClientPort))), member.EtcdTLS(cfg))
 		return replacementEvidence(ctx, cfg, ip, ec)
 	})
 	if err != nil {

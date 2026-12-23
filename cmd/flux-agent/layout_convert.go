@@ -12,8 +12,8 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
@@ -125,7 +125,7 @@ func reconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	v := layoutView{Me: cfg.MyName, Root: rootLayout(), Stable: stable, Adverts: map[string]memberAdvert{}}
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	info, err := pc.GetInfo(ctx, "127.0.0.1")
 	if err != nil {
@@ -219,7 +219,7 @@ func convertToVersionedLayout(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	if err := stopPatroni(); err != nil {
+	if err := stopPatroni(cfg); err != nil {
 		return err
 	}
 	dir, err := moveRootCluster(paths.PostgresMount, major)

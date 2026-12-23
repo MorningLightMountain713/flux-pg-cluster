@@ -18,8 +18,8 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
@@ -125,7 +125,7 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 			v.Acks[m.Name] = strings.TrimSpace(a)
 		}
 	}
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	v.FailoverHeld = !proc.Running(proc.Patroni) || files.Exists(paths.PatroniHeld)
 	if info, err := pc.GetInfo(ctx, "127.0.0.1"); err == nil {
@@ -290,7 +290,7 @@ func liveUpgradeCheck(cfg *config.Config, r upgradeRecord) string {
 // leader restarted mid-stop) aborts the upgrade.
 func sealLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
 	r := *v.Record
-	if err := stopPatroni(); err != nil {
+	if err := stopPatroni(cfg); err != nil {
 		return err
 	}
 	control, err := pg.ReadControl(filepath.Join(paths.PostgresRoot, r.From, "bin"), pgDataDir())
@@ -337,7 +337,7 @@ func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecor
 		}
 		return nil
 	}
-	if err := stopPatroni(); err != nil {
+	if err := stopPatroni(cfg); err != nil {
 		return err
 	}
 	return setAck(cfg, ec, "stopped")
@@ -421,7 +421,7 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	if rootLayout() {
 		return setStep(cfg, ec, raw, r, stepAborted, "this member's data is still at the volume's root")
 	}
-	if err := stopPatroni(); err != nil {
+	if err := stopPatroni(cfg); err != nil {
 		return err
 	}
 	oldDir := newDataDir(paths.PostgresMount, r.From)
@@ -534,7 +534,7 @@ func recloneSelf(cfg *config.Config, ec *etcdmgr.Client, v upgradeView) error {
 	default:
 		return fmt.Errorf("local data is cluster %s, neither %s nor %s; preserving it", v.LocalSID, r.FromSystemID, r.ToSystemID)
 	}
-	if err := stopPatroni(); err != nil {
+	if err := stopPatroni(cfg); err != nil {
 		return err
 	}
 	if err := dropOldData(paths.PostgresMount); err != nil {
@@ -647,7 +647,7 @@ func setStepRecord(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgrade
 
 // stopPatroni stops Patroni and shuts PostgreSQL down cleanly: Patroni does
 // that itself unless failover is paused, when pg_ctl does.
-func stopPatroni() error {
+func stopPatroni(cfg *config.Config) error {
 	proc.Stop(proc.Patroni)
 	for i := 0; i < 120; i++ {
 		if !proc.Running(proc.Patroni) {
@@ -658,7 +658,7 @@ func stopPatroni() error {
 	if proc.Running(proc.Patroni) {
 		return errors.New("Patroni did not stop")
 	}
-	if postgresListening(config.FromEnv()) {
+	if postgresListening(cfg) {
 		dir := pgDataDir()
 		major, err := os.ReadFile(filepath.Join(dir, "PG_VERSION"))
 		if err != nil {
@@ -670,7 +670,7 @@ func stopPatroni() error {
 		}
 	}
 	for i := 0; i < 30; i++ {
-		if !postgresListening(config.FromEnv()) {
+		if !postgresListening(cfg) {
 			return nil
 		}
 		time.Sleep(time.Second)
@@ -679,7 +679,7 @@ func stopPatroni() error {
 }
 
 func isStreamingReplica(cfg *config.Config) bool {
-	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	pc := member.Patroni(cfg)
 	defer pc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -767,7 +767,7 @@ func tail(b []byte) string {
 // upgradeHoldsPatroni says why this member's Patroni must not start yet, or ""
 // when it may. An unreadable record holds it: an upgrade may be in flight.
 func upgradeHoldsPatroni(cfg *config.Config) string {
-	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
+	ec := member.Etcd(cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	raw, err := ec.Get(ctx, keys.Upgrade(cfg.PatroniScope))

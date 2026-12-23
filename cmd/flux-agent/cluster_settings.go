@@ -14,6 +14,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
@@ -169,8 +170,7 @@ func promiseSeconds(cfg *config.Config, dataDir, record string) int {
 }
 
 func cmdPromiseSeconds() {
-	cfg := config.FromEnv()
-	_ = config.LoadClusterEnv(cfg)
+	cfg, _ := member.Load()
 	fmt.Println(promiseSeconds(cfg, pgDataDir(), paths.PatroniTTL))
 }
 

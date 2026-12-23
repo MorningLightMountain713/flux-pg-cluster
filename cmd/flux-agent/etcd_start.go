@@ -16,6 +16,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
@@ -32,14 +33,14 @@ func runEtcdStart(args []string) {
 
 	pkglog.Infof("ETCD STARTING (Go agent): %s", time.Now().Format(time.RFC3339))
 
-	cfg := config.FromEnv()
-	if err := config.LoadClusterEnv(cfg); err != nil {
+	cfg, err := member.Load()
+	if err != nil {
 		pkglog.Fatalf("cannot read %s: %v", config.ClusterEnvFile, err)
 	}
 
 	pkglog.Infof("NAME=%s SSL=%v INITIAL_CLUSTER=%s", cfg.MyName, cfg.SSLEnabled, cfg.EtcdInitialCluster)
 
-	sslOpts := etcdSSLOpts(cfg)
+	sslOpts := member.EtcdTLS(cfg)
 	otherIPs := otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)
 
 	// The .etcd3_api marker records that this data directory was written by the
@@ -285,18 +286,6 @@ func mayFormAroundData(cfg *config.Config, dataDir string) bool {
 
 func mayEvaluateBootstrap(isDeterministicCandidate, mayFormAroundData, hasPGData bool) bool {
 	return isDeterministicCandidate || (mayFormAroundData && hasPGData)
-}
-
-func etcdSSLOpts(cfg *config.Config) []string {
-	if !cfg.SSLEnabled {
-		return nil
-	}
-	// etcdctl v3 uses --cert/--key/--cacert (server binary still uses --cert-file etc.)
-	return []string{
-		"--cert=/etc/ssl/cluster/etcd/client.crt",
-		"--key=/etc/ssl/cluster/etcd/client.key",
-		"--cacert=/etc/ssl/cluster/ca/ca.crt",
-	}
 }
 
 // otherIPsFromInitialCluster parses "name=URL,name=URL" and returns the IPs of

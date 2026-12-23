@@ -16,6 +16,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 )
 
 const (
@@ -147,7 +148,7 @@ func (e linkEdge) message(electionMS int) string {
 func watchMemberLinks(cfg *config.Config, sslOpts []string) {
 	_, electionMS := etcdTimers(cfg.EtcdHeartbeatIntervalMS, cfg.EtcdElectionTimeoutMS)
 	limit := time.Duration(electionMS) * time.Millisecond / electionRoundTrips
-	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), sslOpts)
+	ec := member.Etcd(cfg)
 	links := linkWatch{}
 	for ; ; time.Sleep(time.Duration(cfg.UpdateIntervalSeconds) * time.Second) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
