@@ -707,6 +707,14 @@ docker CLI, compose and buildx:
 ./scripts/run-tests.sh tests/scenarios/test_measured_failover.py -v -s --timers production [--synchronous]
 ```
 
+Many suites need options, and some start from production's image. `tests/lanes.txt` lists the whole suite as lanes, each a set
+of cases with its options that runs on one cluster; `scripts/run-lanes.sh` runs them one after the other, all of them (a full
+pass) or the ones named:
+
+```bash
+./scripts/run-lanes.sh n-failover n-timeline           # logs in test-results/lanes/
+```
+
 | Suite | What it measures |
 |---|---|
 | `test_measured_failover` | RTO and lost writes when the primary is killed, its postmaster crashes, it is switched over or partitioned |

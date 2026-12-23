@@ -1,0 +1,71 @@
+# The cluster suite as lanes: "name|arguments to pytest", one per line. A full pass is every lane; scripts/run-lanes.sh runs them.
+# A lane is one cluster's worth of cases that can run beside the others, each on its own compose project and network.
+#
+# n-*: built from this tree.
+n-move-b|tests/scenarios/test_move.py -k "promotes_above or restarted_mid_copy or survives_the_source or behind_the_sources_retention or over_a_slow_link or redeployed_without_move_from"
+n-access|tests/scenarios/test_client_access.py --timers production
+n-move-a|tests/scenarios/test_move.py -k "copies_the_source or cutover_loses_no or pinned_to_another or stopped_with_its_copier or cannot_reach_the_tail"
+n-archive|tests/scenarios/test_wal_archive.py tests/scenarios/test_stuck_replica.py tests/scenarios/test_wal_archive_cap.py
+n-timeline|tests/scenarios/test_timeline_switches.py tests/scenarios/test_superseded_segment.py tests/scenarios/test_timeline_claim.py
+n-orig|tests/scenarios/test_automatic_bootstrap.py tests/scenarios/test_ec1_unreachable_node.py tests/scenarios/test_ec2_late_api_registration.py tests/scenarios/test_ec3_majority_replacement.py tests/scenarios/test_ec4_system_id_mismatch.py tests/scenarios/test_incident_safety.py tests/scenarios/test_normal_failover.py tests/scenarios/test_restore_reconciliation.py tests/scenarios/test_unpinned_replacement.py
+n-newer|tests/scenarios/test_failsafe_after_replacement.py tests/scenarios/test_rest_access.py tests/scenarios/test_spec_privacy.py
+n-backups|tests/scenarios/test_backup_copies.py --etcd-env BACKUP_ENABLED=true --etcd-env BACKUP_INTERVAL_SECONDS=120
+n-misc|tests/scenarios/test_tls.py tests/scenarios/test_backup.py tests/scenarios/test_pgvector.py tests/scenarios/test_proxy.py tests/scenarios/test_patroni_stopped_in_a_pause.py
+n-elle|tests/scenarios/test_consistency.py --timers production --elle-seconds 600
+n-space|tests/scenarios/test_etcd_space.py --timers production --etcd-env ETCD_QUOTA_BACKEND_BYTES=67108864 --etcd-env ETCD_AUTO_COMPACTION_RETENTION=1m
+n-upg-int|tests/scenarios/test_major_upgrade_interrupted.py --timers production --postgres-major 15
+n-upgrade-15-18|tests/scenarios/test_major_upgrade.py tests/scenarios/test_major_upgrade_refused.py --timers production --postgres-major 15
+n-upgrade-15-16|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 15 --upgrade-target 16
+n-upgrade-15-17|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 15 --upgrade-target 17
+n-upgrade-15-19|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 15 --upgrade-target 19
+n-upgrade-16-17|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 16 --upgrade-target 17
+n-upgrade-16-18|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 16 --upgrade-target 18
+n-upgrade-16-19|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 16 --upgrade-target 19
+n-upgrade-17-18|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 17 --upgrade-target 18
+n-upgrade-17-19|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 17 --upgrade-target 19
+n-upgrade-18-19|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 18 --upgrade-target 19
+n-settings|tests/scenarios/test_settings.py
+n-ports|tests/scenarios/test_host_ports.py
+n-recovery-a|tests/scenarios/test_recovery_settings.py -k "lost_etcd or failover or confirmed"
+n-recovery-b|tests/scenarios/test_recovery_settings.py -k "not (lost_etcd or failover or confirmed)"
+n-spec|tests/scenarios/test_spec_change.py
+n-lost-op|tests/scenarios/test_lost_for_good.py --timers production
+n-lost-auto|tests/scenarios/test_lost_for_good.py --timers production -k "bring_the_cluster_back and (5-3 or 3-2)" --etcd-env FLUX_PLACEMENT_RECOVERY=true
+n-link|tests/scenarios/test_etcd_leader_link.py --timers production
+n-place|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT_HOLD_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_INTERVAL_SECONDS=60
+n-place-off|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT=off --etcd-env PRIMARY_PLACEMENT_HOLD_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_INTERVAL_SECONDS=60
+n-warning|tests/scenarios/test_link_warning.py
+n-crash|tests/scenarios/test_postmaster_death_during_commit.py tests/scenarios/test_rewind_failure.py
+n-frozen|tests/scenarios/test_frozen_primary.py tests/scenarios/test_socket_locks.py
+n-member-loss|tests/scenarios/test_member_loss.py --timers production
+n-failsafe|tests/scenarios/test_failsafe.py --timers production
+n-onesided|tests/scenarios/test_failsafe_one_sided.py --timers production
+n-fence|tests/scenarios/test_fence.py --timers production
+n-matrix-a|tests/scenarios/test_network_matrix.py --timers production --network-matrix -k "rtt1ms or rtt20ms"
+n-matrix-b|tests/scenarios/test_network_matrix.py --timers production --network-matrix -k "rtt50ms or rtt100ms"
+n-matrix-c|tests/scenarios/test_network_matrix.py --timers production --network-matrix -k "rtt200ms or rtt300ms"
+n-topo-near|tests/scenarios/test_network_topologies.py --timers production --network-matrix -k primary-near
+n-topo-far|tests/scenarios/test_network_topologies.py --timers production --network-matrix -k primary-far
+n-failover|tests/scenarios/test_measured_failover.py --timers production
+n-short-leader|tests/scenarios/test_leader_for_less_than_a_cycle.py --timers production
+#
+# p-*: start from production's image, tagged flux-pg-cluster:prod-pg<major> on the docker host, and roll out, upgrade or replace onto
+# this tree. Production's image runs on the network 172.20 only, so these run one at a time.
+p-rollout-14|tests/scenarios/test_release_rollout.py --timers production --rollout-from-image flux-pg-cluster:prod-pg14 --postgres-major 14
+p-rollout-18|tests/scenarios/test_release_rollout.py --timers production --rollout-from-image flux-pg-cluster:prod-pg18 --postgres-major 18
+p-upgrade-15-16|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg15 --postgres-major 15 --upgrade-target 16
+p-upgrade-15-17|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg15 --postgres-major 15 --upgrade-target 17
+p-upgrade-15-18|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg15 --postgres-major 15 --upgrade-target 18
+p-upgrade-15-19|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg15 --postgres-major 15 --upgrade-target 19
+p-upgrade-18-19|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg18 --postgres-major 18 --upgrade-target 19
+p-legacy-18|tests/scenarios/test_unpinned_replacement.py --legacy-from-image flux-pg-cluster:prod-pg18 --postgres-major 18
+p-placement-15|tests/scenarios/test_placement_recovery.py --rollout-from-image flux-pg-cluster:prod-pg15 --postgres-major 15
+p-rollout-15|tests/scenarios/test_release_rollout.py --timers production --rollout-from-image flux-pg-cluster:prod-pg15 --postgres-major 15
+p-upgrade-14-15|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg14 --postgres-major 14 --upgrade-target 15
+p-upgrade-14-16|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg14 --postgres-major 14 --upgrade-target 16
+p-upgrade-14-17|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg14 --postgres-major 14 --upgrade-target 17
+p-upgrade-14-18|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg14 --postgres-major 14 --upgrade-target 18
+p-upgrade-14-19|tests/scenarios/test_major_upgrade_from_production.py --timers production --rollout-from-image flux-pg-cluster:prod-pg14 --postgres-major 14 --upgrade-target 19
+#
+# m-*: measurements, in no pass. Each run cuts a primary off from etcd ten times at one round trip and loss.
+m-failsafe-300-5|tests/scenarios/test_failsafe_evidence.py --timers production --failsafe-outages 10 -k rtt300-loss5
