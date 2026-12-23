@@ -609,8 +609,8 @@ certificate on these calls.
 
 While etcd has no quorum the primary keeps running as long as every member
 accepts its `POST /failsafe` (Patroni failsafe mode, on by default). The image
-patches Patroni ([below](#patroni-patches-and-driver)): each HA cycle asks the members beside its
-etcd calls, a request lost on a slow or lossy link is asked again, and once every
+patches Patroni ([below](#patroni-patches-and-driver)): a thread beside the HA loop asks the members once a
+renewal of the leader key is overdue, every member until it answers, and once every
 member has accepted, the fence (below) is set to stop PostgreSQL before any
 replica may take over. A member that accepts stays out of the leader race for
 `PATRONI_TTL` from then, so the primary always stops first.
