@@ -52,8 +52,12 @@ def test_the_leader_before_a_short_lived_one_does_not_promote_on_its_own_word(cl
     cluster.exec_sql("CREATE TABLE short_lived_leader (v int PRIMARY KEY)")
     cluster.exec_sql("INSERT INTO short_lived_leader VALUES (1)")
     sync_key = f"/patroni/{_scope(cluster)}/sync"
-    before = json.loads(cluster.etcd_cmd(first, "get", "--print-value-only", sync_key))
-    assert before["leader"] == member_name(BASE_NODES[first].ip) and before.get("quorum") == 1, before
+    # Patroni takes the replicas into /sync one after the other: wait for both.
+    names = sorted(member_name(BASE_NODES[n].ip) for n in others)
+    before = wait_until("/sync names the primary and both replicas", lambda: next(
+        (k for k in [json.loads(cluster.etcd_cmd(first, "get", "--print-value-only", sync_key) or "{}")]
+         if k.get("leader") == member_name(BASE_NODES[first].ip) and k.get("quorum") == 1
+         and sorted((k.get("sync_standby") or "").split(",")) == names), None), timeout=180, every=2)
 
     # The primary goes; the member that takes over has its Patroni stopped at
     # once, so it never reaches the cycle that writes it into /sync.
