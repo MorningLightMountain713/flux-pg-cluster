@@ -37,13 +37,13 @@ func TestIdentityEndpointReloadsCurrentCredentialsAndMembership(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("identity status = %d, want %d", recorder.Code, http.StatusOK)
 	}
-	var identity nodeIdentity
-	if err := json.Unmarshal(recorder.Body.Bytes(), &identity); err != nil {
+	var answered nodeIdentity
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answered); err != nil {
 		t.Fatal(err)
 	}
 	wantView := membershipNames(current.EtcdInitialCluster)
-	if !reflect.DeepEqual(identity.MembershipView, wantView) {
-		t.Fatalf("membership view = %v, want %v", identity.MembershipView, wantView)
+	if !reflect.DeepEqual(answered.MembershipView, wantView) {
+		t.Fatalf("membership view = %v, want %v", answered.MembershipView, wantView)
 	}
 	if startup.PostgresReplicationPassword != "stale-secret" {
 		t.Fatal("identity reload mutated the proxy's shared startup config")

@@ -46,12 +46,12 @@ func rememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []e
 		return
 	}
 	var voters []string
-	for _, member := range members {
-		if member.IsLearner || member.Unstarted || member.Name == "" {
+	for _, m := range members {
+		if m.IsLearner || m.Unstarted || m.Name == "" {
 			return
 		}
-		ip := extractHostFromURL(member.PeerURLs)
-		if member.Name != nodeNameFromIP(ip) {
+		ip := extractHostFromURL(m.PeerURLs)
+		if m.Name != nodeNameFromIP(ip) {
 			return
 		}
 		voters = append(voters, ip)

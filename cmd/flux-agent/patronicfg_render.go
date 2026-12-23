@@ -31,7 +31,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 		cert, key := memberClientCert(cfg)
 		clientSSL = "      sslmode: verify-ca\n      sslrootcert: " + paths.PeerCABundle + "\n      sslcert: " + cert + "\n      sslkey: " + key
 	}
-	access := patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts)
+	rest := patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts)
 	standby, moveMethod, err := moveBootstrap(cfg)
 	if err != nil {
 		return err
@@ -51,9 +51,9 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 		"__HOST_PATRONI_API_PORT__":         strconv.Itoa(cfg.HostPatroniAPIPort),
 		"__POSTGRES_PORT__":                 strconv.Itoa(cfg.PostgresPort),
 		"__PATRONI_API_PORT__":              strconv.Itoa(cfg.PatroniAPIPort),
-		"__PATRONI_API_ALLOWLIST__":         access.Allowlist,
-		"__PATRONI_API_INCLUDE_MEMBERS__":   access.IncludeMembers,
-		"__PATRONI_API_VERIFY_CLIENT__":     access.VerifyClient,
+		"__PATRONI_API_ALLOWLIST__":         rest.Allowlist,
+		"__PATRONI_API_INCLUDE_MEMBERS__":   rest.IncludeMembers,
+		"__PATRONI_API_VERIFY_CLIENT__":     rest.VerifyClient,
 		"__PATRONI_CTL__":                   patroniCtlSection(cfg),
 		"__POSTGRES_DB__":                   cfg.PostgresDB,
 		"__POSTGRES_SUPERUSER_PASSWORD__":   escapeYAMLSingle(cfg.PostgresSuperuserPassword),
