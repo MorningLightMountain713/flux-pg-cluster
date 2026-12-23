@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -26,15 +25,38 @@ import (
 // runInit performs the one-shot cluster initialization that entrypoint.sh used
 // to do: discover MY_IP, query Flux API for cluster members, render patroni.yml
 // from template, generate SSL certificates, write /etc/cluster_env.
+// runInit runs once as the container starts, before the supervisor starts
+// anything: it settles what this member is called and who its peers are,
+// derives the certificates, renders Patroni's configuration and writes the
+// cluster environment file every other program reads.
 func runInit(args []string) {
-	fs := flag.NewFlagSet("init", flag.ExitOnError)
-	templatePath := fs.String("template", paths.PatroniTemplate, "Patroni config template")
-	outPath := fs.String("out", paths.PatroniConfig, "Patroni config output path")
-	certsScript := fs.String("certs-script", paths.CertsScript, "shell script for cert generation")
-	_ = fs.Parse(args)
-
 	pkglog.Section("FLUX PG CLUSTER — DYNAMIC PATRONI CLUSTER (Go agent)")
-	// init runs as the container starts, before supervise starts PostgreSQL.
+	initVolume()
+
+	cfg := config.FromEnv()
+	initAppName(cfg)
+	initRefuseUnsafeSpec(cfg)
+	initMembers(cfg)
+	initClusterSettings(cfg)
+	if cfg.SSLEnabled {
+		initCertificates(cfg)
+	}
+	applyDCSConfigThroughPeers(cfg)
+	initMoveSource(cfg)
+	initPatroniConfig(cfg)
+	initDirectories()
+
+	pkglog.Section("WRITING CLUSTER ENV FILE")
+	if err := cfg.WriteClusterEnv(); err != nil {
+		pkglog.Fatalf("write cluster env: %v", err)
+	}
+	pkglog.Infof("wrote %s", config.ClusterEnvFile)
+	pkglog.Section("INITIALIZATION COMPLETE")
+}
+
+// initVolume clears what the previous container left and finds the data
+// directory, before the supervisor starts PostgreSQL.
+func initVolume() {
 	if err := removeStaleSocketLocks(paths.PostgresSockets); err != nil {
 		pkglog.Fatalf("remove the previous container's socket locks: %v", err)
 	}
@@ -48,17 +70,17 @@ func runInit(args []string) {
 	if _, _, err := locateDataDir(paths.PostgresMount); err != nil {
 		pkglog.Fatalf("PostgreSQL data directory: %v", err)
 	}
-	versionFile := paths.ImageVersion
-	if data, err := os.ReadFile(versionFile); err == nil {
+	if data, err := os.ReadFile(paths.ImageVersion); err == nil {
 		pkglog.Infof("version: %s", strings.TrimSpace(string(data)))
 	}
+}
 
-	cfg := config.FromEnv()
-
-	// An explicitly supplied APP_NAME is authoritative. Otherwise retry Flux
-	// hostinfo because its local service may not be ready when the container
-	// first starts; a one-shot failure would persist the generic fallback into
-	// cluster_env and cause peer identity HMACs to disagree across nodes.
+// initAppName settles the app's name. APP_NAME in the environment decides.
+// Otherwise Flux's hostinfo is asked until it answers: its service may not be
+// up when the container starts, and one failed look would put the fallback
+// name into the cluster environment, where the members' identity signatures
+// would then disagree.
+func initAppName(cfg *config.Config) {
 	if explicitAppName := os.Getenv("APP_NAME"); explicitAppName != "" {
 		cfg.AppName = explicitAppName
 		pkglog.Infof("APP_NAME from environment: %s", cfg.AppName)
@@ -73,19 +95,26 @@ func runInit(args []string) {
 			pkglog.Warnf("hostinfo APP_NAME discovery timed out — using fallback: %s", cfg.AppName)
 		}
 	}
+}
 
+// initRefuseUnsafeSpec ends the start for a spec that is not private or whose
+// passwords Patroni's SQL cannot carry.
+func initRefuseUnsafeSpec(cfg *config.Config) {
 	if err := checkSpecPrivacy(cfg, false); err != nil {
 		pkglog.Fatalf("refusing to start: %v", err)
 	}
 
-	// Validate passwords for SQL safety (mirrors entrypoint.sh)
 	if strings.Contains(cfg.PostgresSuperuserPassword, "$") {
 		pkglog.Fatalf("POSTGRES_SUPERUSER_PASSWORD contains '$' which breaks Patroni's SQL")
 	}
 	if strings.Contains(cfg.PostgresReplicationPassword, "$") {
 		pkglog.Fatalf("POSTGRES_REPLICATION_PASSWORD contains '$' which breaks Patroni's SQL")
 	}
+}
 
+// initMembers finds this member's address and the cluster's members: Flux's
+// list, joined with the members the data remembers.
+func initMembers(cfg *config.Config) {
 	pkglog.Section("IP DISCOVERY")
 	myIP, err := discoverMyIP(cfg)
 	if err != nil {
@@ -123,9 +152,12 @@ func runInit(args []string) {
 	}
 	cfg.ClusterIPs = ips
 	pkglog.Infof("Cluster IPs: %v", ips)
+}
 
+// initClusterSettings names this member and lays out etcd's cluster.
+func initClusterSettings(cfg *config.Config) {
 	pkglog.Section("CLUSTER CONFIGURATION GENERATION")
-	cfg.MyName = nodeNameFromIP(myIP)
+	cfg.MyName = nodeNameFromIP(cfg.MyIP)
 	buildEtcdConfig(cfg)
 	if err := rememberClusterAt(cfg, pgDataDir(), candidateIPs(cfg)); err != nil {
 		pkglog.Fatalf("persist cluster identity: %v", err)
@@ -137,58 +169,69 @@ func runInit(args []string) {
 	if err := defaultPasswordProblem(cfg); err != nil {
 		pkglog.Warnf("SECURITY: %v", err)
 	}
+}
 
-	// SSL certificate generation
-	if cfg.SSLEnabled {
-		pkglog.Section("SSL CERTIFICATE GENERATION")
-		if cfg.SSLPassphrase == "" {
-			pkglog.Fatalf("SSL_ENABLED=true but SSL_PASSPHRASE is empty")
+// initCertificates derives the cluster's certificates, the source's while this
+// cluster moves or after it moved, and the bundle of CAs its members trust.
+func initCertificates(cfg *config.Config) {
+	pkglog.Section("SSL CERTIFICATE GENERATION")
+	if cfg.SSLPassphrase == "" {
+		pkglog.Fatalf("SSL_ENABLED=true but SSL_PASSPHRASE is empty")
+	}
+	if err := runCertsScript(paths.CertsScript, cfg, cfg.AppName, paths.ClusterCerts); err != nil {
+		pkglog.Fatalf("certificate generation failed: %v", err)
+	}
+	pkglog.Infof("certificate generation complete")
+	if src, moving, err := cfg.MoveSource(); err != nil {
+		pkglog.Fatalf("move: %v", err)
+	} else if moving {
+		if err := runCertsScript(paths.CertsScript, cfg, src.App, paths.SourceCerts); err != nil {
+			pkglog.Fatalf("certificates of the move's source %s: %v", src.App, err)
 		}
-		if err := runCertsScript(*certsScript, cfg, cfg.AppName, paths.ClusterCerts); err != nil {
-			pkglog.Fatalf("certificate generation failed: %v", err)
-		}
-		pkglog.Infof("certificate generation complete")
-		if src, moving, err := cfg.MoveSource(); err != nil {
-			pkglog.Fatalf("move: %v", err)
-		} else if moving {
-			if err := runCertsScript(*certsScript, cfg, src.App, paths.SourceCerts); err != nil {
-				pkglog.Fatalf("certificates of the move's source %s: %v", src.App, err)
-			}
-			pkglog.Infof("certificates of the move's source %s derived", src.App)
-		} else if h, err := readHistory(pgDataDir()); err == nil && h.MovedFrom != "" && h.MovedFrom != cfg.AppName {
-			// The app this cluster came from follows it as the way back, and a
-			// member not yet restarted without MOVE_FROM still shows its certificate.
-			if err := runCertsScript(*certsScript, cfg, h.MovedFrom, paths.SourceCerts); err != nil {
-				pkglog.Warnf("certificates of %s, which this cluster moved from: %v", h.MovedFrom, err)
-			}
-		}
-		if err := writePeerCABundle(paths.PeerCABundle, peerCAs(cfg)...); err != nil {
-			pkglog.Fatalf("peer CA bundle: %v", err)
+		pkglog.Infof("certificates of the move's source %s derived", src.App)
+	} else if h, err := readHistory(pgDataDir()); err == nil && h.MovedFrom != "" && h.MovedFrom != cfg.AppName {
+		// The app this cluster came from follows it as the way back, and a
+		// member not yet restarted without MOVE_FROM still shows its certificate.
+		if err := runCertsScript(paths.CertsScript, cfg, h.MovedFrom, paths.SourceCerts); err != nil {
+			pkglog.Warnf("certificates of %s, which this cluster moved from: %v", h.MovedFrom, err)
 		}
 	}
-	applyDCSConfigThroughPeers(cfg)
-	if src, moving, _ := cfg.MoveSource(); moving {
-		ips, err := discoverAppIPs(cfg, src.App)
-		if err != nil || len(ips) == 0 {
-			pkglog.Fatalf("the move's source %s has no member the Flux API knows: %v", src.App, err)
-		}
-		cfg.MoveFromIPs = ips
-		pkglog.Infof("moving from %s: %s", src.App, strings.Join(ips, ","))
-		if err := recordMoveSourceIPs(ips); err != nil {
-			pkglog.Warnf("record the source's members for WAL restores: %v", err)
-		}
-		if _, found, err := locateDataDir(paths.PostgresMount); err == nil && !found {
-			major, err := sourceMajor(cfg, src)
-			if err != nil {
-				pkglog.Fatalf("the move's source major: %v", err)
-			}
-			if err := recordMoveSourceMajor(major); err != nil {
-				pkglog.Fatalf("record the move's source major: %v", err)
-			}
-			pkglog.Infof("%s runs PostgreSQL %s: this member runs it to copy and follow it", src.App, major)
-		}
+	if err := writePeerCABundle(paths.PeerCABundle, peerCAs(cfg)...); err != nil {
+		pkglog.Fatalf("peer CA bundle: %v", err)
 	}
+}
 
+// initMoveSource finds a move's source members and, for a member without
+// data, the PostgreSQL major the source runs.
+func initMoveSource(cfg *config.Config) {
+	src, moving, _ := cfg.MoveSource()
+	if !moving {
+		return
+	}
+	ips, err := discoverAppIPs(cfg, src.App)
+	if err != nil || len(ips) == 0 {
+		pkglog.Fatalf("the move's source %s has no member the Flux API knows: %v", src.App, err)
+	}
+	cfg.MoveFromIPs = ips
+	pkglog.Infof("moving from %s: %s", src.App, strings.Join(ips, ","))
+	if err := recordMoveSourceIPs(ips); err != nil {
+		pkglog.Warnf("record the source's members for WAL restores: %v", err)
+	}
+	if _, found, err := locateDataDir(paths.PostgresMount); err == nil && !found {
+		major, err := sourceMajor(cfg, src)
+		if err != nil {
+			pkglog.Fatalf("the move's source major: %v", err)
+		}
+		if err := recordMoveSourceMajor(major); err != nil {
+			pkglog.Fatalf("record the move's source major: %v", err)
+		}
+		pkglog.Infof("%s runs PostgreSQL %s: this member runs it to copy and follow it", src.App, major)
+	}
+}
+
+// initPatroniConfig chooses the PostgreSQL major and renders Patroni's
+// configuration.
+func initPatroniConfig(cfg *config.Config) {
 	pkglog.Section("PATRONI CONFIGURATION GENERATION")
 	plan, err := currentPostgresPlan()
 	if err != nil {
@@ -203,32 +246,27 @@ func runInit(args []string) {
 	if plan.UpgradeTo != "" {
 		pkglog.Infof("POSTGRES_MAJOR asks for PostgreSQL %s; the cluster upgrades once every member's spec asks for it and its image carries it", plan.UpgradeTo)
 	}
-	if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(paths.PatroniConfig), 0o755); err != nil {
 		pkglog.Fatalf("mkdir patroni dir: %v", err)
 	}
-	if err := renderPatroniConfig(*templatePath, *outPath, cfg, pgBinDir, dataDir); err != nil {
+	if err := renderPatroniConfig(paths.PatroniTemplate, paths.PatroniConfig, cfg, pgBinDir, dataDir); err != nil {
 		pkglog.Fatalf("render patroni config: %v", err)
 	}
-	pkglog.Infof("patroni.yml written to %s", *outPath)
+	pkglog.Infof("patroni.yml written to %s", paths.PatroniConfig)
+}
 
-	// Postgres data directory permissions
+// initDirectories makes the data directories and gives PostgreSQL's to the
+// postgres user.
+func initDirectories() {
 	if err := os.MkdirAll(paths.PostgresMount, 0o700); err != nil {
 		pkglog.Errorf("mkdir postgres data: %v", err)
 	}
 	_ = exec.Command("chown", "-R", "postgres:postgres", paths.PostgresMount).Run()
 	_ = exec.Command("chmod", "700", paths.PostgresMount).Run()
 
-	// etcd data directory
 	if err := os.MkdirAll(paths.EtcdData, 0o700); err != nil {
 		pkglog.Errorf("mkdir etcd data: %v", err)
 	}
-
-	pkglog.Section("WRITING CLUSTER ENV FILE")
-	if err := cfg.WriteClusterEnv(); err != nil {
-		pkglog.Fatalf("write cluster env: %v", err)
-	}
-	pkglog.Infof("wrote %s", config.ClusterEnvFile)
-	pkglog.Section("INITIALIZATION COMPLETE")
 }
 
 // discoverMyIP is this member's address: MY_IP when the deployment sets it
