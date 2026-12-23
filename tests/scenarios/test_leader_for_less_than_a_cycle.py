@@ -91,14 +91,17 @@ def test_the_leader_before_a_short_lived_one_does_not_promote_on_its_own_word(cl
                lambda: cluster._container(second).exec_run(["supervisorctl", "stop", "patroni"]).exit_code == 0, timeout=60, every=1)
     wait_until("the first primary's Patroni answers", lambda: cluster.patroni_status(first), timeout=300, every=1)
     wait_until("etcd has its quorum again", lambda: _reads(cluster, first, sync_key), timeout=180, every=2)
+    # Patroni tries a refused promotion again after 30 s, and an attempt reads
+    # what the one before it left in etcd: the watch spans a second attempt.
     watched = time.time()
-    while time.time() < watched + 60:
+    while time.time() < watched + 90:
         assert _role(cluster, first) not in ("primary", "master"), \
             f"the first primary promoted on its own word {time.time() - watched:.0f} s after etcd had its quorum, without row 2"
         time.sleep(1)
     refused = cluster._container(first).exec_run(
-        ["sh", "-c", "cat /var/log/supervisor/patroni.*.log | grep -c 'held the leader key after this member'"]).output.decode().strip()
-    assert refused.isdigit() and int(refused) > 0, "the first primary did not promote, and was never refused: the case tests nothing"
+        ["sh", "-c", "cat /var/log/supervisor/patroni.*.log | grep -c 'promotion refused: .* took the leader key after'"]).output.decode().strip()
+    assert refused.isdigit() and int(refused) >= 2, \
+        f"the first primary did not promote, and was refused {refused} times: without a second refusal the case tests nothing"
 
     # With its Patroni running, the member that holds the row takes over.
     assert cluster._container(second).exec_run(["supervisorctl", "start", "patroni"]).exit_code == 0
