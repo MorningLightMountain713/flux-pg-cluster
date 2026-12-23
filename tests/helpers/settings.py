@@ -67,7 +67,7 @@ PROVEN_BY = {
     "POSTGRES_DB": _BOOTSTRAP,
     "POSTGRES_MAJOR": S + "test_major_upgrade.py::test_in_place_major_upgrade",
     "POSTGRES_PORT": _PORTS,
-    "POSTGRES_REPLICATION_PASSWORD": S + "test_tls.py::test_replication_login_without_tls_is_refused",
+    "POSTGRES_REPLICATION_PASSWORD": S + "test_tls.py::test_replication_login_needs_tls_and_the_clusters_certificate",
     "POSTGRES_SUPERUSER_PASSWORD": "tests/conftest.py::pg_password",
     "PRIMARY_PLACEMENT": S + "test_primary_placement.py::test_off_keeps_a_far_primary",
     "PRIMARY_PLACEMENT_HOLD_SECONDS": S + "test_primary_placement.py::test_a_far_primary_hands_over_once_and_not_away_from_its_clients",

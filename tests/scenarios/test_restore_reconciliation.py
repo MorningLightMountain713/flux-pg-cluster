@@ -5,20 +5,25 @@ from __future__ import annotations
 import json
 import time
 
+from tests.helpers.access import ANYBODY, LOGIN_BY_CERTIFICATE, REPLICATION_BY_CERTIFICATE
 from tests.helpers.cluster import BASE_NODES, ClusterManager
 
 
-# The rules a member needs with TLS on (the suite's clusters run SSL_ENABLED):
-# replication only over TLS.
+# The rules of a new cluster with TLS on: replication and a login from another
+# node only with the cluster's certificate, and nothing open to any address.
 REQUIRED_HBA = {
     "local all postgres peer",
-    "hostssl replication replicator 0.0.0.0/0 md5",
-    "hostssl all all 0.0.0.0/0 md5",
-    "host all all 0.0.0.0/0 md5",
-}
+    REPLICATION_BY_CERTIFICATE,
+    "host all all 127.0.0.1/32 md5",
+    "host all all samenet md5",
+    LOGIN_BY_CERTIFICATE,
+} | {f"hostssl all all {node.ip}/32 md5 # flux-agent" for node in BASE_NODES.values()}
 SUPERSEDED_HBA = {
     "hostssl replication replicator 0.0.0.0/0 cert clientcert=verify-full",
+    "hostssl replication replicator 0.0.0.0/0 md5",
     "host replication replicator 0.0.0.0/0 md5",
+    "hostssl all all 0.0.0.0/0 md5",
+    ANYBODY,
 }
 
 
@@ -51,7 +56,8 @@ def test_restored_dcs_hba_and_roles_are_reconciled(cluster: ClusterManager):
     # Remove local socket access as well as the recovery-required host rules.
     # The daemon must restore its own peer-authentication path before it can
     # reconnect and reconcile the database roles below.
-    postgresql["pg_hba"] = ["host all all 127.0.0.1/32 md5"]
+    # An older backup's rule for any address comes back with it.
+    postgresql["pg_hba"] = ["host all all 127.0.0.1/32 md5", ANYBODY]
     postgresql["use_pg_rewind"] = False
     cluster.etcd_set(leader_service, config_key, json.dumps(current))
 
