@@ -15,9 +15,9 @@ import (
 )
 
 func AnyDCSQuorum(cfg *config.Config) bool {
-	for _, ip := range UnionIPs(CandidateIPs(cfg), []string{cfg.MyIP}) {
+	for _, ip := range UnionIPs(CandidateIPs(cfg), []string{cfg.MemberAddress}) {
 		host, port := ip, cfg.HostEtcdClientPort
-		if ip == cfg.MyIP {
+		if ip == cfg.MemberAddress {
 			host, port = "127.0.0.1", cfg.EtcdClientPort
 		}
 		ec := EtcdAt(cfg, host, port)
@@ -46,7 +46,7 @@ func EtcdHealthReachable(endpoint string, cfg *config.Config) bool {
 // EtcdClientTLS is the TLS configuration for this member's requests to etcd.
 func EtcdClientTLS(cfg *config.Config) *tls.Config {
 	tlsCfg := &tls.Config{InsecureSkipVerify: true} //nolint:gosec
-	if cfg.SSLEnabled {
+	if cfg.TLSEnabled {
 		// etcd has --client-cert-auth; we must present a client certificate or
 		// the TLS handshake will be rejected (making the process look "down").
 		if cert, err := tls.LoadX509KeyPair(

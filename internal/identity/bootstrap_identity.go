@@ -79,14 +79,14 @@ func localNodeIdentity(cfg *config.Config) NodeIdentity {
 		BootstrapEtcdEmpty: EtcdDataDirectoryIsFresh(paths.EtcdData),
 		AppName:            cfg.AppName,
 		PatroniScope:       cfg.PatroniScope,
-		NodeName:           cfg.MyName,
+		NodeName:           cfg.MemberName,
 		PGDataEmpty:        DirectoryIsEmpty(paths.PostgresMount),
 		EtcdDataEmpty:      etcdRecoveryDataEmpty(paths.EtcdData),
 		EtcdVoters:         readVoterRecord(paths.EtcdVoters),
 		MembershipView:     MembershipNames(cfg.EtcdInitialCluster),
 		FormerMembers:      formerMembers(pgdata.DataDir()),
 	}
-	if view, ok := readPlacementView(); ok && slices.Contains(view.IPs, cfg.MyIP) {
+	if view, ok := readPlacementView(); ok && slices.Contains(view.IPs, cfg.MemberAddress) {
 		identity.PlacementProtocol, identity.PlacementSource = placementProtocol, placementSource(cfg)
 		identity.PlacementIPs, identity.PlacementArmed = view.IPs, view.Armed
 	}
@@ -284,7 +284,7 @@ func probePeerIdentityWithJoin(ctx context.Context, cfg *config.Config, ip strin
 	}
 	nonce := hex.EncodeToString(nonceBytes[:])
 	req.Header.Set("X-Flux-Probe-Nonce", nonce)
-	client := &http.Client{Timeout: time.Duration(cfg.BootstrapPeerProbeTimeout) * time.Second}
+	client := &http.Client{Timeout: time.Duration(cfg.PeerProbeTimeout) * time.Second}
 	if join {
 		client.Timeout = joinProbeTimeout
 	}
@@ -314,7 +314,7 @@ func probePeerIdentityWithJoin(ctx context.Context, cfg *config.Config, ip strin
 	// fresh bootstrap. It can never provide positive "empty" evidence.
 	pc := member.PeerPatroni(cfg)
 	defer pc.Close()
-	patroniCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.BootstrapPeerProbeTimeout)*time.Second)
+	patroniCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.PeerProbeTimeout)*time.Second)
 	defer cancel()
 	info, patroniErr := pc.GetInfo(patroniCtx, ip)
 	if patroniErr == nil && info != nil && info.DatabaseSystemIdentifier != "" {
@@ -356,14 +356,14 @@ func probeAllPeerIdentities(ctx context.Context, cfg *config.Config, ips []strin
 // cluster to form. pinnedSource is a move's pinned source identity, which a
 // peer may remember; "" for a new cluster, whose peers may remember none.
 func evaluateFreshPeerEvidence(cfg *config.Config, results []peerIdentityResult, pinnedSource string) (bool, string) {
-	expectedPeers := len(member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName))
+	expectedPeers := len(member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName))
 	if len(results) != expectedPeers {
 		return false, fmt.Sprintf("received %d peer results, expected %d", len(results), expectedPeers)
 	}
 	expectedView := MembershipNames(cfg.EtcdInitialCluster)
 	seen := make(map[string]bool)
 	for _, result := range results {
-		if seen[result.IP] || !slices.Contains(member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName), result.IP) {
+		if seen[result.IP] || !slices.Contains(member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName), result.IP) {
 			return false, "duplicate or unexpected peer evidence"
 		}
 		seen[result.IP] = true
@@ -408,14 +408,14 @@ func evaluateFreshPeerEvidence(cfg *config.Config, results []peerIdentityResult,
 // what is left can never regain a quorum (majorityGone). Any ambiguity blocks
 // creation of a new epoch.
 func evaluateRecoveryAuthority(cfg *config.Config, local NodeIdentity, results []peerIdentityResult) (recoveryAuthority, bool, string) {
-	expectedPeers := len(member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName))
+	expectedPeers := len(member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName))
 	if len(results) != expectedPeers {
 		return recoveryAuthority{}, false, fmt.Sprintf("received %d peer results, expected %d", len(results), expectedPeers)
 	}
 
 	silent := silentFormers(local, results)
 	expectedView := presentView(local, MembershipNames(cfg.EtcdInitialCluster), silent)
-	all := []peerIdentityResult{{IP: cfg.MyIP, Identity: local}}
+	all := []peerIdentityResult{{IP: cfg.MemberAddress, Identity: local}}
 	for _, result := range results {
 		if !silent[member.NodeNameFromIP(result.IP)] {
 			all = append(all, result)
@@ -492,7 +492,7 @@ func discoverRecoveryAuthority(cfg *config.Config) (recoveryAuthority, bool, str
 	cfg = &recoveryCfg
 	// Retirement is an operator's assertion of fencing. Any live response from
 	// a retired address contradicts that assertion and blocks rebuilding DCS.
-	retired := member.UnionIPs(config.List(cfg.RetiredClusterIPs))
+	retired := member.UnionIPs(config.List(cfg.FencedFormerMemberAddresses))
 	if len(retired) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		results := probeAllPeerIdentities(ctx, cfg, retired)
@@ -503,8 +503,8 @@ func discoverRecoveryAuthority(cfg *config.Config) (recoveryAuthority, bool, str
 			}
 		}
 	}
-	otherIPs := member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)
-	timeout := time.Duration(cfg.BootstrapPeerProbeTimeout) * time.Second
+	otherIPs := member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName)
+	timeout := time.Duration(cfg.PeerProbeTimeout) * time.Second
 	if timeout < time.Second {
 		timeout = time.Second
 	}
@@ -518,11 +518,11 @@ func discoverRecoveryAuthority(cfg *config.Config) (recoveryAuthority, bool, str
 // repeated probes. This prevents a single transient view during Flux churn
 // from authorizing a new etcd epoch.
 func ConfirmRecoveryAuthorityWithPeers(cfg *config.Config) (recoveryAuthority, bool, string) {
-	cycles := cfg.BootstrapPeerConfirmCycles
+	cycles := cfg.PeerConfirmationCycles
 	if cycles < 1 {
 		cycles = 1
 	}
-	interval := time.Duration(cfg.BootstrapPeerProbeInterval) * time.Second
+	interval := time.Duration(cfg.PeerProbeInterval) * time.Second
 	if interval < time.Second {
 		interval = time.Second
 	}
@@ -561,17 +561,17 @@ func ConfirmRecoveryAuthorityWithPeers(cfg *config.Config) (recoveryAuthority, b
 // member and every peer hold no data, so a cluster may form. pinnedSource is a
 // move's pinned source identity, the one identity a member may remember.
 func ConfirmFreshClusterWithPeers(cfg *config.Config, pinnedSource string) bool {
-	otherIPs := member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)
+	otherIPs := member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName)
 	if err := CheckSpecPrivacy(cfg, true); err != nil {
 		pkglog.Errorf("AUTOMATIC BOOTSTRAP BLOCKED: %v", err)
 		return false
 	}
 	api := fluxapi.New(cfg.FluxAPIURL)
-	cycles := cfg.BootstrapPeerConfirmCycles
+	cycles := cfg.PeerConfirmationCycles
 	if cycles < 1 {
 		cycles = 1
 	}
-	interval := time.Duration(cfg.BootstrapPeerProbeInterval) * time.Second
+	interval := time.Duration(cfg.PeerProbeInterval) * time.Second
 	if interval < time.Second {
 		interval = time.Second
 	}
@@ -601,7 +601,7 @@ func ConfirmFreshClusterWithPeers(cfg *config.Config, pinnedSource string) bool 
 			names = append(names, member.NodeNameFromIP(ip))
 		}
 		sort.Strings(names)
-		if err != nil || count != len(view) || !slices.Contains(view, cfg.MyIP) ||
+		if err != nil || count != len(view) || !slices.Contains(view, cfg.MemberAddress) ||
 			!slices.Equal(names, MembershipNames(cfg.EtcdInitialCluster)) {
 			pkglog.Errorf("AUTOMATIC BOOTSTRAP BLOCKED: incomplete or changing deployment (expected=%d discovered=%d error=%v)", count, len(view), err)
 			return false
@@ -613,7 +613,7 @@ func ConfirmFreshClusterWithPeers(cfg *config.Config, pinnedSource string) bool 
 			return false
 		}
 		ctx, cancel = context.WithTimeout(context.Background(),
-			time.Duration(cfg.BootstrapPeerProbeTimeout+1)*time.Second)
+			time.Duration(cfg.PeerProbeTimeout+1)*time.Second)
 		results := probeAllPeerIdentities(ctx, cfg, otherIPs)
 		cancel()
 		ok, reason := evaluateFreshPeerEvidence(cfg, results, pinnedSource)

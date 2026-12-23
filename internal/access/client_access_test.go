@@ -96,7 +96,7 @@ func TestAProductionClustersRulesAreReplacedAndAReleasesAreKept(t *testing.T) {
 	if !LacksRules(production, true) {
 		t.Fatal("the rule that asks for the replicator's certificate refuses every member of this release")
 	}
-	cfg := &config.Config{SSLEnabled: true}
+	cfg := &config.Config{TLSEnabled: true}
 	if got := PlaceRules(production, InitialRules(cfg, t.TempDir())); !reflect.DeepEqual(got, LoginRules{TLS: true}.Lines()) {
 		t.Fatalf("%s", strings.Join(got, "\n"))
 	}

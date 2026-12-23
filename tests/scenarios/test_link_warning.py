@@ -14,7 +14,7 @@ from tests.helpers.cluster import BASE_NODES
 from tests.helpers.faults import Link
 
 SLOW, CLEAR = "is over a tenth of etcd's election timeout", "within a tenth of etcd's election timeout"
-# The agent judges a link on its last nine round trips, one per UPDATE_INTERVAL_SECONDS (5).
+# The agent judges a link on its last nine round trips, one per RECONCILE_INTERVAL_SECONDS (5).
 WINDOW = 45
 
 

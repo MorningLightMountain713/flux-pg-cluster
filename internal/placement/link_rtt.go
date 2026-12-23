@@ -149,14 +149,14 @@ func WatchMemberLinks(cfg *config.Config, seen *SharedLinks) {
 	limit := time.Duration(electionMS) * time.Millisecond / electionRoundTrips
 	ec := member.Etcd(cfg)
 	links := linkWatch{}
-	for ; ; time.Sleep(time.Duration(cfg.UpdateIntervalSeconds) * time.Second) {
+	for ; ; time.Sleep(time.Duration(cfg.ReconcileIntervalSeconds) * time.Second) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		members, err := ec.MemberList(ctx)
 		if err != nil {
 			cancel()
 			continue // the reconcile loop reports etcd's state
 		}
-		peers := peerEndpoints(members, cfg.MyName)
+		peers := peerEndpoints(members, cfg.MemberName)
 		names := make([]string, 0, len(peers))
 		for name := range peers {
 			names = append(names, name)
@@ -174,11 +174,11 @@ func WatchMemberLinks(cfg *config.Config, seen *SharedLinks) {
 }
 
 // peerEndpoints are the other started members' client URLs, by name.
-func peerEndpoints(members []etcdmgr.Member, myName string) map[string]string {
+func peerEndpoints(members []etcdmgr.Member, memberName string) map[string]string {
 	peers := map[string]string{}
 	for _, m := range members {
 		endpoint := strings.TrimSpace(strings.Split(m.ClientURLs, ",")[0])
-		if m.Name != myName && !m.Unstarted && endpoint != "" {
+		if m.Name != memberName && !m.Unstarted && endpoint != "" {
 			peers[m.Name] = endpoint
 		}
 	}

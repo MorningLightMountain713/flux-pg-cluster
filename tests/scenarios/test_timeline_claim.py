@@ -23,7 +23,7 @@ SELECTED = re.compile(r"selected new timeline ID: (\d+)")
 
 ETCDCTL = (
     ". /etc/cluster_env; "
-    "if [ \"$SSL_ENABLED\" = true ]; then "
+    "if [ \"$TLS_ENABLED\" = true ]; then "
     "  T='--cacert=/etc/ssl/cluster/ca/ca.crt --cert=/etc/ssl/cluster/etcd/client.crt --key=/etc/ssl/cluster/etcd/client.key'; "
     "  E=https://127.0.0.1:$ETCD_CLIENT_PORT; "
     "else T=''; E=http://127.0.0.1:$ETCD_CLIENT_PORT; fi; "

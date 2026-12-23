@@ -15,7 +15,7 @@ import (
 
 func TestADisabledProxyAnswersMembersAndRefusesClients(t *testing.T) {
 	cfg := testkit.BootstrapTestConfig()
-	cfg.ProxyEnabled, cfg.MyIP, cfg.MyName = false, "127.0.0.1", member.NodeNameFromIP("127.0.0.1")
+	cfg.ProxyEnabled, cfg.MemberAddress, cfg.MemberName = false, "127.0.0.1", member.NodeNameFromIP("127.0.0.1")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +26,7 @@ func TestADisabledProxyAnswersMembersAndRefusesClients(t *testing.T) {
 	done := make(chan struct{})
 	go func() { serveProxy(ctx, listener, cfg, 5432); close(done) }()
 
-	if id, err := identity.ProbePeerIdentity(ctx, cfg, cfg.MyIP); err != nil || id.NodeName != cfg.MyName {
+	if id, err := identity.ProbePeerIdentity(ctx, cfg, cfg.MemberAddress); err != nil || id.NodeName != cfg.MemberName {
 		t.Fatalf("identity %q, %v", id.NodeName, err)
 	}
 

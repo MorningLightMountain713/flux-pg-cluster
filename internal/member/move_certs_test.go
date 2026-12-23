@@ -18,12 +18,12 @@ func TestTheSourcesCertificatesAreDerivedUnderItsNameAndDirectory(t *testing.T) 
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nenv > "+envOut+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{AppName: "target", SSLPassphrase: "shared"}
+	cfg := &config.Config{AppName: "target", TLSCASecret: "shared"}
 	if err := RunCertsScript(script, cfg, "source", paths.SourceCerts); err != nil {
 		t.Fatal(err)
 	}
 	env, _ := os.ReadFile(envOut)
-	for _, want := range []string{"APP_NAME=source\n", "CERT_DIR=" + paths.SourceCerts + "\n", "SSL_PASSPHRASE=shared\n"} {
+	for _, want := range []string{"APP_NAME=source\n", "CERT_DIR=" + paths.SourceCerts + "\n", "TLS_CA_SECRET=shared\n"} {
 		if !strings.Contains(string(env), want) {
 			t.Errorf("the script ran without %q", strings.TrimSpace(want))
 		}
@@ -53,7 +53,7 @@ func TestTheCertificateScriptAlwaysGetsTheMembers(t *testing.T) {
 	envOut := filepath.Join(dir, "env")
 	_ = os.WriteFile(script, []byte("#!/bin/sh\nenv > "+envOut+"\n"), 0o755)
 	// The agent's daemon loads no ClusterIPs: only init discovers them.
-	cfg := &config.Config{AppName: "source", MyIP: "10.0.0.1", EtcdHosts: "10.0.0.1:2379,10.0.0.2:2379"}
+	cfg := &config.Config{AppName: "source", MemberAddress: "10.0.0.1", EtcdHosts: "10.0.0.1:2379,10.0.0.2:2379"}
 	if err := RunCertsScript(script, cfg, "pg-target", paths.TargetCerts); err != nil {
 		t.Fatal(err)
 	}

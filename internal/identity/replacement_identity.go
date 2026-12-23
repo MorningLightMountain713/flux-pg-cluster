@@ -56,7 +56,7 @@ func RestoreReplacementIdentity(cfg *config.Config, path string) error {
 		return errors.New("deployment identity conflicts with remembered replacement identity")
 	}
 	cfg.ExpectedSystemID = h.SystemID
-	cfg.ClusterSeedIPs = strings.Join(member.UnionIPs(config.List(cfg.ClusterSeedIPs), h.Members), ",")
+	cfg.KnownMemberAddresses = strings.Join(member.UnionIPs(config.List(cfg.KnownMemberAddresses), h.Members), ",")
 	return nil
 }
 
@@ -156,7 +156,7 @@ func legacyReplacementInfo(ctx context.Context, cfg *config.Config, ip string) (
 }
 
 func legacyReplacementInfoAt(ctx context.Context, cfg *config.Config, ip, caPath string) (*patroni.NodeInfo, error) {
-	if !cfg.SSLEnabled {
+	if !cfg.TLSEnabled {
 		return nil, errors.New("legacy peer without TLS cannot authenticate a replacement identity")
 	}
 	ca, err := os.ReadFile(caPath)
@@ -287,7 +287,7 @@ func learnReplacementIdentity(ctx context.Context, cfg *config.Config, seed *etc
 	ips := member.UnionIPs(member.CandidateIPs(cfg), []string{seedIP})
 	var others []string
 	for _, ip := range ips {
-		if ip != seedIP && ip != cfg.MyIP {
+		if ip != seedIP && ip != cfg.MemberAddress {
 			others = append(others, ip)
 		}
 	}

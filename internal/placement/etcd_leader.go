@@ -41,7 +41,7 @@ var (
 // etcd member, not a streaming replica: those whose Patroni runs as a healthy
 // replica come first, then the rest, each group by name, so every reconcile
 // offers the same order.
-func etcdLeaderTransferees(st etcdmgr.Status, members []etcdmgr.Member, following map[string]bool, cluster []patroni.ClusterMember, myIP string) ([]string, string) {
+func etcdLeaderTransferees(st etcdmgr.Status, members []etcdmgr.Member, following map[string]bool, cluster []patroni.ClusterMember, memberAddress string) ([]string, string) {
 	if st.MemberID == "" || st.MemberID != st.LeaderID {
 		return nil, "this member's etcd does not lead"
 	}
@@ -49,9 +49,9 @@ func etcdLeaderTransferees(st etcdmgr.Status, members []etcdmgr.Member, followin
 	healthy := map[string]bool{} // hosts of healthy replicas
 	for _, m := range cluster {
 		switch {
-		case m.Host == myIP && m.Role == "leader":
+		case m.Host == memberAddress && m.Role == "leader":
 			primaryHere = true
-		case m.Host != myIP && healthyReplicaRoles[m.Role] && healthyReplicaStates[m.State]:
+		case m.Host != memberAddress && healthyReplicaRoles[m.Role] && healthyReplicaStates[m.State]:
 			healthy[m.Host] = true
 		}
 	}
@@ -124,7 +124,7 @@ func MoveEtcdLeaderOffPrimary(cfg *config.Config, ec *etcdmgr.Client) {
 		pkglog.Warnf("etcd leader: Patroni cluster: %v", err)
 		return
 	}
-	ids, why := etcdLeaderTransferees(st, members, EtcdFollowers(ctx, cfg, st, members), c.Members, cfg.MyIP)
+	ids, why := etcdLeaderTransferees(st, members, EtcdFollowers(ctx, cfg, st, members), c.Members, cfg.MemberAddress)
 	if len(ids) == 0 {
 		if why != "this member's Patroni is not the primary" {
 			pkglog.Infof("etcd leader stays on this member: %s", why)
@@ -133,7 +133,7 @@ func MoveEtcdLeaderOffPrimary(cfg *config.Config, ec *etcdmgr.Client) {
 	}
 	leaderName := ""
 	for _, m := range c.Members {
-		if m.Host == cfg.MyIP && m.Role == "leader" {
+		if m.Host == cfg.MemberAddress && m.Role == "leader" {
 			leaderName = m.Name
 		}
 	}

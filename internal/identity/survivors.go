@@ -78,7 +78,7 @@ func majorityGone(survivors, active []peerIdentityResult) string {
 // for the database it is pinned to, or "".
 func RebuiltWithoutUs(cfg *config.Config) string {
 	for _, ip := range member.CandidateIPs(cfg) {
-		if ip == cfg.MyIP {
+		if ip == cfg.MemberAddress {
 			continue
 		}
 		ec := member.EtcdAt(cfg, ip, cfg.HostEtcdClientPort)
@@ -89,7 +89,7 @@ func RebuiltWithoutUs(cfg *config.Config) string {
 			members, err = ec.MemberList(ctx)
 		}
 		cancel()
-		if err != nil || len(members) == 0 || etcdmgr.FindByName(members, cfg.MyName) != nil {
+		if err != nil || len(members) == 0 || etcdmgr.FindByName(members, cfg.MemberName) != nil {
 			continue
 		}
 		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)

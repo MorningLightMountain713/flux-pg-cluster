@@ -36,11 +36,11 @@ func survivorCase(t *testing.T, active []string, edit func(map[string]*NodeIdent
 	}
 	var results []peerIdentityResult
 	for _, ip := range active {
-		if ip != cfg.MyIP {
+		if ip != cfg.MemberAddress {
 			results = append(results, peerIdentityResult{IP: ip, Identity: *nodes[ip]})
 		}
 	}
-	return evaluateRecoveryAuthority(cfg, *nodes[cfg.MyIP], results)
+	return evaluateRecoveryAuthority(cfg, *nodes[cfg.MemberAddress], results)
 }
 
 func TestSurvivorsOfALostMajorityAgreeOnTheNewestData(t *testing.T) {

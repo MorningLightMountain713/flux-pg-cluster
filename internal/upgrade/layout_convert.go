@@ -121,7 +121,7 @@ func decodeLease(raw string, now time.Time) (string, time.Duration) {
 func ReconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	v := layoutView{Me: cfg.MyName, Root: pgdata.RootLayout(), Stable: stable, Adverts: map[string]settings.MemberAdvert{}}
+	v := layoutView{Me: cfg.MemberName, Root: pgdata.RootLayout(), Stable: stable, Adverts: map[string]settings.MemberAdvert{}}
 	pc := member.Patroni(cfg)
 	defer pc.Close()
 	info, err := pc.GetInfo(ctx, "127.0.0.1")

@@ -18,12 +18,11 @@ def running_cluster(project_dir, compose_cmd, built_image, docker_client):
     override.parent.mkdir(exist_ok=True)
     override.write_text(json.dumps({"services": {
         name: {"environment": {
-            "AUTO_BOOTSTRAP_IF_FRESH": "true",
-            "ALLOW_NEW_CLUSTER_BOOTSTRAP": "false",
+            "CREATE_CLUSTER_WHEN_EMPTY": "true",
             "EXPECTED_POSTGRES_SYSTEM_ID": "",
-            "BOOTSTRAP_PEER_CONFIRM_CYCLES": "2",
-            "BOOTSTRAP_PEER_PROBE_INTERVAL_SECONDS": "1",
-            "BOOTSTRAP_PEER_PROBE_TIMEOUT_SECONDS": "2",
+            "PEER_CONFIRMATION_CYCLES": "2",
+            "PEER_PROBE_INTERVAL_SECONDS": "1",
+            "PEER_PROBE_TIMEOUT_SECONDS": "2",
             "POSTGRES_DB": "automatic_bootstrap_app",
         }} for name in BASE_NODES
     }}))
@@ -84,12 +83,13 @@ def test_all_placement_volumes_lost_can_bootstrap_a_new_database(cluster, projec
     assert recovered.exec_sql("SELECT count(*) FROM pg_database WHERE datname = 'automatic_bootstrap_app'") == [(1,)]
 
 
-def test_the_older_name_of_the_switch_bootstraps_too(cluster, project_dir, compose_cmd, docker_client):
-    """ALLOW_NEW_CLUSTER_BOOTSTRAP=true alone creates a cluster on empty volumes."""
+def test_a_former_name_of_the_switch_bootstraps_too(cluster, project_dir, compose_cmd, docker_client):
+    """A spec that sets ALLOW_NEW_CLUSTER_BOOTSTRAP=true, one of the switch's two former names, with the other false
+    and today's name unset, creates a cluster on empty volumes."""
     override = project_dir / ".pytest_cache" / "automatic-bootstrap.json"
     spec = json.loads(override.read_text())
     for service in spec["services"].values():
-        service["environment"] |= {"AUTO_BOOTSTRAP_IF_FRESH": "false", "ALLOW_NEW_CLUSTER_BOOTSTRAP": "true"}
+        service["environment"] |= {"CREATE_CLUSTER_WHEN_EMPTY": "", "AUTO_BOOTSTRAP_IF_FRESH": "false", "ALLOW_NEW_CLUSTER_BOOTSTRAP": "true"}
     override.write_text(json.dumps(spec))
     subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
     subprocess.run(compose_cmd + ["up", "-d", "--no-build"], cwd=project_dir, check=True)

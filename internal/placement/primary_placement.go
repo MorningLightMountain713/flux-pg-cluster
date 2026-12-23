@@ -192,16 +192,16 @@ func ReconcilePrimaryPlacement(cfg *config.Config, ec *etcdmgr.Client, stable bo
 	if stable {
 		c = checkPlacement(ctx, cfg, ec)
 	}
-	interval := time.Duration(cfg.UpdateIntervalSeconds) * time.Second
-	if !st.Hold.observe(time.Now(), c, cfg.PrimaryPlacementHold, 3*interval+time.Minute) {
+	interval := time.Duration(cfg.ReconcileIntervalSeconds) * time.Second
+	if !st.Hold.observe(time.Now(), c, cfg.PrimaryPlacementWorseFor, 3*interval+time.Minute) {
 		return
 	}
 	key := keys.PrimaryPlacement(cfg.PatroniScope)
 	last, err := ec.Get(ctx, key)
-	if last = strings.TrimSpace(last); err != nil || !placementDue(last, time.Now(), cfg.PrimaryPlacementInterval) {
+	if last = strings.TrimSpace(last); err != nil || !placementDue(last, time.Now(), cfg.PrimaryPlacementBetweenHandovers) {
 		return
 	}
-	record := fmt.Sprintf("%s@%d", cfg.MyName, time.Now().Unix())
+	record := fmt.Sprintf("%s@%d", cfg.MemberName, time.Now().Unix())
 	if last == "" {
 		err = ec.CreateIfAbsent(ctx, key, record)
 	} else {
@@ -212,7 +212,7 @@ func ReconcilePrimaryPlacement(cfg *config.Config, ec *etcdmgr.Client, stable bo
 		return
 	}
 	pkglog.Infof("primary placement: a commit waited %d ms here for %s and would wait at most %d ms elsewhere; handing over",
-		c.here, cfg.PrimaryPlacementHold, c.there)
+		c.here, cfg.PrimaryPlacementWorseFor, c.there)
 	st.Hold = PlacementHold{}
 	// Beside the reconcile loop: filling the WAL segment takes minutes over a
 	// slow link.
@@ -249,9 +249,9 @@ func handOver(cfg *config.Config, ec *etcdmgr.Client) {
 		return
 	}
 	// Patroni answers once the new primary leads.
-	pc := patroni.NewPatient(cfg.SSLEnabled, cfg.PatroniAPIPort, time.Minute)
+	pc := patroni.NewPatient(cfg.TLSEnabled, cfg.PatroniAPIPort, time.Minute)
 	defer pc.Close()
-	if err := pc.Switchover(ctx, "127.0.0.1", cfg.MyName, ""); err != nil {
+	if err := pc.Switchover(ctx, "127.0.0.1", cfg.MemberName, ""); err != nil {
 		pkglog.Warnf("primary placement: switchover: %v", err)
 	}
 }
@@ -308,7 +308,7 @@ func fillSegment(ctx context.Context, sql func(string) (string, error), sleep fu
 // gatherPlacement reads the cluster, and reports false unless it could and this
 // member is the primary of a healthy cluster with nothing else under way.
 func gatherPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client, pc *patroni.Client) (primaryView, bool) {
-	v := primaryView{Me: cfg.MyName, NodeCount: settings.SynchronousNodeCount(cfg), RTT: map[string]map[string]int{}}
+	v := primaryView{Me: cfg.MemberName, NodeCount: settings.SynchronousNodeCount(cfg), RTT: map[string]map[string]int{}}
 	if cfg.PatroniSynchronousModeValue() == false { // commits wait for no replica
 		return v, false
 	}
@@ -321,7 +321,7 @@ func gatherPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client
 		return v, false
 	}
 	list, err := ec.MemberList(ctx)
-	if err != nil || !everyMemberServes(cfg.MyName, c.Members, list) {
+	if err != nil || !everyMemberServes(cfg.MemberName, c.Members, list) {
 		return v, false
 	}
 	if standby, err := settings.PatroniStandbyCluster(ctx, cfg, ec); err != nil || standby {

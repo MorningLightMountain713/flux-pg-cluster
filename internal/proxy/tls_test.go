@@ -177,7 +177,7 @@ func throughProxy(t *testing.T, p primary, ssl bool, ca testCA) net.Conn {
 	done := make(chan struct{})
 	sessions := &proxySessions{connections: map[net.Conn]string{}, target: p.addr}
 	go func() {
-		handleProxyConn(proxySide, p.addr, &config.Config{SSLEnabled: ssl, ProxyEnabled: true}, 0, newProxyAccess(), sessions)
+		handleProxyConn(proxySide, p.addr, &config.Config{TLSEnabled: ssl, ProxyEnabled: true}, 0, newProxyAccess(), sessions)
 		close(done)
 	}()
 	t.Cleanup(func() { _ = client.Close(); <-done; peerCAFile, proxyCertFile, proxyKeyFile = oldCA, oldCert, oldKey })

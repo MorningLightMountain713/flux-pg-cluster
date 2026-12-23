@@ -1,6 +1,6 @@
 scope: '__PATRONI_SCOPE__'
 namespace: /patroni/
-name: __MY_NAME__
+name: __MEMBER_NAME__
 # A failsafe round asks every other member on Patroni's pool, and a request
 # still in flight when its round is dropped runs to its own timeout (up to 8
 # seconds, past the next cycles): up to three rounds overlap,
@@ -13,7 +13,7 @@ log:
 
 restapi:
   listen: 0.0.0.0:__PATRONI_API_PORT__
-  connect_address: __MY_IP__:__HOST_PATRONI_API_PORT__
+  connect_address: __MEMBER_ADDRESS__:__HOST_PATRONI_API_PORT__
   # Unsafe endpoints answer a client holding a certificate from the cluster's
   # CA once every member presents one (verify_client: optional; reads stay
   # open). Until then they answer the members' addresses and this member's own
@@ -50,9 +50,9 @@ bootstrap:
     ttl: __PATRONI_TTL__
     loop_wait: __PATRONI_LOOP_WAIT__
     retry_timeout: __PATRONI_RETRY_TIMEOUT__
-    maximum_lag_on_failover: __PATRONI_MAX_LAG__
-    primary_start_timeout: __PATRONI_MASTER_START_TIMEOUT__
-    primary_stop_timeout: __PATRONI_MASTER_STOP_TIMEOUT__
+    maximum_lag_on_failover: __PATRONI_MAXIMUM_LAG_ON_FAILOVER__
+    primary_start_timeout: __PATRONI_PRIMARY_START_TIMEOUT__
+    primary_stop_timeout: __PATRONI_PRIMARY_STOP_TIMEOUT__
     synchronous_mode: __SYNCHRONOUS_MODE__
     synchronous_mode_strict: __SYNCHRONOUS_MODE_STRICT__
     synchronous_node_count: __SYNCHRONOUS_NODE_COUNT__
@@ -104,7 +104,7 @@ __MOVE_REPLICA_METHOD__  pre_promote: /app/flux-agent verify-promotion
   callbacks:
     on_role_change: /app/flux-agent on-role-change
   listen: 0.0.0.0:__POSTGRES_PORT__
-  connect_address: __MY_IP__:__HOST_POSTGRES_PORT__
+  connect_address: __MEMBER_ADDRESS__:__HOST_POSTGRES_PORT__
   data_dir: __POSTGRES_DATA_DIR__
   bin_dir: __POSTGRES_BIN_DIR__
   pgpass: /tmp/pgpass
@@ -126,7 +126,7 @@ __CLIENT_SSL__
 __CLIENT_SSL__
   parameters:
 __LOCAL_ARCHIVE_MODE__    unix_socket_directories: '/var/run/postgresql'
-    ssl: '__SSL_ENABLED__'
+    ssl: '__TLS_ENABLED__'
     ssl_cert_file: '/etc/ssl/cluster/postgres/server.crt'
     ssl_key_file: '/etc/ssl/cluster/postgres/server.key'
     ssl_ca_file: '/etc/ssl/peers/ca-bundle.crt'

@@ -23,7 +23,7 @@ func recoveryIdentity(cfg *config.Config, ip string, empty bool, systemID string
 
 func TestRecoveryAuthorityAllowsOnlySoleDataNode(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryIdentity(cfg, cfg.MyIP, true, "")
+	local := recoveryIdentity(cfg, cfg.MemberAddress, true, "")
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryIdentity(cfg, "192.0.2.10", true, "")},
 		{IP: "192.0.2.12", Identity: recoveryIdentity(cfg, "192.0.2.12", false, "7658016226426196166")},
@@ -40,7 +40,7 @@ func TestRecoveryAuthorityAllowsOnlySoleDataNode(t *testing.T) {
 
 func TestRecoveryAuthorityAllowsUniqueDurablePrimaryAfterTotalDCSLoss(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryDataIdentity(cfg, cfg.MyIP, "same-system-id", "replica", true)
+	local := recoveryDataIdentity(cfg, cfg.MemberAddress, "same-system-id", "replica", true)
 	primary := recoveryDataIdentity(cfg, "192.0.2.10", "same-system-id", "primary", true)
 	replica := recoveryDataIdentity(cfg, "192.0.2.12", "same-system-id", "replica", true)
 	results := []peerIdentityResult{
@@ -59,7 +59,7 @@ func TestRecoveryAuthorityAllowsUniqueDurablePrimaryAfterTotalDCSLoss(t *testing
 
 func TestRecoveryAuthorityBlocksMultipleDurablePrimaries(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryDataIdentity(cfg, cfg.MyIP, "same-system-id", "primary", true)
+	local := recoveryDataIdentity(cfg, cfg.MemberAddress, "same-system-id", "primary", true)
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryDataIdentity(cfg, "192.0.2.10", "same-system-id", "primary", true)},
 		{IP: "192.0.2.12", Identity: recoveryDataIdentity(cfg, "192.0.2.12", "same-system-id", "replica", true)},
@@ -71,7 +71,7 @@ func TestRecoveryAuthorityBlocksMultipleDurablePrimaries(t *testing.T) {
 
 func TestRecoveryAuthorityBlocksMismatchedSystemIDs(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryDataIdentity(cfg, cfg.MyIP, "system-a", "primary", true)
+	local := recoveryDataIdentity(cfg, cfg.MemberAddress, "system-a", "primary", true)
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryDataIdentity(cfg, "192.0.2.10", "system-a", "replica", true)},
 		{IP: "192.0.2.12", Identity: recoveryDataIdentity(cfg, "192.0.2.12", "system-b", "replica", true)},
@@ -83,7 +83,7 @@ func TestRecoveryAuthorityBlocksMismatchedSystemIDs(t *testing.T) {
 
 func TestRecoveryAuthorityBlocksMultipleCopiesWithRetainedEtcd(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryDataIdentity(cfg, cfg.MyIP, "same-system-id", "primary", true)
+	local := recoveryDataIdentity(cfg, cfg.MemberAddress, "same-system-id", "primary", true)
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryDataIdentity(cfg, "192.0.2.10", "same-system-id", "replica", false)},
 		{IP: "192.0.2.12", Identity: recoveryDataIdentity(cfg, "192.0.2.12", "same-system-id", "replica", true)},
@@ -95,7 +95,7 @@ func TestRecoveryAuthorityBlocksMultipleCopiesWithRetainedEtcd(t *testing.T) {
 
 func TestRecoveryAuthorityBlocksAmbiguousDurableRole(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryDataIdentity(cfg, cfg.MyIP, "same-system-id", "primary", true)
+	local := recoveryDataIdentity(cfg, cfg.MemberAddress, "same-system-id", "primary", true)
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryDataIdentity(cfg, "192.0.2.10", "same-system-id", "replica", true)},
 		{IP: "192.0.2.12", Identity: recoveryDataIdentity(cfg, "192.0.2.12", "same-system-id", "", true)},
@@ -107,7 +107,7 @@ func TestRecoveryAuthorityBlocksAmbiguousDurableRole(t *testing.T) {
 
 func TestRecoveryAuthoritySelectsMostAdvancedReplicaWhenPrimaryIsGone(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryReplicaIdentity(cfg, cfg.MyIP, "same-system-id", 7, "0/500")
+	local := recoveryReplicaIdentity(cfg, cfg.MemberAddress, "same-system-id", 7, "0/500")
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryReplicaIdentity(cfg, "192.0.2.10", "same-system-id", 7, "0/700")},
 		{IP: "192.0.2.12", Identity: recoveryReplicaIdentity(cfg, "192.0.2.12", "same-system-id", 7, "0/600")},
@@ -123,7 +123,7 @@ func TestRecoveryAuthoritySelectsMostAdvancedReplicaWhenPrimaryIsGone(t *testing
 
 func TestRecoveryAuthorityUsesDeterministicNameForReplicaPositionTie(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryReplicaIdentity(cfg, cfg.MyIP, "same-system-id", 7, "0/700")
+	local := recoveryReplicaIdentity(cfg, cfg.MemberAddress, "same-system-id", 7, "0/700")
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryReplicaIdentity(cfg, "192.0.2.10", "same-system-id", 7, "0/700")},
 		{IP: "192.0.2.12", Identity: recoveryReplicaIdentity(cfg, "192.0.2.12", "same-system-id", 7, "0/700")},
@@ -139,7 +139,7 @@ func TestRecoveryAuthorityUsesDeterministicNameForReplicaPositionTie(t *testing.
 
 func TestRecoveryAuthorityBlocksReplicaWithoutWALPosition(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryReplicaIdentity(cfg, cfg.MyIP, "same-system-id", 7, "0/700")
+	local := recoveryReplicaIdentity(cfg, cfg.MemberAddress, "same-system-id", 7, "0/700")
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryReplicaIdentity(cfg, "192.0.2.10", "same-system-id", 7, "")},
 		{IP: "192.0.2.12", Identity: recoveryReplicaIdentity(cfg, "192.0.2.12", "same-system-id", 7, "0/800")},
@@ -166,7 +166,7 @@ func recoveryReplicaIdentity(cfg *config.Config, ip, systemID string, timeline u
 
 func TestRecoveryAuthorityBlocksUnreachableOrInconsistentPeer(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	local := recoveryIdentity(cfg, cfg.MyIP, true, "")
+	local := recoveryIdentity(cfg, cfg.MemberAddress, true, "")
 	results := []peerIdentityResult{
 		{IP: "192.0.2.10", Err: errTestUnreachable{}},
 		{IP: "192.0.2.12", Identity: recoveryIdentity(cfg, "192.0.2.12", false, "7658016226426196166")},

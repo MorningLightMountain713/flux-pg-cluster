@@ -85,7 +85,7 @@ def _assert_same_database(cluster, members, system_id: str) -> None:
 @pytest.mark.timeout(1800)
 @pytest.mark.parametrize("allowed", ["true", "false"])
 def test_dead_cluster_recovery_rebuilds_a_lost_etcd_or_leaves_it(deploy, allowed):
-    cluster = deploy({"DEAD_CLUSTER_RECOVERY": allowed})
+    cluster = deploy({"REBUILD_ETCD_AROUND_KEPT_DATA": allowed})
     system_id = cluster.get_pg_system_id("postgres-node1")
     _write_sentinel(cluster)
     deploy.lose_etcd()
@@ -95,7 +95,7 @@ def test_dead_cluster_recovery_rebuilds_a_lost_etcd_or_leaves_it(deploy, allowed
         return
     until = time.time() + 300  # with recovery allowed it is back well within this
     while time.time() < until:
-        assert not _leads(cluster), "a member leads although DEAD_CLUSTER_RECOVERY=false"
+        assert not _leads(cluster), "a member leads although REBUILD_ETCD_AROUND_KEPT_DATA=false"
         time.sleep(10)
     for name in BASE_NODES:
         control = cluster._container(name).exec_run(["sh", "-c", f"d=$({DATA_DIR}); "
@@ -139,7 +139,7 @@ def test_the_replica_that_holds_every_confirmed_write_is_chosen(deploy, faults, 
     assert received[behind] < received[holder] and control[behind] > control[holder], \
         f"pg_control does not mislead, the case proves nothing: received {received}, pg_control {control}"
 
-    deploy.lose_etcd([behind, holder], {"RETIRED_CLUSTER_IPS": BASE_NODES[primary].ip})
+    deploy.lose_etcd([behind, holder], {"FENCED_FORMER_MEMBER_ADDRESSES": BASE_NODES[primary].ip})
     mock_api.set_nodes([BASE_NODES[behind].ip, BASE_NODES[holder].ip, EXTRA_NODES[NEW].ip])
     cluster.spawn_fresh_node(NEW, base_env_from=holder)
     cluster.wait_for_healthy(expected_members=3, timeout=900)
@@ -181,14 +181,14 @@ def test_seed_addresses_let_a_replacement_in_whose_flux_view_is_empty(deploy, mo
     cluster.remove_fresh_node(NEW)
 
     cluster.spawn_fresh_node(NEW, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",),
-                             env_overrides={"CLUSTER_SEED_IPS": ",".join(BASE_NODES[n].ip for n in stays)})
+                             env_overrides={"KNOWN_MEMBER_ADDRESSES": ",".join(BASE_NODES[n].ip for n in stays)})
     cluster.wait_for_healthy(expected_members=3, timeout=600)
     assert cluster.wait_for_pg_system_id(NEW) == system_id
 
 
 @pytest.mark.timeout(1800)
 def test_retired_addresses_in_the_spec_bring_a_cluster_back_from_one_member(deploy, mock_api):
-    """RETIRED_CLUSTER_IPS as an owner sets it: in the spec, which recreates the surviving member."""
+    """FENCED_FORMER_MEMBER_ADDRESSES as an owner sets it: in the spec, which recreates the surviving member."""
     cluster = deploy({})
     system_id = cluster.get_pg_system_id("postgres-node1")
     _write_sentinel(cluster)
@@ -204,7 +204,7 @@ def test_retired_addresses_in_the_spec_bring_a_cluster_back_from_one_member(depl
     time.sleep(120)
     assert not _leads(cluster), "the survivor took over before the lost members were retired"
 
-    retired = {"RETIRED_CLUSTER_IPS": ",".join(BASE_NODES[n].ip for n in lost)}
+    retired = {"FENCED_FORMER_MEMBER_ADDRESSES": ",".join(BASE_NODES[n].ip for n in lost)}
     deploy.redeploy([survivor], retired)
     for name in (NEW, NEW_TOO):
         cluster.spawn_fresh_node(name, base_env_from=survivor, env_overrides=retired)
@@ -232,7 +232,7 @@ def replaced_once(deploy, mock_api):
 
 @pytest.mark.timeout(2400)
 def test_a_member_replaced_earlier_does_not_block_the_recovery_of_a_lost_etcd(replaced_once):
-    """DEAD_CLUSTER_RECOVERY, without an operator: the replaced member never answers again."""
+    """REBUILD_ETCD_AROUND_KEPT_DATA, without an operator: the replaced member never answers again."""
     cluster, kept = replaced_once
     members = [*kept, NEW]
     system_id = cluster.wait_for_pg_system_id(kept[0])
@@ -243,11 +243,11 @@ def test_a_member_replaced_earlier_does_not_block_the_recovery_of_a_lost_etcd(re
 
 @pytest.mark.timeout(3000)
 def test_a_member_replaced_before_the_placement_guard_does_not_block_it(replaced_once, deploy, mock_api):
-    """FLUX_PLACEMENT_RECOVERY comes into the spec after a replacement: the guard never covered that address."""
+    """REPLACE_LOST_MAJORITY comes into the spec after a replacement: the guard never covered that address."""
     cluster, kept = replaced_once
     system_id = cluster.wait_for_pg_system_id(kept[0])
     for name in kept:
-        deploy.redeploy([name], {"FLUX_PLACEMENT_RECOVERY": "true"})
+        deploy.redeploy([name], {"REPLACE_LOST_MAJORITY": "true"})
         cluster.wait_for_healthy(expected_members=3, timeout=600)
     cluster.spawn_fresh_node(NEW, base_env_from=kept[0])
     cluster.wait_for_healthy(expected_members=3, timeout=600)

@@ -76,7 +76,7 @@ func holdMoveCloneLease(cfg *config.Config, stop <-chan struct{}) {
 	renew := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := ec.SetWithTTL(ctx, keys.MoveClone(cfg.PatroniScope), cfg.MyName, moveCloneLeaseTTL); err != nil {
+		if err := ec.SetWithTTL(ctx, keys.MoveClone(cfg.PatroniScope), cfg.MemberName, moveCloneLeaseTTL); err != nil {
 			pkglog.Warnf("renew the copy's lease: %v", err)
 		}
 	}
@@ -153,7 +153,7 @@ func ReconcileMovedTo(cfg *config.Config, ec *etcdmgr.Client) {
 	if !ok {
 		return
 	}
-	if cfg.SSLEnabled {
+	if cfg.TLSEnabled {
 		if !files.Exists(paths.TargetCerts + "/ca/ca.crt") {
 			if err := member.RunCertsScript(paths.CertsScript, cfg, to.App, paths.TargetCerts); err != nil {
 				pkglog.Warnf("certificates of %s, which this cluster moved to: %v", to.App, err)

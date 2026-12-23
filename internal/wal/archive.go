@@ -372,21 +372,21 @@ func restorePeers(cfg *config.Config) []string {
 	if c != nil {
 		listed = c.Members
 	}
-	return peersToAsk(listed, err, config.List(cfg.EtcdHosts), cfg.MyIP)
+	return peersToAsk(listed, err, config.List(cfg.EtcdHosts), cfg.MemberAddress)
 }
 
-func peersToAsk(listed []patroni.ClusterMember, listErr error, configured []string, myIP string) []string {
+func peersToAsk(listed []patroni.ClusterMember, listErr error, configured []string, memberAddress string) []string {
 	var peers []string
 	if listErr == nil {
 		for _, m := range listed {
-			if m.Host != "" && m.Host != myIP {
+			if m.Host != "" && m.Host != memberAddress {
 				peers = append(peers, m.Host)
 			}
 		}
 		return peers
 	}
 	for _, hostPort := range configured {
-		if peer, _, err := net.SplitHostPort(hostPort); err == nil && peer != myIP {
+		if peer, _, err := net.SplitHostPort(hostPort); err == nil && peer != memberAddress {
 			peers = append(peers, peer)
 		}
 	}

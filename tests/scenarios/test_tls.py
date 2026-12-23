@@ -1,4 +1,4 @@
-"""With SSL_ENABLED, members replicate over TLS and verify each other.
+"""With TLS_ENABLED, members replicate over TLS and verify each other.
 
 Every replica's stream reaches the primary over TLS. A replication login is
 taken over TLS with the cluster's client certificate, and refused without

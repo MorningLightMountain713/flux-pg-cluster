@@ -163,7 +163,7 @@ func (o *OutsideLogins) follow(cfg *config.Config) {
 	ownNets, addresses := OwnNetworks(), AccessAddresses(cfg)
 	pg.LocalStream(ctx, cfg.PostgresPort, outsideLoginQuery, func(line string) {
 		l, ok := parseLoginSeen(line)
-		if !ok || !RefusedUnderMembers(l, cfg.SSLEnabled, ownNets, addresses) || !o.Note(l, time.Now()) {
+		if !ok || !RefusedUnderMembers(l, cfg.TLSEnabled, ownNets, addresses) || !o.Note(l, time.Now()) {
 			return
 		}
 		l.Role = "role " + l.Role
@@ -181,7 +181,7 @@ func LogOutsideLogin(l LoginSeen) {
 }
 
 func (o *OutsideLogins) store(cfg *config.Config) {
-	PutOutsideLogins(cfg, keys.OutsideLogins(cfg.PatroniScope, cfg.MyName), o.List())
+	PutOutsideLogins(cfg, keys.OutsideLogins(cfg.PatroniScope, cfg.MemberName), o.List())
 }
 
 func PutOutsideLogins(cfg *config.Config, key string, seen []OutsideLogin) {

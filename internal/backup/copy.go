@@ -146,7 +146,7 @@ func localReplicaOf(cfg *config.Config) string {
 		return ""
 	}
 	for _, m := range c.Members {
-		if (m.Role == "leader" || m.Role == "primary" || m.Role == "master") && m.Host != cfg.MyIP {
+		if (m.Role == "leader" || m.Role == "primary" || m.Role == "master") && m.Host != cfg.MemberAddress {
 			return m.Host
 		}
 	}

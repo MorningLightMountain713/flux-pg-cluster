@@ -19,6 +19,7 @@ import psycopg2
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.former_names import former_names_overlay
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import node_for_member
 from tests.helpers.shell import sh
@@ -28,9 +29,9 @@ PATRONI = {
     "PATRONI_TTL": ("ttl", 44),
     "PATRONI_LOOP_WAIT": ("loop_wait", 4),
     "PATRONI_RETRY_TIMEOUT": ("retry_timeout", 13),
-    "PATRONI_MAX_LAG": ("maximum_lag_on_failover", 1048576),
-    "PATRONI_MASTER_START_TIMEOUT": ("primary_start_timeout", 47),
-    "PATRONI_MASTER_STOP_TIMEOUT": ("primary_stop_timeout", 123),
+    "PATRONI_MAXIMUM_LAG_ON_FAILOVER": ("maximum_lag_on_failover", 1048576),
+    "PATRONI_PRIMARY_START_TIMEOUT": ("primary_start_timeout", 47),
+    "PATRONI_PRIMARY_STOP_TIMEOUT": ("primary_stop_timeout", 123),
     "PATRONI_FAILSAFE_MODE": ("failsafe_mode", False),
     "PATRONI_SYNCHRONOUS_MODE": ("synchronous_mode", True),
     "PATRONI_SYNCHRONOUS_MODE_STRICT": ("synchronous_mode_strict", True),
@@ -48,13 +49,13 @@ SETTINGS = {
     "ETCD_AUTO_COMPACTION_RETENTION": "37m",
     "ETCD_QUOTA_BACKEND_BYTES": "1073741824",
     "PROXY_LISTEN_PORT": str(PROXY_PORT),
-    "PROXY_HEALTH_INTERVAL_SECONDS": "6",
-    "SSL_CERT_VALIDITY_DAYS": "401",
-    "UPDATE_INTERVAL_SECONDS": "7",
-    "DESIRED_STATE_STABILITY_CYCLES": "4",
+    "PROXY_PRIMARY_LOOKUP_INTERVAL_SECONDS": "6",
+    "TLS_CERT_VALIDITY_DAYS": "401",
+    "RECONCILE_INTERVAL_SECONDS": "7",
+    "MEMBER_LIST_STABLE_CYCLES": "4",
     "ETCD_JOIN_RETRY_DELAY_SECONDS": "3",
     "ETCD_JOIN_MAX_RETRIES": "5",
-    "ETCD_UNAVAILABLE_RECOVERY_CYCLES": "9",
+    "ETCD_UNREACHABLE_CYCLES_BEFORE_RECOVERY": "9",
     "BACKUP_ENABLED": "true",
     "BACKUP_DIR": BACKUPS,
     "BACKUP_INTERVAL_SECONDS": "60",
@@ -66,7 +67,7 @@ CAPPED_NODE = "postgres-node2"
 
 
 @pytest.fixture(scope="module")
-def running_cluster(project_dir, compose_cmd, built_image):
+def running_cluster(request, project_dir, compose_cmd, built_image):
     previous = compose_cmd[:]
     override = project_dir / ".pytest_cache" / "settings.json"
     override.parent.mkdir(exist_ok=True)
@@ -74,6 +75,8 @@ def running_cluster(project_dir, compose_cmd, built_image):
         name: {"environment": SETTINGS | (CAPPED if name == CAPPED_NODE else {})} for name in BASE_NODES
     }}))
     compose_cmd[:] = previous + ["-f", str(override)]
+    if request.config.getoption("--former-names"):
+        compose_cmd += ["-f", str(former_names_overlay(project_dir, compose_cmd, "former-names-settings"))]
     try:
         subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
         start_new_cluster(project_dir, compose_cmd)
@@ -159,7 +162,7 @@ def test_the_proxy_asks_at_its_interval(cluster, faults):
     rule = f"INPUT -s {by.ip} -p tcp --dport 8008 --syn -j ACCEPT"
     count = faults._in_netns(asked.container_name, f"iptables -I {rule}; iptables -Z INPUT; sleep 60; "
                                                    f"iptables -nvxL INPUT | awk '/dpt:8008/{{print $1; exit}}'; iptables -D {rule}")
-    assert 9 <= int(count.split()[-1]) <= 14, f"{count.split()[-1]} requests in 60 s at PROXY_HEALTH_INTERVAL_SECONDS=6"
+    assert 9 <= int(count.split()[-1]) <= 14, f"{count.split()[-1]} requests in 60 s at PROXY_PRIMARY_LOOKUP_INTERVAL_SECONDS=6"
 
 
 def test_certificates_last_as_long_as_set(cluster):

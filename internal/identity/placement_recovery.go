@@ -34,7 +34,7 @@ func readPlacementCohort(cfg *config.Config, id string) (placementCohort, bool) 
 		cohort.Protocol != placementProtocol || cohort.Source != placementSource(cfg) ||
 		cohort.App != cfg.AppName || cohort.Scope != cfg.PatroniScope || cohort.SystemID != id ||
 		len(cohort.Voters) < 3 || !slices.Equal(cohort.Voters, member.UnionIPs(cohort.Voters)) ||
-		!slices.Contains(cohort.Voters, cfg.MyIP) {
+		!slices.Contains(cohort.Voters, cfg.MemberAddress) {
 		return placementCohort{}, false
 	}
 	return cohort, true
@@ -44,7 +44,7 @@ func readPlacementCohort(cfg *config.Config, id string) (placementCohort, bool) 
 // can continue normal operation but cannot supply a placement guard proof.
 func RememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []etcdmgr.Member) {
 	view, ok := readPlacementView()
-	if !ok || !view.Armed || !slices.Contains(view.IPs, cfg.MyIP) {
+	if !ok || !view.Armed || !slices.Contains(view.IPs, cfg.MemberAddress) {
 		return
 	}
 	var voters []string
@@ -68,18 +68,18 @@ func RememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []e
 	}
 	previous, known := readPlacementCohort(cfg, id)
 	remembered := member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, "")
-	knownCutoffs := member.UnionIPs(previous.Covered, config.List(cfg.RetiredClusterIPs))
+	knownCutoffs := member.UnionIPs(previous.Covered, config.List(cfg.FencedFormerMemberAddresses))
 	if known && slices.Equal(previous.Voters, voters) && slices.Equal(member.UnionIPs(knownCutoffs, remembered), knownCutoffs) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.BootstrapPeerProbeTimeout+1)*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.PeerProbeTimeout+1)*time.Second)
 	defer cancel()
 	if err := ValidatePeerCluster(ctx, cfg, ec); err != nil {
 		return
 	}
 	var peers []string
 	for _, ip := range voters {
-		if ip != cfg.MyIP {
+		if ip != cfg.MemberAddress {
 			peers = append(peers, ip)
 		}
 	}
@@ -124,7 +124,7 @@ func matchesPlacementView(cfg *config.Config, identity NodeIdentity, ips []strin
 }
 
 func verifyPlacementTransition(cfg *config.Config, cohort placementCohort, current []string) error {
-	if len(current) != len(cohort.Voters) || !slices.Contains(current, cfg.MyIP) {
+	if len(current) != len(cohort.Voters) || !slices.Contains(current, cfg.MemberAddress) {
 		return fmt.Errorf("replacement view differs from the enrolled placement count")
 	}
 	survivors := 0
@@ -137,13 +137,13 @@ func verifyPlacementTransition(cfg *config.Config, cohort placementCohort, curre
 		return fmt.Errorf("automatic retirement requires that a majority of the enrolled cohort was replaced and not all of it: %d of %d remain",
 			survivors, len(cohort.Voters))
 	}
-	manualRetirements := config.List(cfg.RetiredClusterIPs)
+	manualRetirements := config.List(cfg.FencedFormerMemberAddresses)
 	for _, ip := range manualRetirements {
 		if slices.Contains(current, ip) {
 			return fmt.Errorf("placement %s is explicitly retired", ip)
 		}
 	}
-	for _, ip := range member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName) {
+	for _, ip := range member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName) {
 		if !slices.Contains(current, ip) && !slices.Contains(cohort.Covered, ip) &&
 			!slices.Contains(manualRetirements, ip) {
 			return fmt.Errorf("absent placement %s has no recorded write cutoff", ip)
@@ -176,15 +176,15 @@ func discoverPlacementRecovery(cfg *config.Config) (recoveryAuthority, bool, str
 	}
 
 	var omitted []string
-	for _, ip := range member.UnionIPs(cohort.Voters, config.List(cfg.RetiredClusterIPs),
-		member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)) {
+	for _, ip := range member.UnionIPs(cohort.Voters, config.List(cfg.FencedFormerMemberAddresses),
+		member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName)) {
 		if !slices.Contains(view.IPs, ip) {
 			omitted = append(omitted, ip)
 		}
 	}
 	// A signed response from an omitted node contradicts the expected
 	// shutdown. Absence of a response is only used after the lease window.
-	probeTimeout := time.Duration(cfg.BootstrapPeerProbeTimeout+1) * time.Second
+	probeTimeout := time.Duration(cfg.PeerProbeTimeout+1) * time.Second
 	retiredCtx, cancelRetired := context.WithTimeout(context.Background(), probeTimeout)
 	retiredResults := probeAllPeerIdentities(retiredCtx, cfg, omitted)
 	cancelRetired()
@@ -199,7 +199,7 @@ func discoverPlacementRecovery(cfg *config.Config) (recoveryAuthority, bool, str
 	_, filtered.EtcdInitialCluster = member.BuildEtcdTopology(&filtered, view.IPs)
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	peers := member.OtherIPsFromInitialCluster(filtered.EtcdInitialCluster, filtered.MyName)
+	peers := member.OtherIPsFromInitialCluster(filtered.EtcdInitialCluster, filtered.MemberName)
 	results := probeAllPeerIdentities(ctx, &filtered, peers)
 	for i := range results {
 		result := &results[i]

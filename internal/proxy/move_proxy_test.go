@@ -29,7 +29,7 @@ func TestAForwardedConnectionReachesTheTargetsPrimary(t *testing.T) {
 		got <- string(b[:n])
 	}()
 	client, proxySide := net.Pipe()
-	go handleProxyConn(proxySide, backend.Addr().String(), &config.Config{MyIP: "10.0.0.1", ProxyEnabled: true}, 5432, newProxyAccess())
+	go handleProxyConn(proxySide, backend.Addr().String(), &config.Config{MemberAddress: "10.0.0.1", ProxyEnabled: true}, 5432, newProxyAccess())
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := client.Write([]byte("STARTUP!")); err != nil {
 		t.Fatal(err)

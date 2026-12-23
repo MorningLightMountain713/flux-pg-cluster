@@ -136,7 +136,7 @@ func TestSynchronousModeFollowsTheSpec(t *testing.T) {
 
 func TestPrimaryStartTimeoutFollowsTheSpec(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	cfg.PatroniMasterStartTimeout = 60
+	cfg.PatroniPrimaryStartTimeout = 60
 	raw, changed, err := mergePatroniRecoveryConfig(`{"primary_start_timeout": 300}`, cfg, settings.SpecsUnknown)
 	if err != nil || !changed {
 		t.Fatalf("%v %v", changed, err)
@@ -181,7 +181,7 @@ func TestReplicationIsAcceptedOnlyOverTLS(t *testing.T) {
 		t.Fatalf("got %v", hba)
 	}
 
-	cfg.SSLEnabled = false
+	cfg.TLSEnabled = false
 	plain, _, err := mergePatroniRecoveryConfig(raw, cfg, settings.SpecsUnknown)
 	if err != nil {
 		t.Fatal(err)

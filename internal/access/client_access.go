@@ -162,7 +162,7 @@ var supersededPatroniHBA = []string{"hostssl replication replicator 0.0.0.0/0 ce
 // release's, before the primary's agent writes the full ones: every member can
 // replicate, of this release or an earlier one.
 func InitialRules(cfg *config.Config, dataDir string) []string {
-	r := LoginRules{TLS: cfg.SSLEnabled, Members: ClientAccessMode(cfg, dataDir) == AccessMembers}
+	r := LoginRules{TLS: cfg.TLSEnabled, Members: ClientAccessMode(cfg, dataDir) == AccessMembers}
 	r.Addresses = AccessAddresses(cfg)
 	return r.Lines()
 }
@@ -246,7 +246,7 @@ func ReconcileClientAccess(cfg *config.Config, ec *etcdmgr.Client, specs setting
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	view, err := runningMembers(ctx, cfg, ec)
-	if err != nil || view.leader != cfg.MyName {
+	if err != nil || view.leader != cfg.MemberName {
 		return
 	}
 	certs, known := everyMember(view, func(a settings.MemberAdvert) bool { return a.PGClientCert })
@@ -254,7 +254,7 @@ func ReconcileClientAccess(cfg *config.Config, ec *etcdmgr.Client, specs setting
 		return
 	}
 	mode := ClientAccessMode(cfg, pgdata.DataDir())
-	rules := LoginRules{TLS: cfg.SSLEnabled, Members: mode == AccessMembers, Certs: certs, Addresses: AccessAddresses(cfg)}
+	rules := LoginRules{TLS: cfg.TLSEnabled, Members: mode == AccessMembers, Certs: certs, Addresses: AccessAddresses(cfg)}
 	written, err := settings.UpdatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
 		return withLoginRules(raw, rules.Lines())
 	})

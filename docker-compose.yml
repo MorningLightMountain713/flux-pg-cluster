@@ -50,9 +50,9 @@ services:
     environment:
       - FLUX_API_URL=http://${PGC_NET:-172.20}.0.5:80
       # Without it a member takes the docker host's public address for its own, which the node list does not name.
-      - MY_IP=${PGC_NET:-172.20}.0.10
-      - AUTO_BOOTSTRAP_IF_FRESH=true
-      - SSL_ENABLED=true
+      - MEMBER_ADDRESS=${PGC_NET:-172.20}.0.10
+      - CREATE_CLUSTER_WHEN_EMPTY=true
+      - TLS_ENABLED=true
     depends_on:
       - mock-api
 
@@ -83,9 +83,9 @@ services:
     environment:
       - FLUX_API_URL=http://${PGC_NET:-172.20}.0.5:80
       # Without it a member takes the docker host's public address for its own, which the node list does not name.
-      - MY_IP=${PGC_NET:-172.20}.0.11
-      - AUTO_BOOTSTRAP_IF_FRESH=true
-      - SSL_ENABLED=true
+      - MEMBER_ADDRESS=${PGC_NET:-172.20}.0.11
+      - CREATE_CLUSTER_WHEN_EMPTY=true
+      - TLS_ENABLED=true
     depends_on:
       - mock-api
 
@@ -116,9 +116,9 @@ services:
     environment:
       - FLUX_API_URL=http://${PGC_NET:-172.20}.0.5:80
       # Without it a member takes the docker host's public address for its own, which the node list does not name.
-      - MY_IP=${PGC_NET:-172.20}.0.12
-      - AUTO_BOOTSTRAP_IF_FRESH=true
-      - SSL_ENABLED=true
+      - MEMBER_ADDRESS=${PGC_NET:-172.20}.0.12
+      - CREATE_CLUSTER_WHEN_EMPTY=true
+      - TLS_ENABLED=true
     depends_on:
       - mock-api
 

@@ -40,7 +40,7 @@ func (f *fakeGuard) withdrawView() { f.did = append(f.did, "withdraw") }
 func (f *fakeGuard) exit()         { f.did = append(f.did, "exit") }
 
 func newGuard(f *fakeGuard, armed, running bool) *placementGuard {
-	return &placementGuard{myIP: "10.0.0.1", armed: armed, running: running, deadline: &atomic.Int64{}, do: f}
+	return &placementGuard{memberAddress: "10.0.0.1", armed: armed, running: running, deadline: &atomic.Int64{}, do: f}
 }
 
 const here, other = "10.0.0.1", "10.0.0.2"

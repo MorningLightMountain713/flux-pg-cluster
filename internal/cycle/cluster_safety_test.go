@@ -11,7 +11,7 @@ import (
 
 func TestDisabledRecoveryDoesNotWriteForceNewHint(t *testing.T) {
 	cfg := testkit.BootstrapTestConfig()
-	cfg.DeadClusterRecovery = false
+	cfg.RebuildEtcdAroundKeptData = false
 	dir := t.TempDir()
 	flag := filepath.Join(dir, "force-new")
 	triggerForceNewCluster(cfg, nil, testkit.TestSystemID, flag, filepath.Join(dir, "cooldown"), filepath.Join(dir, "no-quorum"))

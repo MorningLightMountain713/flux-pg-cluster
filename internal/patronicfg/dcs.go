@@ -66,16 +66,16 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config, specs settings.A
 	if !settings.PatroniTimersValid(root["ttl"], root["loop_wait"], root["retry_timeout"]) && settings.TimersProblem(cfg) == "" {
 		root["ttl"], root["loop_wait"], root["retry_timeout"] = cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout
 	}
-	agreed("maximum_lag_on_failover", cfg.PatroniMaxLag)
+	agreed("maximum_lag_on_failover", cfg.PatroniMaximumLagOnFailover)
 	agreed("failsafe_mode", cfg.PatroniFailsafeMode)
-	agreed("primary_stop_timeout", cfg.PatroniMasterStopTimeout)
+	agreed("primary_stop_timeout", cfg.PatroniPrimaryStopTimeout)
 	// A cluster created under another replication mode, or by an earlier image,
 	// is moved to the spec's by the first member that runs it.
 	undisputed("synchronous_mode", cfg.PatroniSynchronousModeValue())
 	undisputed("synchronous_mode_strict", cfg.PatroniSynchronousModeStrict)
 	undisputed("synchronous_node_count", settings.SynchronousNodeCount(cfg))
 	// How long a crash recovery may run before failover.
-	undisputed("primary_start_timeout", cfg.PatroniMasterStartTimeout)
+	undisputed("primary_start_timeout", cfg.PatroniPrimaryStartTimeout)
 
 	postgresql, ok := root["postgresql"].(map[string]interface{})
 	if !ok {
@@ -106,7 +106,7 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config, specs settings.A
 	if _, ok := params["password_encryption"]; !ok {
 		params["password_encryption"] = identity.PasswordEncryption
 	}
-	if existing := access.HBAOf(root); access.LacksRules(existing, cfg.SSLEnabled) {
+	if existing := access.HBAOf(root); access.LacksRules(existing, cfg.TLSEnabled) {
 		postgresql["pg_hba"] = access.PlaceRules(existing, access.InitialRules(cfg, pgdata.DataDir()))
 	}
 
@@ -154,7 +154,7 @@ func ReconcilePatroniDCSConfig(cfg *config.Config, ec settings.PatroniConfigStor
 func ApplyDCSConfigThroughPeers(cfg *config.Config) {
 	for _, hostPort := range config.List(cfg.EtcdHosts) {
 		host, _, err := net.SplitHostPort(hostPort)
-		if err != nil || host == cfg.MyIP {
+		if err != nil || host == cfg.MemberAddress {
 			continue
 		}
 		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), hostPort), member.EtcdTLS(cfg))

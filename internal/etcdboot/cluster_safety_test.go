@@ -11,15 +11,11 @@ import (
 )
 
 func TestIncidentEmptyReplacementCannotBootstrapEvenWithLegacyOverrides(t *testing.T) {
-	for _, override := range []bool{false, true} {
-		cfg := testkit.BootstrapTestConfig()
-		cfg.AutoBootstrapIfFresh = true
-		cfg.AllowNewClusterBootstrap = override
-		cfg.AllowAnyNodeBootstrap = true
-		cfg.EtcdInitialCluster = "node-10-0-0-1=http://10.0.0.1:2380,node-10-0-0-2=http://10.0.0.2:2380"
-		if state := decideBootstrap(cfg, t.TempDir()); state != "" {
-			t.Fatalf("empty replacements authorized %s", state)
-		}
+	cfg := testkit.BootstrapTestConfig()
+	cfg.CreateClusterWhenEmpty = true
+	cfg.EtcdInitialCluster = "node-10-0-0-1=http://10.0.0.1:2380,node-10-0-0-2=http://10.0.0.2:2380"
+	if state := decideBootstrap(cfg, t.TempDir()); state != "" {
+		t.Fatalf("empty replacements authorized %s", state)
 	}
 }
 

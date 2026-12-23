@@ -4,7 +4,7 @@
 source /etc/cluster_env 2>/dev/null || true
 
 # Build SSL-aware curl flags for etcd and Patroni
-if [ "$SSL_ENABLED" = "true" ]; then
+if [ "$TLS_ENABLED" = "true" ]; then
     ETCD_CURL_OPTS="--cacert /etc/ssl/cluster/ca/ca.crt --cert /etc/ssl/cluster/etcd/client.crt --key /etc/ssl/cluster/etcd/client.key"
     PATRONI_CURL_OPTS="-k"
     ETCD_SCHEME="https"

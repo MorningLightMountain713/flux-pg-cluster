@@ -1,7 +1,7 @@
 # Cluster creation and recovery
 
 Normal startup preserves existing PostgreSQL data. With
-`AUTO_BOOTSTRAP_IF_FRESH=true` (or `ALLOW_NEW_CLUSTER_BOOTSTRAP=true`), a
+`CREATE_CLUSTER_WHEN_EMPTY=true`, a
 deterministic candidate may initialize one new database only after repeated,
 authenticated confirmations that every declared instance has strictly empty
 PGDATA, fresh etcd storage, and no remembered or configured database identity.
@@ -45,7 +45,7 @@ Without the opt-in, first creation remains the explicit operator procedure below
    set it as `EXPECTED_POSTGRES_SYSTEM_ID` on every placement as an independent
    identity constraint. This ENV is not required for existing-volume upgrades
    or replacements joining a verified initialized cluster. Optional
-   `CLUSTER_SEED_IPS` retains known peer addresses independently of Flux discovery.
+   `KNOWN_MEMBER_ADDRESSES` retains known peer addresses independently of Flux discovery.
    Start the preinitialized seed and the empty replicas. The seed can rebuild
    etcd around its existing PGDATA; replicas verify the initialized cluster,
    remember its identity, join as learners, and clone that database.
@@ -84,7 +84,7 @@ explicit identity cannot be silently replaced. If no data or trustworthy
 identity survives, an opted-in, fully empty deployment can initialize a new
 database under the policy above; otherwise restore or explicit creation is required.
 
-`AUTO_BOOTSTRAP_IF_FRESH` and `ALLOW_NEW_CLUSTER_BOOTSTRAP` enable only the
+`CREATE_CLUSTER_WHEN_EMPTY` enables only the
 fully confirmed empty-deployment path. `ALLOW_ANY_NODE_BOOTSTRAP` remains
 deprecated and cannot bypass candidate selection or peer confirmation. `ALLOW_PG_DATA_WIPE` no longer authorizes deletion of conflicting data.
 
@@ -118,7 +118,7 @@ repair uses the pinned identity, a unique running primary, and compare-and-swap.
 
 ## Majority loss and disaster recovery
 
-`DEAD_CLUSTER_RECOVERY=false` disables all automatic control-plane rebuilding.
+`REBUILD_ETCD_AROUND_KEPT_DATA=false` disables all automatic control-plane rebuilding.
 When enabled, rebuilding preserves PostgreSQL identity and requires repeated
 agreement from remembered active peers. An unreachable remembered peer blocks
 recovery; an incorrect Flux list is not evidence that its old writer stopped.
@@ -137,7 +137,7 @@ If former placements really are lost:
 
 1. Fence them: stop the old containers/hosts or otherwise prove they cannot
    accept writes or rejoin. Preserve all recoverable volumes.
-2. Set `RETIRED_CLUSTER_IPS=<comma-separated old IPs>` in durable deployment
+2. Set `FENCED_FORMER_MEMBER_ADDRESSES=<comma-separated old IPs>` in durable deployment
    configuration for every survivor and replacement, then restart/reconfigure
    those agents. This is an explicit fencing assertion, not a timeout policy.
 3. Keep `EXPECTED_POSTGRES_SYSTEM_ID` unchanged. All active peers must agree on
@@ -159,9 +159,9 @@ be accounted for. Ordinary quorum-backed Patroni failover remains automatic.
 
 Deploy the updated image one node at a time and verify healthy PostgreSQL
 replication and etcd quorum after each replacement. To use the Flux placement
-list as retirement authority, set `FLUX_PLACEMENT_RECOVERY=true` consistently.
+list as retirement authority, set `REPLACE_LOST_MAJORITY=true` consistently.
 Use the image's default command in a private PID namespace so the guard owns
-the container lifecycle. `DEAD_CLUSTER_RECOVERY=false` still disables rebuilding.
+the container lifecycle. `REBUILD_ETCD_AROUND_KEPT_DATA=false` still disables rebuilding.
 The agent records an eligible voting cohort only while etcd has quorum and
 every voter independently reports that it enforces the same placement protocol.
 A mixed-version cluster keeps its ordinary failover and join paths. A missing

@@ -25,9 +25,6 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pgdata"
 )
 
-// RunInit performs the one-shot cluster initialization that entrypoint.sh used
-// to do: discover MY_IP, query Flux API for cluster members, render patroni.yml
-// from template, generate SSL certificates, write /etc/cluster_env.
 // RunInit runs once as the container starts, before the supervisor starts
 // anything: it settles what this member is called and who its peers are,
 // derives the certificates, renders Patroni's configuration and writes the
@@ -37,11 +34,12 @@ func RunInit(args []string) {
 	initVolume()
 
 	cfg := config.FromEnv()
+	initSettingNames()
 	initAppName(cfg)
 	initRefuseUnsafeSpec(cfg)
 	initMembers(cfg)
 	initClusterSettings(cfg)
-	if cfg.SSLEnabled {
+	if cfg.TLSEnabled {
 		initCertificates(cfg)
 	}
 	patronicfg.ApplyDCSConfigThroughPeers(cfg)
@@ -55,6 +53,21 @@ func RunInit(args []string) {
 	}
 	pkglog.Infof("wrote %s", config.ClusterEnvFile)
 	pkglog.Section("INITIALIZATION COMPLETE")
+}
+
+// initSettingNames says which settings the specification gives under a former
+// name, and which of its settings no longer do anything.
+func initSettingNames() {
+	for _, f := range config.FormerNamesInUse() {
+		if f.Overruled {
+			pkglog.Warnf("%s and its former name %s are both set, to different values: %s stands", f.Name, f.Former, f.Name)
+		} else {
+			pkglog.Infof("%s is set under its former name %s", f.Name, f.Former)
+		}
+	}
+	for _, name := range config.SettingsWithoutEffect() {
+		pkglog.Warnf("%s is set and has no effect", name)
+	}
 }
 
 // initVolume clears what the previous container left and finds the data
@@ -119,22 +132,22 @@ func initRefuseUnsafeSpec(cfg *config.Config) {
 // list, joined with the members the data remembers.
 func initMembers(cfg *config.Config) {
 	pkglog.Section("IP DISCOVERY")
-	myIP, err := discoverMyIP(cfg)
+	memberAddress, err := discoverMemberAddress(cfg)
 	if err != nil {
-		pkglog.Fatalf("could not discover MY_IP: %v", err)
+		pkglog.Fatalf("could not discover MEMBER_ADDRESS: %v", err)
 	}
-	cfg.MyIP = myIP
-	pkglog.Infof("MY_IP: %s", myIP)
+	cfg.MemberAddress = memberAddress
+	pkglog.Infof("MEMBER_ADDRESS: %s", memberAddress)
 
 	pkglog.Section("FLUX API DISCOVERY")
 	ips, err := member.DiscoverClusterIPs(cfg)
 	if err != nil {
-		pkglog.Warnf("Flux API lookup failed: %v — falling back to MY_IP only", err)
-		ips = []string{myIP}
+		pkglog.Warnf("Flux API lookup failed: %v — falling back to MEMBER_ADDRESS only", err)
+		ips = []string{memberAddress}
 	}
 	if len(ips) == 0 {
-		pkglog.Warnf("No cluster IPs from API, using MY_IP only")
-		ips = []string{myIP}
+		pkglog.Warnf("No cluster IPs from API, using MEMBER_ADDRESS only")
+		ips = []string{memberAddress}
 	}
 	if err := identity.RestoreReplacementIdentity(cfg, paths.ReplacementIdentity); err != nil {
 		pkglog.Fatalf("replacement identity: %v", err)
@@ -160,12 +173,12 @@ func initMembers(cfg *config.Config) {
 // initClusterSettings names this member and lays out etcd's cluster.
 func initClusterSettings(cfg *config.Config) {
 	pkglog.Section("CLUSTER CONFIGURATION GENERATION")
-	cfg.MyName = member.NodeNameFromIP(cfg.MyIP)
+	cfg.MemberName = member.NodeNameFromIP(cfg.MemberAddress)
 	buildEtcdConfig(cfg)
 	if err := identity.RememberClusterAt(cfg, pgdata.DataDir(), member.CandidateIPs(cfg)); err != nil {
 		pkglog.Fatalf("persist cluster identity: %v", err)
 	}
-	pkglog.Infof("MY_NAME: %s", cfg.MyName)
+	pkglog.Infof("MEMBER_NAME: %s", cfg.MemberName)
 	pkglog.Infof("ETCD_HOSTS: %s", cfg.EtcdHosts)
 	pkglog.Infof("ETCD_INITIAL_CLUSTER: %s", cfg.EtcdInitialCluster)
 
@@ -178,8 +191,8 @@ func initClusterSettings(cfg *config.Config) {
 // cluster moves or after it moved, and the bundle of CAs its members trust.
 func initCertificates(cfg *config.Config) {
 	pkglog.Section("SSL CERTIFICATE GENERATION")
-	if cfg.SSLPassphrase == "" {
-		pkglog.Fatalf("SSL_ENABLED=true but SSL_PASSPHRASE is empty")
+	if cfg.TLSCASecret == "" {
+		pkglog.Fatalf("TLS_ENABLED=true but TLS_CA_SECRET is empty")
 	}
 	if err := member.RunCertsScript(paths.CertsScript, cfg, cfg.AppName, paths.ClusterCerts); err != nil {
 		pkglog.Fatalf("certificate generation failed: %v", err)
@@ -272,13 +285,13 @@ func initDirectories() {
 	}
 }
 
-// discoverMyIP is this member's address: MY_IP when the deployment sets it
+// discoverMemberAddress is this member's address: MEMBER_ADDRESS when the deployment sets it
 // (the test harness gives each member its container address), otherwise the
 // public address external echo services report.
-func discoverMyIP(cfg *config.Config) (string, error) {
-	if ip := config.GivenMyIP(); ip != "" {
+func discoverMemberAddress(cfg *config.Config) (string, error) {
+	if ip := config.GivenMemberAddress(); ip != "" {
 		if net.ParseIP(ip) == nil {
-			return "", fmt.Errorf("MY_IP=%q is not an address", ip)
+			return "", fmt.Errorf("MEMBER_ADDRESS=%q is not an address", ip)
 		}
 		return ip, nil
 	}
@@ -391,17 +404,17 @@ func tryGetHostInfoAppName(ctx context.Context) string {
 func buildEtcdConfig(cfg *config.Config) {
 	ips := make([]string, len(cfg.ClusterIPs))
 	copy(ips, cfg.ClusterIPs)
-	// Ensure MY_IP is included (mirrors entrypoint.sh)
+	// Ensure MEMBER_ADDRESS is included (mirrors entrypoint.sh)
 	have := false
 	for _, ip := range ips {
-		if ip == cfg.MyIP {
+		if ip == cfg.MemberAddress {
 			have = true
 			break
 		}
 	}
 	if !have {
-		ips = append(ips, cfg.MyIP)
-		pkglog.Warnf("MY_IP %s not in Flux API list — added it", cfg.MyIP)
+		ips = append(ips, cfg.MemberAddress)
+		pkglog.Warnf("MEMBER_ADDRESS %s not in Flux API list — added it", cfg.MemberAddress)
 	}
 	sort.Strings(ips)
 	cfg.ClusterIPs = ips
@@ -423,9 +436,9 @@ const patroniOtherEtcds = 2
 func PatroniEtcdHosts(cfg *config.Config, ips []string) string {
 	var after, before []string
 	for _, ip := range ips {
-		if ip > cfg.MyIP {
+		if ip > cfg.MemberAddress {
 			after = append(after, ip)
-		} else if ip < cfg.MyIP {
+		} else if ip < cfg.MemberAddress {
 			before = append(before, ip)
 		}
 	}

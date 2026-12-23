@@ -23,19 +23,19 @@ const (
 
 // Config aggregates all cluster-wide settings used by the agent subcommands.
 type Config struct {
-	AppName      string
-	PatroniScope string
-	MyName       string
-	MyIP         string
-	HostName     string
+	AppName       string
+	PatroniScope  string
+	MemberName    string
+	MemberAddress string
+	HostName      string
 
 	PostgresDB                  string
 	PostgresSuperuserPassword   string
 	PostgresReplicationPassword string
 
-	SSLEnabled          bool
-	SSLPassphrase       string
-	SSLCertValidityDays int
+	TLSEnabled          bool
+	TLSCASecret         string
+	TLSCertValidityDays int
 
 	HostPostgresPort   int
 	HostProxyPort      int
@@ -56,14 +56,14 @@ type Config struct {
 	EtcdHeartbeatIntervalMS int
 	EtcdElectionTimeoutMS   int
 
-	EtcdHosts          string // comma-separated IP:port pairs (no scheme)
-	PatroniEtcdHosts   string // Patroni's etcd endpoints: its own over loopback, then other members'
-	EtcdVoters         string // the present members' addresses: etcd's started voters when it last had write quorum
-	EtcdInitialCluster string // comma-separated name=URL pairs
-	ClusterIPs         []string
-	ExpectedSystemID   string
-	ClusterSeedIPs     string
-	RetiredClusterIPs  string
+	EtcdHosts                   string // comma-separated IP:port pairs (no scheme)
+	PatroniEtcdHosts            string // Patroni's etcd endpoints: its own over loopback, then other members'
+	EtcdVoters                  string // the present members' addresses: etcd's started voters when it last had write quorum
+	EtcdInitialCluster          string // comma-separated name=URL pairs
+	ClusterIPs                  []string
+	ExpectedSystemID            string
+	KnownMemberAddresses        string
+	FencedFormerMemberAddresses string
 
 	// MoveFrom names the app this cluster moves from (README: the move to a
 	// new deployment); MoveFromPorts its published PostgreSQL, Patroni API and
@@ -79,26 +79,23 @@ type Config struct {
 	// when Patroni's configuration is rendered.
 	MoveFromIPs []string
 
-	AllowNewClusterBootstrap      bool
-	AllowAnyNodeBootstrap         bool
-	AutoBootstrapIfFresh          bool
-	DeadClusterRecovery           bool
-	AllowPGDataWipe               bool
-	EtcdJoinMaxRetries            int
-	EtcdJoinRetryDelaySeconds     int
-	UpdateIntervalSeconds         int
-	DesiredStateStabilityCycles   int
-	EtcdUnavailableRecoveryCycles int
-	BootstrapPeerConfirmCycles    int
-	BootstrapPeerProbeInterval    int
-	BootstrapPeerProbeTimeout     int
+	CreateClusterWhenEmpty              bool
+	RebuildEtcdAroundKeptData           bool
+	EtcdJoinMaxRetries                  int
+	EtcdJoinRetryDelaySeconds           int
+	ReconcileIntervalSeconds            int
+	MemberListStableCycles              int
+	EtcdUnreachableCyclesBeforeRecovery int
+	PeerConfirmationCycles              int
+	PeerProbeInterval                   int
+	PeerProbeTimeout                    int
 
 	PatroniTTL                   int
 	PatroniLoopWait              int
 	PatroniRetryTimeout          int
-	PatroniMaxLag                int
-	PatroniMasterStartTimeout    int
-	PatroniMasterStopTimeout     int
+	PatroniMaximumLagOnFailover  int
+	PatroniPrimaryStartTimeout   int
+	PatroniPrimaryStopTimeout    int
 	PatroniUseSlots              bool
 	PatroniLogLevel              string
 	PatroniSynchronousMode       string // quorum, on or off
@@ -109,16 +106,16 @@ type Config struct {
 	// PrimaryPlacement: a primary far from the other members hands over to one
 	// that is not, once that held for PrimaryPlacementHold, at most once in
 	// PrimaryPlacementInterval.
-	PrimaryPlacement         bool
-	PrimaryPlacementHold     time.Duration
-	PrimaryPlacementInterval time.Duration
+	PrimaryPlacement                 bool
+	PrimaryPlacementWorseFor         time.Duration
+	PrimaryPlacementBetweenHandovers time.Duration
 
 	FluxAPIURL string
 
 	// Proxy
-	ProxyEnabled        bool
-	ProxyListenPort     int
-	ProxyHealthInterval int
+	ProxyEnabled               bool
+	ProxyListenPort            int
+	ProxyPrimaryLookupInterval int
 }
 
 // DefaultEtcdAutoCompactionRetention is used when ETCD_AUTO_COMPACTION_RETENTION
@@ -134,7 +131,7 @@ const (
 )
 
 func env(key, def string) string {
-	if v, ok := os.LookupEnv(key); ok && v != "" {
+	if v := value(key); v != "" {
 		return v
 	}
 	return def
@@ -153,10 +150,16 @@ func envInt(key string, def int) int {
 }
 
 func envBool(key string, def bool) bool {
-	v := strings.ToLower(env(key, ""))
+	v := env(key, "")
 	if v == "" {
 		return def
 	}
+	return isTrue(v)
+}
+
+// isTrue says whether a switch's value turns it on.
+func isTrue(v string) bool {
+	v = strings.ToLower(v)
 	return v == "true" || v == "1" || v == "yes" || v == "on"
 }
 
@@ -169,9 +172,9 @@ func FromEnv() *Config {
 		PostgresDB:                  env("POSTGRES_DB", "postgres"),
 		PostgresSuperuserPassword:   env("POSTGRES_SUPERUSER_PASSWORD", DefaultSuperuserPassword),
 		PostgresReplicationPassword: env("POSTGRES_REPLICATION_PASSWORD", DefaultReplicationPassword),
-		SSLEnabled:                  envBool("SSL_ENABLED", false),
-		SSLPassphrase:               env("SSL_PASSPHRASE", ""),
-		SSLCertValidityDays:         envInt("SSL_CERT_VALIDITY_DAYS", 3650),
+		TLSEnabled:                  envBool("TLS_ENABLED", false),
+		TLSCASecret:                 env("TLS_CA_SECRET", ""),
+		TLSCertValidityDays:         envInt("TLS_CERT_VALIDITY_DAYS", 3650),
 		HostPostgresPort:            envInt("HOST_POSTGRES_PORT", 5432),
 		HostProxyPort:               envInt("HOST_PROXY_PORT", 0),
 		HostPatroniAPIPort:          envInt("HOST_PATRONI_API_PORT", 8008),
@@ -184,47 +187,44 @@ func FromEnv() *Config {
 		EtcdAutoCompactionRetention: env("ETCD_AUTO_COMPACTION_RETENTION", DefaultEtcdAutoCompactionRetention),
 		EtcdHeartbeatIntervalMS:     envInt("ETCD_HEARTBEAT_INTERVAL", DefaultEtcdHeartbeatIntervalMS),
 		EtcdElectionTimeoutMS:       envInt("ETCD_ELECTION_TIMEOUT", DefaultEtcdElectionTimeoutMS),
-		AllowNewClusterBootstrap:    envBool("ALLOW_NEW_CLUSTER_BOOTSTRAP", false),
-		AllowAnyNodeBootstrap:       envBool("ALLOW_ANY_NODE_BOOTSTRAP", false),
 		// Automatic creation is opt-in and requires full-deployment empty-state
 		// agreement. No flag authorizes deletion of existing PostgreSQL data.
-		AutoBootstrapIfFresh:          envBool("AUTO_BOOTSTRAP_IF_FRESH", false),
-		DeadClusterRecovery:           envBool("DEAD_CLUSTER_RECOVERY", true),
-		AllowPGDataWipe:               envBool("ALLOW_PG_DATA_WIPE", false),
-		EtcdJoinMaxRetries:            envInt("ETCD_JOIN_MAX_RETRIES", 12),
-		EtcdJoinRetryDelaySeconds:     envInt("ETCD_JOIN_RETRY_DELAY_SECONDS", 10),
-		UpdateIntervalSeconds:         envInt("UPDATE_INTERVAL_SECONDS", 60),
-		DesiredStateStabilityCycles:   envInt("DESIRED_STATE_STABILITY_CYCLES", 3),
-		EtcdUnavailableRecoveryCycles: envInt("ETCD_UNAVAILABLE_RECOVERY_CYCLES", 2),
-		BootstrapPeerConfirmCycles:    envInt("BOOTSTRAP_PEER_CONFIRM_CYCLES", 3),
-		BootstrapPeerProbeInterval:    envInt("BOOTSTRAP_PEER_PROBE_INTERVAL_SECONDS", 10),
-		BootstrapPeerProbeTimeout:     envInt("BOOTSTRAP_PEER_PROBE_TIMEOUT_SECONDS", 5),
-		PatroniTTL:                    envInt("PATRONI_TTL", 30),
-		PatroniLoopWait:               envInt("PATRONI_LOOP_WAIT", 5),
-		PatroniRetryTimeout:           envInt("PATRONI_RETRY_TIMEOUT", 12),
-		PatroniMaxLag:                 envInt("PATRONI_MAX_LAG", 33554432),
-		PatroniMasterStartTimeout:     envInt("PATRONI_MASTER_START_TIMEOUT", 60),
-		PatroniMasterStopTimeout:      envInt("PATRONI_MASTER_STOP_TIMEOUT", 300),
-		PatroniUseSlots:               envBool("PATRONI_USE_SLOTS", true),
-		PatroniLogLevel:               env("PATRONI_LOG_LEVEL", "INFO"),
-		PatroniSynchronousMode:        SynchronousMode(os.Getenv("PATRONI_SYNCHRONOUS_MODE")),
-		PatroniSynchronousModeStrict:  envBool("PATRONI_SYNCHRONOUS_MODE_STRICT", false),
-		PatroniSynchronousNodeCount:   envInt("PATRONI_SYNCHRONOUS_NODE_COUNT", 0),
-		PatroniFailsafeMode:           envBool("PATRONI_FAILSAFE_MODE", true),
-		PrimaryPlacement:              env("PRIMARY_PLACEMENT", "auto") != "off",
-		PrimaryPlacementHold:          time.Duration(max(envInt("PRIMARY_PLACEMENT_HOLD_SECONDS", 3600), 1)) * time.Second,
-		PrimaryPlacementInterval:      time.Duration(max(envInt("PRIMARY_PLACEMENT_INTERVAL_SECONDS", 86400), 1)) * time.Second,
-		FluxAPIURL:                    env("FLUX_API_URL", "https://api.runonflux.io"),
-		ExpectedSystemID:              env("EXPECTED_POSTGRES_SYSTEM_ID", ""),
-		MoveFrom:                      env("MOVE_FROM", ""),
-		MoveFromPorts:                 env("MOVE_FROM_PORTS", ""),
-		ClientAccess:                  env("CLIENT_ACCESS", ""),
-		ClientAddresses:               env("CLIENT_ADDRESSES", ""),
-		ClusterSeedIPs:                env("CLUSTER_SEED_IPS", ""),
-		RetiredClusterIPs:             env("RETIRED_CLUSTER_IPS", ""),
-		ProxyEnabled:                  envBool("PROXY_ENABLED", true),
-		ProxyListenPort:               envInt("PROXY_LISTEN_PORT", 5433),
-		ProxyHealthInterval:           envInt("PROXY_HEALTH_INTERVAL_SECONDS", 3),
+		CreateClusterWhenEmpty:              createClusterWhenEmpty(),
+		RebuildEtcdAroundKeptData:           envBool("REBUILD_ETCD_AROUND_KEPT_DATA", true),
+		EtcdJoinMaxRetries:                  envInt("ETCD_JOIN_MAX_RETRIES", 12),
+		EtcdJoinRetryDelaySeconds:           envInt("ETCD_JOIN_RETRY_DELAY_SECONDS", 10),
+		ReconcileIntervalSeconds:            envInt("RECONCILE_INTERVAL_SECONDS", 60),
+		MemberListStableCycles:              envInt("MEMBER_LIST_STABLE_CYCLES", 3),
+		EtcdUnreachableCyclesBeforeRecovery: envInt("ETCD_UNREACHABLE_CYCLES_BEFORE_RECOVERY", 2),
+		PeerConfirmationCycles:              envInt("PEER_CONFIRMATION_CYCLES", 3),
+		PeerProbeInterval:                   envInt("PEER_PROBE_INTERVAL_SECONDS", 10),
+		PeerProbeTimeout:                    envInt("PEER_PROBE_TIMEOUT_SECONDS", 5),
+		PatroniTTL:                          envInt("PATRONI_TTL", 30),
+		PatroniLoopWait:                     envInt("PATRONI_LOOP_WAIT", 5),
+		PatroniRetryTimeout:                 envInt("PATRONI_RETRY_TIMEOUT", 12),
+		PatroniMaximumLagOnFailover:         envInt("PATRONI_MAXIMUM_LAG_ON_FAILOVER", 33554432),
+		PatroniPrimaryStartTimeout:          envInt("PATRONI_PRIMARY_START_TIMEOUT", 60),
+		PatroniPrimaryStopTimeout:           envInt("PATRONI_PRIMARY_STOP_TIMEOUT", 300),
+		PatroniUseSlots:                     envBool("PATRONI_USE_SLOTS", true),
+		PatroniLogLevel:                     env("PATRONI_LOG_LEVEL", "INFO"),
+		PatroniSynchronousMode:              SynchronousMode(value("PATRONI_SYNCHRONOUS_MODE")),
+		PatroniSynchronousModeStrict:        envBool("PATRONI_SYNCHRONOUS_MODE_STRICT", false),
+		PatroniSynchronousNodeCount:         envInt("PATRONI_SYNCHRONOUS_NODE_COUNT", 0),
+		PatroniFailsafeMode:                 envBool("PATRONI_FAILSAFE_MODE", true),
+		PrimaryPlacement:                    env("PRIMARY_PLACEMENT", "auto") != "off",
+		PrimaryPlacementWorseFor:            time.Duration(max(envInt("PRIMARY_PLACEMENT_WORSE_FOR_SECONDS", 3600), 1)) * time.Second,
+		PrimaryPlacementBetweenHandovers:    time.Duration(max(envInt("PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS", 86400), 1)) * time.Second,
+		FluxAPIURL:                          env("FLUX_API_URL", "https://api.runonflux.io"),
+		ExpectedSystemID:                    env("EXPECTED_POSTGRES_SYSTEM_ID", ""),
+		MoveFrom:                            env("MOVE_FROM", ""),
+		MoveFromPorts:                       env("MOVE_FROM_PORTS", ""),
+		ClientAccess:                        env("CLIENT_ACCESS", ""),
+		ClientAddresses:                     env("CLIENT_ADDRESSES", ""),
+		KnownMemberAddresses:                env("KNOWN_MEMBER_ADDRESSES", ""),
+		FencedFormerMemberAddresses:         env("FENCED_FORMER_MEMBER_ADDRESSES", ""),
+		ProxyEnabled:                        envBool("PROXY_ENABLED", true),
+		ProxyListenPort:                     envInt("PROXY_LISTEN_PORT", 5433),
+		ProxyPrimaryLookupInterval:          envInt("PROXY_PRIMARY_LOOKUP_INTERVAL_SECONDS", 3),
 	}
 	if c.HostProxyPort <= 0 {
 		// Flux deployments conventionally map 5432/5433 to consecutive host
@@ -297,14 +297,14 @@ func (c *Config) applyKV(key, val string) {
 		c.ClientAccess = val
 	case "CLIENT_ADDRESSES":
 		c.ClientAddresses = val
-	case "CLUSTER_SEED_IPS":
-		c.ClusterSeedIPs = val
-	case "RETIRED_CLUSTER_IPS":
-		c.RetiredClusterIPs = val
-	case "MY_NAME":
-		c.MyName = val
-	case "MY_IP":
-		c.MyIP = val
+	case "KNOWN_MEMBER_ADDRESSES":
+		c.KnownMemberAddresses = val
+	case "FENCED_FORMER_MEMBER_ADDRESSES":
+		c.FencedFormerMemberAddresses = val
+	case "MEMBER_NAME":
+		c.MemberName = val
+	case "MEMBER_ADDRESS":
+		c.MemberAddress = val
 	case "APP_NAME":
 		c.AppName = val
 	case "PATRONI_SCOPE":
@@ -317,8 +317,8 @@ func (c *Config) applyKV(key, val string) {
 		c.EtcdVoters = val
 	case "ETCD_INITIAL_CLUSTER":
 		c.EtcdInitialCluster = val
-	case "SSL_ENABLED":
-		c.SSLEnabled = strings.EqualFold(val, "true")
+	case "TLS_ENABLED":
+		c.TLSEnabled = strings.EqualFold(val, "true")
 	case "POSTGRES_SUPERUSER_PASSWORD":
 		c.PostgresSuperuserPassword = val
 	case "POSTGRES_REPLICATION_PASSWORD":
@@ -341,44 +341,38 @@ func (c *Config) applyKV(key, val string) {
 		c.EtcdClientPort, _ = strconv.Atoi(val)
 	case "ETCD_PEER_PORT":
 		c.EtcdPeerPort, _ = strconv.Atoi(val)
-	case "ALLOW_NEW_CLUSTER_BOOTSTRAP":
-		c.AllowNewClusterBootstrap = strings.EqualFold(val, "true")
-	case "ALLOW_ANY_NODE_BOOTSTRAP":
-		c.AllowAnyNodeBootstrap = strings.EqualFold(val, "true")
-	case "AUTO_BOOTSTRAP_IF_FRESH":
-		c.AutoBootstrapIfFresh = strings.EqualFold(val, "true")
-	case "DEAD_CLUSTER_RECOVERY":
-		c.DeadClusterRecovery = strings.EqualFold(val, "true")
-	case "ALLOW_PG_DATA_WIPE":
-		c.AllowPGDataWipe = strings.EqualFold(val, "true")
+	case "CREATE_CLUSTER_WHEN_EMPTY":
+		c.CreateClusterWhenEmpty = strings.EqualFold(val, "true")
+	case "REBUILD_ETCD_AROUND_KEPT_DATA":
+		c.RebuildEtcdAroundKeptData = strings.EqualFold(val, "true")
 	case "ETCD_JOIN_MAX_RETRIES":
 		c.EtcdJoinMaxRetries, _ = strconv.Atoi(val)
 	case "ETCD_JOIN_RETRY_DELAY_SECONDS":
 		c.EtcdJoinRetryDelaySeconds, _ = strconv.Atoi(val)
-	case "UPDATE_INTERVAL_SECONDS":
-		c.UpdateIntervalSeconds, _ = strconv.Atoi(val)
-	case "DESIRED_STATE_STABILITY_CYCLES":
-		c.DesiredStateStabilityCycles, _ = strconv.Atoi(val)
-	case "ETCD_UNAVAILABLE_RECOVERY_CYCLES":
-		c.EtcdUnavailableRecoveryCycles, _ = strconv.Atoi(val)
-	case "BOOTSTRAP_PEER_CONFIRM_CYCLES":
-		c.BootstrapPeerConfirmCycles, _ = strconv.Atoi(val)
-	case "BOOTSTRAP_PEER_PROBE_INTERVAL_SECONDS":
-		c.BootstrapPeerProbeInterval, _ = strconv.Atoi(val)
-	case "BOOTSTRAP_PEER_PROBE_TIMEOUT_SECONDS":
-		c.BootstrapPeerProbeTimeout, _ = strconv.Atoi(val)
+	case "RECONCILE_INTERVAL_SECONDS":
+		c.ReconcileIntervalSeconds, _ = strconv.Atoi(val)
+	case "MEMBER_LIST_STABLE_CYCLES":
+		c.MemberListStableCycles, _ = strconv.Atoi(val)
+	case "ETCD_UNREACHABLE_CYCLES_BEFORE_RECOVERY":
+		c.EtcdUnreachableCyclesBeforeRecovery, _ = strconv.Atoi(val)
+	case "PEER_CONFIRMATION_CYCLES":
+		c.PeerConfirmationCycles, _ = strconv.Atoi(val)
+	case "PEER_PROBE_INTERVAL_SECONDS":
+		c.PeerProbeInterval, _ = strconv.Atoi(val)
+	case "PEER_PROBE_TIMEOUT_SECONDS":
+		c.PeerProbeTimeout, _ = strconv.Atoi(val)
 	case "PATRONI_TTL":
 		c.PatroniTTL, _ = strconv.Atoi(val)
 	case "PATRONI_LOOP_WAIT":
 		c.PatroniLoopWait, _ = strconv.Atoi(val)
 	case "PATRONI_RETRY_TIMEOUT":
 		c.PatroniRetryTimeout, _ = strconv.Atoi(val)
-	case "PATRONI_MAX_LAG":
-		c.PatroniMaxLag, _ = strconv.Atoi(val)
-	case "PATRONI_MASTER_START_TIMEOUT":
-		c.PatroniMasterStartTimeout, _ = strconv.Atoi(val)
-	case "PATRONI_MASTER_STOP_TIMEOUT":
-		c.PatroniMasterStopTimeout, _ = strconv.Atoi(val)
+	case "PATRONI_MAXIMUM_LAG_ON_FAILOVER":
+		c.PatroniMaximumLagOnFailover, _ = strconv.Atoi(val)
+	case "PATRONI_PRIMARY_START_TIMEOUT":
+		c.PatroniPrimaryStartTimeout, _ = strconv.Atoi(val)
+	case "PATRONI_PRIMARY_STOP_TIMEOUT":
+		c.PatroniPrimaryStopTimeout, _ = strconv.Atoi(val)
 	case "PATRONI_USE_SLOTS":
 		c.PatroniUseSlots = strings.EqualFold(val, "true")
 	case "PATRONI_LOG_LEVEL":
@@ -391,8 +385,8 @@ func (c *Config) applyKV(key, val string) {
 		c.PatroniSynchronousNodeCount, _ = strconv.Atoi(val)
 	case "PATRONI_FAILSAFE_MODE":
 		c.PatroniFailsafeMode = strings.EqualFold(val, "true")
-	case "SSL_CERT_VALIDITY_DAYS":
-		c.SSLCertValidityDays, _ = strconv.Atoi(val)
+	case "TLS_CERT_VALIDITY_DAYS":
+		c.TLSCertValidityDays, _ = strconv.Atoi(val)
 	}
 }
 
@@ -405,10 +399,10 @@ func (c *Config) WriteClusterEnv() error {
 		"MOVE_FROM_PORTS=" + shellQuoteValue(c.MoveFromPorts),
 		"CLIENT_ACCESS=" + shellQuoteValue(c.ClientAccess),
 		"CLIENT_ADDRESSES=" + shellQuoteValue(c.ClientAddresses),
-		"CLUSTER_SEED_IPS=" + shellQuoteValue(c.ClusterSeedIPs),
-		"RETIRED_CLUSTER_IPS=" + shellQuoteValue(c.RetiredClusterIPs),
-		"MY_NAME=" + c.MyName,
-		"MY_IP=" + c.MyIP,
+		"KNOWN_MEMBER_ADDRESSES=" + shellQuoteValue(c.KnownMemberAddresses),
+		"FENCED_FORMER_MEMBER_ADDRESSES=" + shellQuoteValue(c.FencedFormerMemberAddresses),
+		"MEMBER_NAME=" + c.MemberName,
+		"MEMBER_ADDRESS=" + c.MemberAddress,
 		"ETCD_HOSTS=" + c.EtcdHosts,
 		"PATRONI_ETCD_HOSTS=" + c.PatroniEtcdHosts,
 		"ETCD_VOTERS=" + c.EtcdVoters,
@@ -429,27 +423,24 @@ func (c *Config) WriteClusterEnv() error {
 		fmt.Sprintf("PATRONI_SYNCHRONOUS_NODE_COUNT=%d", c.PatroniSynchronousNodeCount),
 		"APP_NAME=" + c.AppName,
 		"PATRONI_SCOPE=" + c.PatroniScope,
-		fmt.Sprintf("SSL_ENABLED=%s", strconv.FormatBool(c.SSLEnabled)),
-		fmt.Sprintf("SSL_CERT_VALIDITY_DAYS=%d", c.SSLCertValidityDays),
-		fmt.Sprintf("ALLOW_NEW_CLUSTER_BOOTSTRAP=%s", strconv.FormatBool(c.AllowNewClusterBootstrap)),
-		fmt.Sprintf("ALLOW_ANY_NODE_BOOTSTRAP=%s", strconv.FormatBool(c.AllowAnyNodeBootstrap)),
-		fmt.Sprintf("AUTO_BOOTSTRAP_IF_FRESH=%s", strconv.FormatBool(c.AutoBootstrapIfFresh)),
-		fmt.Sprintf("DEAD_CLUSTER_RECOVERY=%s", strconv.FormatBool(c.DeadClusterRecovery)),
-		fmt.Sprintf("ALLOW_PG_DATA_WIPE=%s", strconv.FormatBool(c.AllowPGDataWipe)),
+		fmt.Sprintf("TLS_ENABLED=%s", strconv.FormatBool(c.TLSEnabled)),
+		fmt.Sprintf("TLS_CERT_VALIDITY_DAYS=%d", c.TLSCertValidityDays),
+		fmt.Sprintf("CREATE_CLUSTER_WHEN_EMPTY=%s", strconv.FormatBool(c.CreateClusterWhenEmpty)),
+		fmt.Sprintf("REBUILD_ETCD_AROUND_KEPT_DATA=%s", strconv.FormatBool(c.RebuildEtcdAroundKeptData)),
 		fmt.Sprintf("ETCD_JOIN_MAX_RETRIES=%d", c.EtcdJoinMaxRetries),
 		fmt.Sprintf("ETCD_JOIN_RETRY_DELAY_SECONDS=%d", c.EtcdJoinRetryDelaySeconds),
-		fmt.Sprintf("UPDATE_INTERVAL_SECONDS=%d", c.UpdateIntervalSeconds),
-		fmt.Sprintf("DESIRED_STATE_STABILITY_CYCLES=%d", c.DesiredStateStabilityCycles),
-		fmt.Sprintf("ETCD_UNAVAILABLE_RECOVERY_CYCLES=%d", c.EtcdUnavailableRecoveryCycles),
-		fmt.Sprintf("BOOTSTRAP_PEER_CONFIRM_CYCLES=%d", c.BootstrapPeerConfirmCycles),
-		fmt.Sprintf("BOOTSTRAP_PEER_PROBE_INTERVAL_SECONDS=%d", c.BootstrapPeerProbeInterval),
-		fmt.Sprintf("BOOTSTRAP_PEER_PROBE_TIMEOUT_SECONDS=%d", c.BootstrapPeerProbeTimeout),
+		fmt.Sprintf("RECONCILE_INTERVAL_SECONDS=%d", c.ReconcileIntervalSeconds),
+		fmt.Sprintf("MEMBER_LIST_STABLE_CYCLES=%d", c.MemberListStableCycles),
+		fmt.Sprintf("ETCD_UNREACHABLE_CYCLES_BEFORE_RECOVERY=%d", c.EtcdUnreachableCyclesBeforeRecovery),
+		fmt.Sprintf("PEER_CONFIRMATION_CYCLES=%d", c.PeerConfirmationCycles),
+		fmt.Sprintf("PEER_PROBE_INTERVAL_SECONDS=%d", c.PeerProbeInterval),
+		fmt.Sprintf("PEER_PROBE_TIMEOUT_SECONDS=%d", c.PeerProbeTimeout),
 		fmt.Sprintf("PATRONI_TTL=%d", c.PatroniTTL),
 		fmt.Sprintf("PATRONI_LOOP_WAIT=%d", c.PatroniLoopWait),
 		fmt.Sprintf("PATRONI_RETRY_TIMEOUT=%d", c.PatroniRetryTimeout),
-		fmt.Sprintf("PATRONI_MAX_LAG=%d", c.PatroniMaxLag),
-		fmt.Sprintf("PATRONI_MASTER_START_TIMEOUT=%d", c.PatroniMasterStartTimeout),
-		fmt.Sprintf("PATRONI_MASTER_STOP_TIMEOUT=%d", c.PatroniMasterStopTimeout),
+		fmt.Sprintf("PATRONI_MAXIMUM_LAG_ON_FAILOVER=%d", c.PatroniMaximumLagOnFailover),
+		fmt.Sprintf("PATRONI_PRIMARY_START_TIMEOUT=%d", c.PatroniPrimaryStartTimeout),
+		fmt.Sprintf("PATRONI_PRIMARY_STOP_TIMEOUT=%d", c.PatroniPrimaryStopTimeout),
 		fmt.Sprintf("PATRONI_USE_SLOTS=%s", strconv.FormatBool(c.PatroniUseSlots)),
 		"PATRONI_LOG_LEVEL=" + c.PatroniLogLevel,
 		fmt.Sprintf("PATRONI_FAILSAFE_MODE=%s", strconv.FormatBool(c.PatroniFailsafeMode)),
@@ -459,7 +450,7 @@ func (c *Config) WriteClusterEnv() error {
 
 // EtcdProtocol returns "https" if SSL is enabled, otherwise "http".
 func (c *Config) EtcdProtocol() string {
-	if c.SSLEnabled {
+	if c.TLSEnabled {
 		return "https"
 	}
 	return "http"

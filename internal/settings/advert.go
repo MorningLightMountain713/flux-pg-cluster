@@ -59,7 +59,7 @@ func DecodeEtcdJSON(raw string, v any) error {
 
 func AdvertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan pgdata.PostgresMajorPlan, links map[string]int) {
 	v, err := EncodeEtcdJSON(MemberAdvert{Version: version.Number, Majors: pgdata.AvailablePostgresMajors(paths.PostgresRoot),
-		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.SSLEnabled, PGClientCert: cfg.SSLEnabled,
+		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.TLSEnabled, PGClientCert: cfg.TLSEnabled,
 		LayoutConvert: true, RootLayout: pgdata.RootLayout(), Links: links,
 		ClusterSettings: clusterSettings(cfg)})
 	if err != nil {
@@ -67,7 +67,7 @@ func AdvertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan pgdata.Postgres
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := ec.SetWithTTL(ctx, keys.Image(cfg.PatroniScope, cfg.MyName), v, advertTTL(cfg)); err != nil {
+	if err := ec.SetWithTTL(ctx, keys.Image(cfg.PatroniScope, cfg.MemberName), v, advertTTL(cfg)); err != nil {
 		pkglog.Warnf("advertise image: %v", err)
 	}
 }
@@ -76,5 +76,5 @@ func AdvertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan pgdata.Postgres
 // that stops leaves Patroni's member list before its advert expires, so a
 // member listed as running without an advert runs an image that writes none.
 func advertTTL(cfg *config.Config) int {
-	return PromiseSeconds(cfg, pgdata.DataDir(), paths.PatroniTTL) + 3*cfg.UpdateIntervalSeconds + 10
+	return PromiseSeconds(cfg, pgdata.DataDir(), paths.PatroniTTL) + 3*cfg.ReconcileIntervalSeconds + 10
 }

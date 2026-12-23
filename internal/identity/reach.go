@@ -12,7 +12,7 @@ import (
 func ClusterMemberReachable(cfg *config.Config, ip string) bool {
 	host := ip
 	port := cfg.HostEtcdClientPort
-	if ip == cfg.MyIP {
+	if ip == cfg.MemberAddress {
 		host = "127.0.0.1"
 		port = cfg.EtcdClientPort
 	}

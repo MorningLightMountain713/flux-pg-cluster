@@ -4,9 +4,9 @@ A lost member's container and volumes are gone; the Flux API lists a new
 placement in its stead, an empty member at a new address, as FluxOS places one.
 While a majority lives, writes go on and the replacements join by themselves.
 Once it is lost the data left on the survivors must come back under the same
-identity: by the operator, who names the lost addresses in RETIRED_CLUSTER_IPS,
-or by the agents where the spec sets FLUX_PLACEMENT_RECOVERY=true (run with
-``--etcd-env FLUX_PLACEMENT_RECOVERY=true``).
+identity: by the operator, who names the lost addresses in FENCED_FORMER_MEMBER_ADDRESSES,
+or by the agents where the spec sets REPLACE_LOST_MAJORITY=true (run with
+``--etcd-env REPLACE_LOST_MAJORITY=true``).
 
 An acknowledged write is on two members. The members lost here are never both
 holders of the newest one: the primary survives, so nothing may be lost.
@@ -49,7 +49,7 @@ def fresh(cluster, project_dir, compose_cmd, mock_api):
 
 
 def _placement_recovery(cluster) -> bool:
-    out = cluster._container("postgres-node1").exec_run(["printenv", "FLUX_PLACEMENT_RECOVERY"]).output.decode().strip()
+    out = cluster._container("postgres-node1").exec_run(["printenv", "REPLACE_LOST_MAJORITY"]).output.decode().strip()
     return out == "true"
 
 

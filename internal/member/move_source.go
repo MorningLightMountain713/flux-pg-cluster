@@ -17,7 +17,7 @@ func sourceConnString(cfg *config.Config, src config.MoveSource, host string) st
 	conn := fmt.Sprintf("host=%s port=%d dbname=postgres user=postgres connect_timeout=10 "+
 		"tcp_user_timeout=10000 keepalives=1 keepalives_idle=10 keepalives_interval=5 keepalives_count=3",
 		host, src.PGPort)
-	if cfg.SSLEnabled {
+	if cfg.TLSEnabled {
 		conn += " sslmode=verify-ca sslrootcert=" + paths.SourceCerts + "/ca/ca.crt sslcert=" + paths.SourceCerts +
 			"/postgres/client.crt sslkey=" + paths.SourceCerts + "/postgres/client.key"
 	}

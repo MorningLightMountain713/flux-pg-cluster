@@ -8,7 +8,7 @@ import (
 
 func TestPatroniProbeTarget(t *testing.T) {
 	cfg := &config.Config{
-		MyIP:               "80.72.20.162",
+		MemberAddress:      "80.72.20.162",
 		HostPatroniAPIPort: 22481,
 		PatroniAPIPort:     8008,
 	}

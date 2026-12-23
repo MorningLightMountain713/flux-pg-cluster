@@ -59,7 +59,7 @@ func ReconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client, links *placem
 }
 
 func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan pgdata.PostgresMajorPlan) (upgradeView, string, error) {
-	v := upgradeView{Me: cfg.MyName, Plan: plan, Adverts: map[string]settings.MemberAdvert{}, Acks: map[string]string{}, Now: time.Now().Unix()}
+	v := upgradeView{Me: cfg.MemberName, Plan: plan, Adverts: map[string]settings.MemberAdvert{}, Acks: map[string]string{}, Now: time.Now().Unix()}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	raw, err := ec.Get(ctx, keys.Upgrade(cfg.PatroniScope))
@@ -506,7 +506,7 @@ func carryAgentState(cfg *config.Config, oldDir, newDir, oldSID, newSID string) 
 func setAck(cfg *config.Config, ec *etcdmgr.Client, step string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return ec.Set(ctx, keys.UpgradeAck(cfg.PatroniScope, cfg.MyName), step)
+	return ec.Set(ctx, keys.UpgradeAck(cfg.PatroniScope, cfg.MemberName), step)
 }
 
 func writeRecord(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgradeRecord) (string, error) {
@@ -682,7 +682,7 @@ func UpgradeHoldsPatroni(cfg *config.Config) string {
 	if err := settings.DecodeEtcdJSON(raw, &r); err != nil {
 		return "upgrade record unreadable: " + err.Error()
 	}
-	if !patroniMayStart(&r, cfg.MyName) {
+	if !patroniMayStart(&r, cfg.MemberName) {
 		return fmt.Sprintf("the major upgrade to %s is at %s", r.To, r.Step)
 	}
 	return ""

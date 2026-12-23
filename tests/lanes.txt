@@ -25,15 +25,16 @@ n-upgrade-17-18|tests/scenarios/test_major_upgrade.py --timers production --post
 n-upgrade-17-19|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 17 --upgrade-target 19
 n-upgrade-18-19|tests/scenarios/test_major_upgrade.py --timers production --postgres-major 18 --upgrade-target 19
 n-settings|tests/scenarios/test_settings.py
+n-former-names|tests/scenarios/test_settings.py --former-names
 n-ports|tests/scenarios/test_host_ports.py
 n-recovery-a|tests/scenarios/test_recovery_settings.py -k "lost_etcd or failover or confirmed"
 n-recovery-b|tests/scenarios/test_recovery_settings.py -k "not (lost_etcd or failover or confirmed)"
 n-spec|tests/scenarios/test_spec_change.py
 n-lost-op|tests/scenarios/test_lost_for_good.py --timers production
-n-lost-auto|tests/scenarios/test_lost_for_good.py --timers production -k "bring_the_cluster_back and (5-3 or 3-2)" --etcd-env FLUX_PLACEMENT_RECOVERY=true
+n-lost-auto|tests/scenarios/test_lost_for_good.py --timers production -k "bring_the_cluster_back and (5-3 or 3-2)" --etcd-env REPLACE_LOST_MAJORITY=true
 n-link|tests/scenarios/test_etcd_leader_link.py --timers production
-n-place|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT_HOLD_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_INTERVAL_SECONDS=60
-n-place-off|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT=off --etcd-env PRIMARY_PLACEMENT_HOLD_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_INTERVAL_SECONDS=60
+n-place|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
+n-place-off|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT=off --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
 n-warning|tests/scenarios/test_link_warning.py
 n-crash|tests/scenarios/test_postmaster_death_during_commit.py tests/scenarios/test_rewind_failure.py
 n-frozen|tests/scenarios/test_frozen_primary.py tests/scenarios/test_socket_locks.py

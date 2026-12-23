@@ -47,7 +47,7 @@ func etcdHealthURL(cfg *config.Config) string {
 // at all, healthy or not, with a certificate of the cluster's CA.
 func etcdAnswersHere(cfg *config.Config) bool {
 	var tlsCfg *tls.Config
-	if cfg.SSLEnabled {
+	if cfg.TLSEnabled {
 		ca, err := os.ReadFile(paths.ClusterCA)
 		if err != nil {
 			return false

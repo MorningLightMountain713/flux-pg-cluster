@@ -134,14 +134,14 @@ func refusePromotionAlone(ctx context.Context, cfg *config.Config, ec *etcdmgr.C
 		return "", fmt.Errorf("read Patroni's /sync: %w", err)
 	}
 	state, ok := parseSyncState(key.Value)
-	if !ok || state.Leader != cfg.MyName {
+	if !ok || state.Leader != cfg.MemberName {
 		return "", nil
 	}
 	events, err := ec.KeyHistory(ctx, keys.PatroniLeader(cfg.PatroniScope), key.ModRev+1)
 	if err != nil {
 		return "", fmt.Errorf("read the leader key's history: %w", err)
 	}
-	held := tookKeySince(events, cfg.MyName)
+	held := tookKeySince(events, cfg.MemberName)
 	if held == "" {
 		return "", nil
 	}
@@ -154,7 +154,7 @@ func refusePromotionAlone(ctx context.Context, cfg *config.Config, ec *etcdmgr.C
 		lsn, mineKnown = info.WALPosition()
 		mine = walAt{Timeline: info.Timeline, LSN: lsn}
 	}
-	return promotionAloneRefused(cfg.MyName, state, held, mine, mineKnown, otherMembersAnswers(ctx, cfg)), nil
+	return promotionAloneRefused(cfg.MemberName, state, held, mine, mineKnown, otherMembersAnswers(ctx, cfg)), nil
 }
 
 // otherMembersAnswers asks every other member's Patroni at once and returns
@@ -168,7 +168,7 @@ func otherMembersAnswers(ctx context.Context, cfg *config.Config) []peerAnswer {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, ip := range member.CandidateIPs(cfg) {
-		if ip == cfg.MyIP {
+		if ip == cfg.MemberAddress {
 			continue
 		}
 		wg.Add(1)

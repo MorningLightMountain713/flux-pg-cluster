@@ -20,8 +20,8 @@ func BootstrapTestConfig() *config.Config {
 	return &config.Config{
 		AppName:                     "capsule-postgres-prod",
 		PatroniScope:                "postgres-cluster",
-		MyName:                      "node-10-0-0-1",
-		MyIP:                        "10.0.0.1",
+		MemberName:                  "node-10-0-0-1",
+		MemberAddress:               "10.0.0.1",
 		PostgresReplicationPassword: "test-replication-secret",
 		EtcdInitialCluster: "node-10-0-0-1=https://10.0.0.1:12380," +
 			"node-10-0-0-2=https://10.0.0.2:12380," +
@@ -110,9 +110,9 @@ func RecoveryTestConfig() *config.Config {
 	return &config.Config{
 		AppName:                     "postgres-cluster",
 		PatroniScope:                "postgres-cluster",
-		MyName:                      "node-192-0-2-11",
-		MyIP:                        "192.0.2.11",
-		SSLEnabled:                  true,
+		MemberName:                  "node-192-0-2-11",
+		MemberAddress:               "192.0.2.11",
+		TLSEnabled:                  true,
 		HostEtcdClientPort:          12379,
 		HostEtcdPeerPort:            12380,
 		EtcdClientPort:              2379,
@@ -120,7 +120,7 @@ func RecoveryTestConfig() *config.Config {
 		PatroniTTL:                  30,
 		PatroniLoopWait:             10,
 		PatroniRetryTimeout:         30,
-		PatroniMaxLag:               33554432,
+		PatroniMaximumLagOnFailover: 33554432,
 		PostgresSuperuserPassword:   "super'secret",
 		PostgresReplicationPassword: "repl'secret",
 	}

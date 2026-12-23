@@ -32,7 +32,7 @@ func PeerConnString(cfg *config.Config, peer string) string {
 	conn := fmt.Sprintf("host=%s port=%d dbname=postgres user=postgres connect_timeout=5 "+
 		"tcp_user_timeout=5000 keepalives=1 keepalives_idle=10 keepalives_interval=5 keepalives_count=2",
 		peer, cfg.HostPostgresPort)
-	if cfg.SSLEnabled {
+	if cfg.TLSEnabled {
 		conn += " sslmode=verify-ca sslrootcert=" + paths.ClusterCerts + "/ca/ca.crt sslcert=" + paths.ClusterCerts +
 			"/postgres/client.crt sslkey=" + paths.ClusterCerts + "/postgres/client.key"
 	}

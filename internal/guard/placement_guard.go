@@ -59,7 +59,7 @@ type guardEffects interface {
 
 // placementGuard is the guard's state between two looks.
 type placementGuard struct {
-	myIP          string
+	memberAddress string
 	armed         bool
 	running       bool                   // the supervisor has been started
 	view          identity.PlacementView // the last whole view and since when it stands
@@ -73,7 +73,7 @@ type placementGuard struct {
 // member holds data. An armed member left out of whole views for two polls
 // is recorded as fenced before its deadline, and ends if it runs.
 func (g *placementGuard) observe(current placementLook) {
-	included := slices.Contains(current.ips, g.myIP)
+	included := slices.Contains(current.ips, g.memberAddress)
 	if included {
 		// Do not renew a deadline that has already expired.
 		if deadline := g.deadline.Load(); deadline > 0 && current.at >= time.Duration(deadline) {
@@ -86,7 +86,7 @@ func (g *placementGuard) observe(current placementLook) {
 				pkglog.Warnf("could not enroll placement guard: %v", err)
 			} else {
 				g.armed = true
-				pkglog.Infof("placement guard enrolled for %s", g.myIP)
+				pkglog.Infof("placement guard enrolled for %s", g.memberAddress)
 			}
 		}
 	}
@@ -108,7 +108,7 @@ func (g *placementGuard) observe(current placementLook) {
 		if err := g.do.retire(); err != nil {
 			pkglog.Errorf("cannot persist placement retirement: %v", err)
 		} else {
-			pkglog.Warnf("PLACEMENT FENCED: %s absent from the complete Flux placement view", g.myIP)
+			pkglog.Warnf("PLACEMENT FENCED: %s absent from the complete Flux placement view", g.memberAddress)
 			if g.running {
 				g.do.exit()
 				return
@@ -130,19 +130,19 @@ func (g *placementGuard) mayStart(now time.Duration, clockErr error) bool {
 }
 
 // volumeGuard are the guard's effects on a member's container.
-type volumeGuard struct{ myIP string }
+type volumeGuard struct{ memberAddress string }
 
 func (volumeGuard) hasData() bool {
 	return files.Exists(filepath.Join(pgdata.DataDir(), "global", "pg_control"))
 }
 func (v volumeGuard) arm() error {
-	return files.WriteAtomic(identity.PlacementArmedFile(), []byte(v.myIP+"\n"))
+	return files.WriteAtomic(identity.PlacementArmedFile(), []byte(v.memberAddress+"\n"))
 }
 func (volumeGuard) retired() bool {
 	return identity.PlacementMarkerExists(identity.PlacementRetiredFile())
 }
 func (v volumeGuard) retire() error {
-	return files.WriteAtomic(identity.PlacementRetiredFile(), []byte(v.myIP+"\n"))
+	return files.WriteAtomic(identity.PlacementRetiredFile(), []byte(v.memberAddress+"\n"))
 }
 func (volumeGuard) publish(view identity.PlacementView) error {
 	data, err := json.Marshal(view)
@@ -161,7 +161,7 @@ func (volumeGuard) exit()         { os.Exit(1) }
 func RunSupervise() {
 	_ = os.Remove(paths.PlacementView)
 	armed := identity.PlacementMarkerExists(identity.PlacementArmedFile())
-	enabled := config.PlacementRecovery()
+	enabled := config.ReplaceLostMajority()
 	if !enabled && !armed && !identity.PlacementMarkerExists(identity.PlacementRetiredFile()) {
 		path, err := exec.LookPath("supervisord")
 		if err == nil {
@@ -188,7 +188,7 @@ func RunSupervise() {
 	exited := make(chan error, 1)
 	var runningDeadline atomic.Int64
 	go enforcePlacementDeadline(&runningDeadline)
-	guard := &placementGuard{myIP: cfg.MyIP, armed: armed, deadline: &runningDeadline, do: volumeGuard{myIP: cfg.MyIP}}
+	guard := &placementGuard{memberAddress: cfg.MemberAddress, armed: armed, deadline: &runningDeadline, do: volumeGuard{memberAddress: cfg.MemberAddress}}
 
 	looks := make(chan placementLook)
 	go func() {

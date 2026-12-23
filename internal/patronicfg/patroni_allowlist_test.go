@@ -27,7 +27,7 @@ func TestRenderedPatroniConfigAllowsTheMembers(t *testing.T) {
 func TestRenderedPatroniConfigPresentsTheMemberCertificate(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "patroni.yml")
 	cfg := config.FromEnv()
-	cfg.SSLEnabled = true
+	cfg.TLSEnabled = true
 	cfg.EtcdHosts = "10.0.0.1:2379"
 	if err := RenderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), out, cfg, "/usr/lib/postgresql/18/bin", "/data"); err != nil {
 		t.Fatal(err)

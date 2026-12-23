@@ -39,7 +39,7 @@ func RunVerifyPromotion() {
 	}
 	claimCtx, claimCancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer claimCancel()
-	tli, err := claimTimeline(etcdTimelines{ec: ec, ctx: claimCtx}, cfg.PatroniScope, systemID, cfg.MyName,
+	tli, err := claimTimeline(etcdTimelines{ec: ec, ctx: claimCtx}, cfg.PatroniScope, systemID, cfg.MemberName,
 		filepath.Join(pgdata.DataDir(), "pg_wal"), filepath.Join(walArchiveDir, systemID))
 	if err != nil {
 		pkglog.Fatalf("promotion refused: %v", err)

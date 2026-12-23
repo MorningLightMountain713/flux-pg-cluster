@@ -271,7 +271,7 @@ func TestIdentityEndpointRequiresSharedProbeToken(t *testing.T) {
 	if err := json.Unmarshal(authorized.Body.Bytes(), &identity); err != nil {
 		t.Fatalf("decode identity response: %v", err)
 	}
-	if identity.AppName != cfg.AppName || identity.NodeName != cfg.MyName {
-		t.Fatalf("identity = %+v, want app=%q node=%q", identity, cfg.AppName, cfg.MyName)
+	if identity.AppName != cfg.AppName || identity.NodeName != cfg.MemberName {
+		t.Fatalf("identity = %+v, want app=%q node=%q", identity, cfg.AppName, cfg.MemberName)
 	}
 }

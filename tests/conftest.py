@@ -12,6 +12,7 @@ import urllib3
 
 from tests.helpers.cluster import ClusterManager, MOCK_API_URL, NODE_IMAGE
 from tests.helpers.faults import Faults, build_tools_image
+from tests.helpers.former_names import former_names_overlay
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.mock_api import MockApiClient
 
@@ -82,6 +83,7 @@ def pytest_addoption(parser):
     parser.addoption("--rollout-from-image", help="Image a deployment runs today, rolled onto the image under test (test_release_rollout)")
     parser.addoption("--keep-logs", action="store_true", help="Save every member's logs after each test, passed or failed, as test-results/logs-<test>-<time>/")
     parser.addoption("--legacy-from-image", help="Pre-safety auto-bootstrap image for the optional legacy-volume rollout tests")
+    parser.addoption("--former-names", action="store_true", help="Give the cluster its settings under the names earlier images read, as a spec written for one of those does")
 
 
 def replication_mode(config) -> str:
@@ -131,6 +133,9 @@ def compose_cmd(request) -> list[str]:
             f"postgres-node{i}": {"environment": etcd_env} for i in range(1, 4)
         }}))
         command += ["-f", str(overlay)]
+    # A cluster that starts on an image production runs gets its settings as production's specs name them.
+    if any(request.config.getoption(o) for o in ("--rollout-from-image", "--legacy-from-image", "--cluster-image", "--former-names")):
+        command += ["-f", str(former_names_overlay(Path(__file__).parent.parent, command))]
     return command
 
 

@@ -159,7 +159,7 @@ func TestPatroniEtcdHostsAreItsOwnAndTwoOthers(t *testing.T) {
 			"127.0.0.1:2379,192.0.2.14:12379,192.0.2.10:12379"},
 		{"192.0.2.99", []string{"192.0.2.10", "192.0.2.11"}, "127.0.0.1:2379,192.0.2.10:12379,192.0.2.11:12379"},
 	} {
-		cfg.MyIP = c.me
+		cfg.MemberAddress = c.me
 		if got := PatroniEtcdHosts(cfg, c.ips); got != c.want {
 			t.Errorf("%s of %v: got %s, want %s", c.me, c.ips, got, c.want)
 		}

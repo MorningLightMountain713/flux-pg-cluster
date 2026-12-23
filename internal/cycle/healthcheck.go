@@ -57,7 +57,7 @@ func observeMemberHealth(ctx context.Context, cfg *config.Config) memberHealth {
 	ec := member.Etcd(cfg)
 	h.EtcdHealthy = ec.EndpointHealthy(ctx)
 	if members, err := ec.MemberList(ctx); err == nil {
-		if m := etcdmgr.FindByName(members, cfg.MyName); m != nil {
+		if m := etcdmgr.FindByName(members, cfg.MemberName); m != nil {
 			h.EtcdVoter = !m.IsLearner && !m.Unstarted
 		}
 	}

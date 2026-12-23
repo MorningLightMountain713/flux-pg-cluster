@@ -124,7 +124,7 @@ type proxyWatch struct {
 }
 
 func newProxyWatch(cfg *config.Config, target *atomic.Value, sessions *proxySessions) *proxyWatch {
-	interval := time.Duration(max(cfg.ProxyHealthInterval, 1)) * time.Second
+	interval := time.Duration(max(cfg.ProxyPrimaryLookupInterval, 1)) * time.Second
 	return &proxyWatch{cfg: cfg, target: target, sessions: sessions, asking: map[string]int{},
 		results: make(chan memberAnswer), movedTo: make(chan string), stopped: make(chan struct{}),
 		view: proxyView{answers: map[string]answer{}, limit: max(silence, 3*interval+time.Second)}}
@@ -133,7 +133,7 @@ func newProxyWatch(cfg *config.Config, target *atomic.Value, sessions *proxySess
 // run asks and applies until ctx ends.
 func (w *proxyWatch) run(ctx context.Context) {
 	defer close(w.stopped)
-	ticker := time.NewTicker(time.Duration(max(w.cfg.ProxyHealthInterval, 1)) * time.Second)
+	ticker := time.NewTicker(time.Duration(max(w.cfg.ProxyPrimaryLookupInterval, 1)) * time.Second)
 	defer ticker.Stop()
 	w.ask(ctx)
 	for {
@@ -197,7 +197,7 @@ func askMember(ctx context.Context, cfg *config.Config, ip string) (answer, erro
 	ctx, cancel := context.WithTimeout(ctx, answerBudget)
 	defer cancel()
 	host, port := member.PatroniProbeTarget(cfg, ip)
-	pc := patroni.NewPatient(cfg.SSLEnabled, port, answerBudget)
+	pc := patroni.NewPatient(cfg.TLSEnabled, port, answerBudget)
 	defer pc.Close()
 	asked := time.Now()
 	info, leads, err := pc.Primary(ctx, host)
@@ -260,16 +260,16 @@ func (w *proxyWatch) apply(ctx context.Context, onTick bool) {
 // newer timeline. The latest answer about this member can be from before it was
 // promoted itself, so it is asked once more.
 func (w *proxyWatch) stopIfReplaced(ctx context.Context, now time.Time) {
-	by := replacedBy(w.cfg.MyIP, w.view.fresh(now))
+	by := replacedBy(w.cfg.MemberAddress, w.view.fresh(now))
 	if by == "" {
 		return
 	}
-	again, err := askMember(ctx, w.cfg, w.cfg.MyIP)
+	again, err := askMember(ctx, w.cfg, w.cfg.MemberAddress)
 	if err != nil {
 		return
 	}
-	w.view.answers[w.cfg.MyIP] = again
-	if replacedBy(w.cfg.MyIP, w.view.fresh(time.Now())) != by {
+	w.view.answers[w.cfg.MemberAddress] = again
+	if replacedBy(w.cfg.MemberAddress, w.view.fresh(time.Now())) != by {
 		return
 	}
 	timeline := w.view.answers[by].info.Timeline

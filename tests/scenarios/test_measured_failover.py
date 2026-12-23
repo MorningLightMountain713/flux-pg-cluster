@@ -117,7 +117,7 @@ def test_postmaster_crash(cluster, faults, pg_password, timers, synchronous):
 
 def _start_timeout(cluster, node: str) -> int:
     env = dict(item.split("=", 1) for item in cluster._container(node).attrs["Config"]["Env"])
-    return int(env["PATRONI_MASTER_START_TIMEOUT"])
+    return int(env["PATRONI_PRIMARY_START_TIMEOUT"])
 
 
 def test_primary_that_cannot_restart_fails_over(cluster, faults, pg_password, timers, synchronous):

@@ -15,7 +15,7 @@ func TestAMembersConnectionsTrustThePeerBundle(t *testing.T) {
 	for _, moving := range []bool{false, true} {
 		out := filepath.Join(t.TempDir(), "patroni.yml")
 		cfg := config.FromEnv()
-		cfg.SSLEnabled = true
+		cfg.TLSEnabled = true
 		cfg.AppName = "target"
 		cfg.EtcdHosts = "10.0.0.1:2379"
 		if moving {

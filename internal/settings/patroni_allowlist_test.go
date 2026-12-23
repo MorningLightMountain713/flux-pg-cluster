@@ -7,10 +7,10 @@ import (
 )
 
 func TestAnAdvertOutlivesTheMembersPatroniKey(t *testing.T) {
-	for _, c := range []config.Config{{PatroniTTL: 30, UpdateIntervalSeconds: 5}, {PatroniTTL: 20, UpdateIntervalSeconds: 30}} {
+	for _, c := range []config.Config{{PatroniTTL: 30, ReconcileIntervalSeconds: 5}, {PatroniTTL: 20, ReconcileIntervalSeconds: 30}} {
 		cfg := c
-		if got := advertTTL(&cfg); got <= cfg.PatroniTTL+cfg.UpdateIntervalSeconds {
-			t.Fatalf("advert TTL %d s does not outlive a Patroni key of %d s and a %d s cycle", got, cfg.PatroniTTL, cfg.UpdateIntervalSeconds)
+		if got := advertTTL(&cfg); got <= cfg.PatroniTTL+cfg.ReconcileIntervalSeconds {
+			t.Fatalf("advert TTL %d s does not outlive a Patroni key of %d s and a %d s cycle", got, cfg.PatroniTTL, cfg.ReconcileIntervalSeconds)
 		}
 	}
 }

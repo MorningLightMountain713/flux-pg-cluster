@@ -24,7 +24,7 @@ func TestTheProxyHoldsItsClientsToTheClustersAccess(t *testing.T) {
 		a := newProxyAccess()
 		a.dataDir = t.TempDir
 		a.load = func() (*config.Config, error) {
-			return &config.Config{SSLEnabled: true, ClientAccess: mode, EtcdVoters: "192.0.2.1", ClientAddresses: "203.0.113.9"}, nil
+			return &config.Config{TLSEnabled: true, ClientAccess: mode, EtcdVoters: "192.0.2.1", ClientAddresses: "203.0.113.9"}, nil
 		}
 		var stored []string
 		a.store = func(_ *config.Config, kept []access.OutsideLogin) {
@@ -67,12 +67,12 @@ func TestAnOutsiderIsToldAtTheProxyAndNothingReachesThePrimary(t *testing.T) {
 	held := newProxyAccess()
 	held.dataDir = t.TempDir
 	held.load = func() (*config.Config, error) {
-		return &config.Config{SSLEnabled: true, ClientAccess: access.AccessMembers}, nil
+		return &config.Config{TLSEnabled: true, ClientAccess: access.AccessMembers}, nil
 	}
 	client, proxySide := net.Pipe()
 	defer client.Close()
 	outside := addressedConn{proxySide, net.TCPAddrFromAddrPort(netip.MustParseAddrPort("203.0.113.5:40000"))}
-	go handleProxyConn(outside, p.addr, &config.Config{SSLEnabled: true, ProxyEnabled: true}, 0, held)
+	go handleProxyConn(outside, p.addr, &config.Config{TLSEnabled: true, ProxyEnabled: true}, 0, held)
 	_ = client.SetDeadline(time.Now().Add(10 * time.Second))
 	go func() { _, _ = client.Write(startupMessage) }()
 	if answer, _ := io.ReadAll(client); !strings.Contains(string(answer), "may not log in") {

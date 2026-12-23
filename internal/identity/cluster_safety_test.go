@@ -58,7 +58,7 @@ func TestDiscoveryRemembersOmittedMembersAndSelf(t *testing.T) {
 	writeTestHistory(t, dir, cfg, []string{"10.0.0.3"})
 	cfg.EtcdInitialCluster = ""
 	cfg.EtcdHosts = "10.0.0.2:2379"
-	cfg.ClusterSeedIPs = "10.0.0.4"
+	cfg.KnownMemberAddresses = "10.0.0.4"
 	got, err := DiscoveryIPsAt(cfg, dir, []string{"10.0.0.5"})
 	if err != nil {
 		t.Fatal(err)
@@ -67,9 +67,9 @@ func TestDiscoveryRemembersOmittedMembersAndSelf(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v want %v", got, want)
 	}
-	cfg.RetiredClusterIPs = "10.0.0.1,10.0.0.3"
+	cfg.FencedFormerMemberAddresses = "10.0.0.1,10.0.0.3"
 	got, err = DiscoveryIPsAt(cfg, dir, nil)
-	if err != nil || !slices.Contains(got, cfg.MyIP) || slices.Contains(got, "10.0.0.3") {
+	if err != nil || !slices.Contains(got, cfg.MemberAddress) || slices.Contains(got, "10.0.0.3") {
 		t.Fatalf("retirement/self guard: %v %v", got, err)
 	}
 }
@@ -110,7 +110,7 @@ func TestEtcdStatePreservesWALWithoutSnapshot(t *testing.T) {
 func TestRecoveryCannotSelectAnotherDeploymentIdentity(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
 	cfg.ExpectedSystemID = testkit.TestSystemID
-	local := recoveryIdentity(cfg, cfg.MyIP, false, "7658016226426196167")
+	local := recoveryIdentity(cfg, cfg.MemberAddress, false, "7658016226426196167")
 	peers := []peerIdentityResult{
 		{IP: "192.0.2.10", Identity: recoveryIdentity(cfg, "192.0.2.10", true, "")},
 		{IP: "192.0.2.12", Identity: recoveryIdentity(cfg, "192.0.2.12", true, "")},

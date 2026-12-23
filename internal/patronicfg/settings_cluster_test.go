@@ -13,8 +13,8 @@ func TestARunningClusterFollowsTheSpec(t *testing.T) {
 		`"failsafe_mode":true,"synchronous_mode":false,"synchronous_node_count":1,"primary_start_timeout":300,"postgresql":{"use_slots":true}}`
 	cfg := testkit.RecoveryTestConfig()
 	cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout = 60, 10, 20
-	cfg.PatroniMaxLag, cfg.PatroniMasterStopTimeout, cfg.PatroniFailsafeMode = 7, 90, false
-	cfg.PatroniSynchronousMode, cfg.PatroniSynchronousNodeCount, cfg.PatroniMasterStartTimeout = "on", 2, 45
+	cfg.PatroniMaximumLagOnFailover, cfg.PatroniPrimaryStopTimeout, cfg.PatroniFailsafeMode = 7, 90, false
+	cfg.PatroniSynchronousMode, cfg.PatroniSynchronousNodeCount, cfg.PatroniPrimaryStartTimeout = "on", 2, 45
 	cfg.PatroniUseSlots = false
 	merge := func(specs settings.Agreement) map[string]any {
 		raw, _, err := mergePatroniRecoveryConfig(stored, cfg, specs)

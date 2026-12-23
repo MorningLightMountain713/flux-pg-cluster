@@ -46,7 +46,7 @@ func RESTClientCertEnforced() bool { return files.Exists(paths.RESTClientCert) }
 // PatroniCtlSection makes Patroni present the member certificate on its own
 // REST API calls to the other members.
 func PatroniCtlSection(cfg *config.Config) string {
-	if !cfg.SSLEnabled {
+	if !cfg.TLSEnabled {
 		return ""
 	}
 	return "ctl:\n  certfile: " + patroni.ClientCertFile + "\n  keyfile: " + patroni.ClientKeyFile + "\n"
@@ -55,7 +55,7 @@ func PatroniCtlSection(cfg *config.Config) string {
 // ReconcileRESTAccess applies the REST API access the members' adverts call
 // for. Nothing changes when they cannot be read.
 func ReconcileRESTAccess(cfg *config.Config, ec *etcdmgr.Client) {
-	if !cfg.SSLEnabled {
+	if !cfg.TLSEnabled {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

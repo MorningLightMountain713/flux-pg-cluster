@@ -32,7 +32,7 @@ func TestACreatedClusterMayFormWhateverTheRecoverySetting(t *testing.T) {
 	if mayFormAroundData(cfg, dir) {
 		t.Fatal("a replica copied before the first primary was set up is no created cluster")
 	}
-	cfg.DeadClusterRecovery = true
+	cfg.RebuildEtcdAroundKeptData = true
 	if !mayFormAroundData(cfg, dir) {
 		t.Fatal("the spec allows a recovery")
 	}

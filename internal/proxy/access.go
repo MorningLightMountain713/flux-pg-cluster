@@ -44,7 +44,7 @@ func newProxyAccess() *proxyAccess {
 		},
 		dataDir: pgdata.DataDir,
 		store: func(cfg *config.Config, seen []access.OutsideLogin) {
-			go access.PutOutsideLogins(cfg, keys.ProxyOutsideLogins(cfg.PatroniScope, cfg.MyName), seen)
+			go access.PutOutsideLogins(cfg, keys.ProxyOutsideLogins(cfg.PatroniScope, cfg.MemberName), seen)
 		},
 	}
 }
@@ -60,7 +60,7 @@ func (a *proxyAccess) admits(addr net.Addr, clientTLS bool, now time.Time) bool 
 	defer a.mu.Unlock()
 	if now.Sub(a.read) > proxyAccessRefresh {
 		if cfg, err := a.load(); err == nil {
-			a.members, a.tls = access.ClientAccessMode(cfg, a.dataDir()) == access.AccessMembers, cfg.SSLEnabled
+			a.members, a.tls = access.ClientAccessMode(cfg, a.dataDir()) == access.AccessMembers, cfg.TLSEnabled
 			a.nets, a.listed, a.read, a.cfg = access.OwnNetworks(), access.AccessAddresses(cfg), now, cfg
 		} else if a.read.IsZero() {
 			pkglog.Warnf("proxy: the cluster's settings: %v", err)

@@ -34,7 +34,7 @@ func TestOnlyAnEmptyCandidateFormsAMovingCluster(t *testing.T) {
 
 	mount, etcd = ok()
 	other := *cfg
-	other.MyName, other.MyIP = "node-10-0-0-2", "10.0.0.2"
+	other.MemberName, other.MemberAddress = "node-10-0-0-2", "10.0.0.2"
 	if moveBootstrapBlocked(&other, mount, etcd) == "" {
 		t.Error("a member that is not the candidate formed a moving cluster")
 	}

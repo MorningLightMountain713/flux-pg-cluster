@@ -46,7 +46,7 @@ func RunProxy(args []string) {
 
 	pkglog.Section("FLUX-AGENT PROXY STARTING")
 	pkglog.Infof("listen=%s target_port=%d patroni_port=%d ssl=%v",
-		*listenAddr, *targetPort, cfg.HostPatroniAPIPort, cfg.SSLEnabled)
+		*listenAddr, *targetPort, cfg.HostPatroniAPIPort, cfg.TLSEnabled)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -109,7 +109,7 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 		return
 	}
 	clientTLS := false
-	if cfg.SSLEnabled {
+	if cfg.TLSEnabled {
 		if clientTLS, err = clientStartsTLS(client, reader); err != nil {
 			return
 		}
@@ -131,7 +131,7 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 	}
 	dialHost := primaryIP
 	dialPort := hostPostgresPort
-	if cfg.MyIP != "" && primaryIP == cfg.MyIP {
+	if cfg.MemberAddress != "" && primaryIP == cfg.MemberAddress {
 		dialHost = "127.0.0.1"
 		dialPort = cfg.PostgresPort
 	}
@@ -140,7 +140,7 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 		target = primaryIP // the primary of the app this cluster moved to, on its own port
 	}
 	// What leaves this node is encrypted: by the client, or else by the proxy.
-	encrypt := cfg.SSLEnabled && !clientTLS && dialHost != "127.0.0.1"
+	encrypt := cfg.TLSEnabled && !clientTLS && dialHost != "127.0.0.1"
 	upstream, err := net.DialTimeout("tcp", target, 5*time.Second)
 	if err != nil {
 		pkglog.Warnf("proxy: dial %s: %v", target, err)

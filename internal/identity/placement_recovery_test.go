@@ -25,8 +25,8 @@ func TestPlacementTransitionRequiresRecordedCutoff(t *testing.T) {
 		{"incomplete membership", []string{"10.0.0.1", "10.0.0.5"}, original, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &config.Config{MyIP: original[0], MyName: member.NodeNameFromIP(original[0]), EtcdPeerPort: 2380,
-				HostEtcdPeerPort: 2380, RetiredClusterIPs: tc.retired}
+			cfg := &config.Config{MemberAddress: original[0], MemberName: member.NodeNameFromIP(original[0]), EtcdPeerPort: 2380,
+				HostEtcdPeerPort: 2380, FencedFormerMemberAddresses: tc.retired}
 			_, cfg.EtcdInitialCluster = member.BuildEtcdTopology(cfg, original)
 			err := verifyPlacementTransition(cfg, placementCohort{Voters: original, Covered: tc.covered}, tc.current)
 			if (err == nil) != tc.ok {
@@ -38,7 +38,7 @@ func TestPlacementTransitionRequiresRecordedCutoff(t *testing.T) {
 
 func TestPlacementTransitionTakesAnyMinorityOfSurvivors(t *testing.T) {
 	voters := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5"}
-	cfg := &config.Config{MyIP: voters[0], MyName: member.NodeNameFromIP(voters[0]), EtcdPeerPort: 2380, HostEtcdPeerPort: 2380}
+	cfg := &config.Config{MemberAddress: voters[0], MemberName: member.NodeNameFromIP(voters[0]), EtcdPeerPort: 2380, HostEtcdPeerPort: 2380}
 	_, cfg.EtcdInitialCluster = member.BuildEtcdTopology(cfg, voters)
 	for survivors, ok := range map[int]bool{1: true, 2: true, 3: false, 4: false, 5: false} {
 		current := append([]string{}, voters[:survivors]...)

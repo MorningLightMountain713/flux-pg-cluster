@@ -109,11 +109,11 @@ func holdsWhatThePrimaryDoes(ctx context.Context, cfg *config.Config, ec *etcdmg
 	if err != nil || !isRunningPrimary(primary, systemID) {
 		return false
 	}
-	if ip == cfg.MyIP {
+	if ip == cfg.MemberAddress {
 		return true
 	}
 	for {
-		if mine, err := patroniInfo(ctx, cfg, cfg.MyIP); err == nil && hasReached(mine, primary) {
+		if mine, err := patroniInfo(ctx, cfg, cfg.MemberAddress); err == nil && hasReached(mine, primary) {
 			return true
 		}
 		select {
@@ -135,7 +135,7 @@ func voterAddress(members []etcdmgr.Member, name string) string {
 
 func patroniInfo(ctx context.Context, cfg *config.Config, ip string) (*patroni.NodeInfo, error) {
 	host, port := member.PatroniProbeTarget(cfg, ip)
-	pc := patroni.New(cfg.SSLEnabled, port)
+	pc := patroni.New(cfg.TLSEnabled, port)
 	defer pc.Close()
 	return pc.GetInfo(ctx, host)
 }

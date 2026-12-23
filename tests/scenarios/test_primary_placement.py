@@ -6,7 +6,7 @@ through a near member's proxy, it must hand over to one of the near pair, lose
 no acknowledged write, make commits faster, and stay there.
 
 Run with --timers production and
---etcd-env PRIMARY_PLACEMENT_HOLD_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_INTERVAL_SECONDS=60
+--etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
 (the interval so short that only the rule itself can keep it from moving on).
 With --etcd-env PRIMARY_PLACEMENT=off as well, the primary must stay where it is.
 """
@@ -21,7 +21,7 @@ from tests.helpers.cluster import BASE_NODES
 from tests.helpers.measure import member_name, node_for_member
 from tests.helpers.topology import shape_topology, TOPOLOGIES
 
-# Nine measurements, one per UPDATE_INTERVAL_SECONDS (5), then the hold, then slack for slow cycles.
+# Nine measurements, one per RECONCILE_INTERVAL_SECONDS (5), then the hold, then slack for slow cycles.
 SETTLE_SECONDS = 45 + 60 + 75
 HANDED_OVER = "elsewhere; handing over\n"
 # Filling the WAL segment first, a piece per round trip over the long links.
@@ -30,8 +30,8 @@ FILL_SECONDS = 600
 
 @pytest.fixture(autouse=True)
 def _only_with_a_short_hold(request):
-    if not any(e.startswith("PRIMARY_PLACEMENT_HOLD_SECONDS=") for e in request.config.getoption("--etcd-env")):
-        pytest.skip("needs --etcd-env PRIMARY_PLACEMENT_HOLD_SECONDS=60")
+    if not any(e.startswith("PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=") for e in request.config.getoption("--etcd-env")):
+        pytest.skip("needs --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60")
 
 
 def _sh(cluster, node: str, script: str, **kwargs):

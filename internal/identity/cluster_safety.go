@@ -268,11 +268,11 @@ func DiscoveryIPsAt(cfg *config.Config, dataDir string, discovered []string) ([]
 	if err == nil && (h.App != cfg.AppName || h.Scope != cfg.PatroniScope) {
 		return nil, errors.New("persisted membership belongs to another app/scope")
 	}
-	ips := member.UnionIPs(discovered, member.CandidateIPs(cfg), member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, ""), h.Members, config.List(cfg.ClusterSeedIPs), []string{cfg.MyIP})
-	retired := config.List(cfg.RetiredClusterIPs)
+	ips := member.UnionIPs(discovered, member.CandidateIPs(cfg), member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, ""), h.Members, config.List(cfg.KnownMemberAddresses), []string{cfg.MemberAddress})
+	retired := config.List(cfg.FencedFormerMemberAddresses)
 	var active []string
 	for _, ip := range ips {
-		if ip == cfg.MyIP || !slices.Contains(retired, ip) {
+		if ip == cfg.MemberAddress || !slices.Contains(retired, ip) {
 			active = append(active, ip)
 		}
 	}

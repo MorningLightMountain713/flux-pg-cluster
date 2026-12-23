@@ -36,12 +36,12 @@ type agent struct {
 	cfg   *config.Config
 	flux  *fluxapi.Client
 	marks cycleMarks
-	// forceNewClusterEvery is the least time, in seconds, between two hints to
+	// newClusterHintEvery is the least time, in seconds, between two hints to
 	// form etcd anew.
-	forceNewClusterEvery int
-	placement            *placement.PlacementState
-	links                *placement.SharedLinks
-	moveInit             *move.InitObservation
+	newClusterHintEvery int
+	placement           *placement.PlacementState
+	links               *placement.SharedLinks
+	moveInit            *move.InitObservation
 }
 
 // cycleMarks are the files in which the cycle counts across its runs and
@@ -166,8 +166,8 @@ func (c *cycle) readDesiredMembers() bool {
 	}
 	c.desired = desiredIPs
 	var stableCount int
-	c.stable, stableCount = updateStateTracker(c.marks.DesiredState, strings.Join(desiredIPs, ","), c.cfg.DesiredStateStabilityCycles)
-	pkglog.Infof("desired IPs (%d): %v — stable=%v (%d/%d)", len(desiredIPs), desiredIPs, c.stable, stableCount, c.cfg.DesiredStateStabilityCycles)
+	c.stable, stableCount = updateStateTracker(c.marks.DesiredState, strings.Join(desiredIPs, ","), c.cfg.MemberListStableCycles)
+	pkglog.Infof("desired IPs (%d): %v — stable=%v (%d/%d)", len(desiredIPs), desiredIPs, c.stable, stableCount, c.cfg.MemberListStableCycles)
 	return false
 }
 
@@ -195,7 +195,7 @@ func (c *cycle) rememberMembership() bool {
 // port, or on this member's published port, where etcd listens too.
 func (c *cycle) findEtcd() bool {
 	localEndpoint := fmt.Sprintf("%s://127.0.0.1:%d", c.cfg.EtcdProtocol(), c.cfg.EtcdClientPort)
-	externalEndpoint := fmt.Sprintf("%s://%s:%d", c.cfg.EtcdProtocol(), c.cfg.MyIP, c.cfg.HostEtcdClientPort)
+	externalEndpoint := fmt.Sprintf("%s://%s:%d", c.cfg.EtcdProtocol(), c.cfg.MemberAddress, c.cfg.HostEtcdClientPort)
 	endpoint := pickHealthyEtcdEndpoint(c.cfg, localEndpoint, externalEndpoint)
 	if endpoint == "" {
 		pkglog.Warnf("etcd not reachable on local or external endpoint")
@@ -226,7 +226,7 @@ func (c *cycle) countNoQuorum() {
 	}
 	c.noQuorum++
 	_ = os.WriteFile(c.marks.NoQuorum, []byte(strconv.Itoa(c.noQuorum)), 0o644)
-	pkglog.Infof("no-quorum count: %d/%d", c.noQuorum, c.cfg.DesiredStateStabilityCycles)
+	pkglog.Infof("no-quorum count: %d/%d", c.noQuorum, c.cfg.MemberListStableCycles)
 	c.placement.Hold = placement.PlacementHold{}
 }
 
@@ -257,7 +257,7 @@ func (c *cycle) reconcileControlPlaneIdentity() {
 // sustainedNoQuorum reports whether etcd has been without quorum for the
 // configured number of cycles.
 func (c *cycle) sustainedNoQuorum() bool {
-	return !c.quorum && c.noQuorum >= c.cfg.DesiredStateStabilityCycles
+	return !c.quorum && c.noQuorum >= c.cfg.MemberListStableCycles
 }
 
 // rejoinRebuiltEtcd restarts this member's etcd when the others rebuilt the
@@ -282,15 +282,15 @@ func (c *cycle) rejoinRebuiltEtcd() bool {
 // sole copy of the data or, after the loss of all of etcd, one durable primary
 // among matching replicas.
 func (c *cycle) recoverWithoutQuorum() bool {
-	if !c.cfg.DeadClusterRecovery || !c.sustainedNoQuorum() || !c.stable || !files.DirExists(filepath.Join(pgdata.DataDir(), "global")) {
+	if !c.cfg.RebuildEtcdAroundKeptData || !c.sustainedNoQuorum() || !c.stable || !files.DirExists(filepath.Join(pgdata.DataDir(), "global")) {
 		return false
 	}
 	authority, safe, reason := identity.ConfirmRecoveryAuthorityWithPeers(c.cfg)
 	if !safe {
 		pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: %s", reason)
-	} else if authority.IP != c.cfg.MyIP {
+	} else if authority.IP != c.cfg.MemberAddress {
 		pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: sole authority is %s, not this node", authority.NodeName)
-	} else if shouldFNFNow(c.marks.ForceNewClusterLast, c.forceNewClusterEvery) {
+	} else if newClusterHintDue(c.marks.ForceNewClusterLast, c.newClusterHintEvery) {
 		pkglog.Warnf("automatic recovery authorized: %s", reason)
 		triggerForceNewCluster(c.cfg, member.EtcdTLS(c.cfg), authority.SystemID, c.marks.ForceNewCluster, c.marks.ForceNewClusterLast, c.marks.NoQuorum)
 		return true
@@ -341,7 +341,7 @@ func (c *cycle) removeAbsentMembers() {
 	for _, m := range c.members {
 		ip := member.ExtractHostFromURL(m.PeerURLs)
 		track := c.marks.DesiredState + ".absent-" + strings.ReplaceAll(ip, ":", "_")
-		if ip == "" || ip == c.cfg.MyIP || m.Name == c.cfg.MyName || slices.Contains(c.desired, ip) || !c.stable || !c.quorum {
+		if ip == "" || ip == c.cfg.MemberAddress || m.Name == c.cfg.MemberName || slices.Contains(c.desired, ip) || !c.stable || !c.quorum {
 			_ = os.Remove(track)
 			continue
 		}
@@ -349,7 +349,7 @@ func (c *cycle) removeAbsentMembers() {
 			_ = os.Remove(track)
 			continue
 		}
-		failed, _ := updateStateTracker(track, ip, c.cfg.DesiredStateStabilityCycles)
+		failed, _ := updateStateTracker(track, ip, c.cfg.MemberListStableCycles)
 		if !failed {
 			continue
 		}

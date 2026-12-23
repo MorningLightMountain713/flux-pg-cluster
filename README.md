@@ -93,7 +93,7 @@ extension library and is not a safe failover target for databases that use it.
 
 ## Quick Start
 
-New clusters can use `AUTO_BOOTSTRAP_IF_FRESH=true` for automatic, unanimously confirmed empty-deployment creation, or the explicit offline `flux-agent create-cluster` operation.
+New clusters can use `CREATE_CLUSTER_WHEN_EMPTY=true` for automatic, unanimously confirmed empty-deployment creation, or the explicit offline `flux-agent create-cluster` operation.
 Existing deployments with persistent PGDATA and etcd can upgrade without adding
 environment variables: nodes record their local database identity automatically,
 and empty replacements learn it from a verified healthy initialized cluster.
@@ -162,15 +162,14 @@ Key Points:
       "POSTGRES_SUPERUSER_PASSWORD=your-super-secret-password",
       "POSTGRES_REPLICATION_PASSWORD=your-replication-password",
       "POSTGRES_DB=your-app-database",
-      "SSL_ENABLED=true",
-      "SSL_PASSPHRASE=your-ssl-passphrase",
-      "ALLOW_NEW_CLUSTER_BOOTSTRAP=false",
-      "AUTO_BOOTSTRAP_IF_FRESH=true",
+      "TLS_ENABLED=true",
+      "TLS_CA_SECRET=your-ssl-passphrase",
+      "CREATE_CLUSTER_WHEN_EMPTY=true",
       "ALLOW_PG_DATA_WIPE=false"
    ]
    ```
 
-   Deploy the app as an **enterprise (encrypted) app**. Its environment holds the database passwords and `SSL_PASSPHRASE`, from which every key and certificate of the cluster is derived; a member refuses to start, and no cluster is created, from a specification the Flux API serves in the clear.
+   Deploy the app as an **enterprise (encrypted) app**. Its environment holds the database passwords and `TLS_CA_SECRET`, from which every key and certificate of the cluster is derived; a member refuses to start, and no cluster is created, from a specification the Flux API serves in the clear.
 
    Normal startup never creates a PostgreSQL cluster. Follow [explicit creation and migration](CLUSTER_SAFETY.md) for new databases. Existing persistent deployments do not need a new ENV for rollout. Empty replacements verify the running cluster before cloning; an optional `EXPECTED_POSTGRES_SYSTEM_ID` adds an independent constraint. Without a surviving authenticated cluster or known identity, a replacement waits for recovery and never initializes a new database.
     
@@ -211,11 +210,11 @@ Key Points:
 | `POSTGRES_SUPERUSER_PASSWORD` | PostgreSQL superuser password. No cluster is created with the default. | Required |
 | `POSTGRES_REPLICATION_PASSWORD` | PostgreSQL replication user password. No cluster is created with the default. | Required |
 | `CLIENT_ACCESS` | Who may log in to PostgreSQL, whose port is reachable from the internet, and to a member's proxy. `members`: the cluster's members, the app's components on a member's node, and `CLIENT_ADDRESSES`. `any`: everybody who has a password; logins `members` would refuse are named in the log. | `members` for a cluster created by this release, `any` for an older one |
-| `CLIENT_ADDRESSES` | IPv4 addresses and networks, comma-separated, that may log in too, over TLS when `SSL_ENABLED=true` | empty |
+| `CLIENT_ADDRESSES` | IPv4 addresses and networks, comma-separated, that may log in too, over TLS when `TLS_ENABLED=true` | empty |
 | `POSTGRES_DB` | Application database created on first bootstrap, owned by the `admin` role. Use `postgres` to skip creation of a separate database. | `postgres` |
-| `SSL_ENABLED` | Enable SSL/TLS encryption for all services | `false` |
-| `SSL_PASSPHRASE` | Deterministic passphrase for certificate generation | Required if SSL_ENABLED=true |
-| `SSL_CERT_VALIDITY_DAYS` | Certificate validity period in days | `3650` |
+| `TLS_ENABLED` | Enable SSL/TLS encryption for all services. Formerly `SSL_ENABLED`. | `false` |
+| `TLS_CA_SECRET` | Deterministic passphrase for certificate generation. Formerly `SSL_PASSPHRASE`. | Required if TLS_ENABLED=true |
+| `TLS_CERT_VALIDITY_DAYS` | Certificate validity period in days. Formerly `SSL_CERT_VALIDITY_DAYS`. | `3650` |
 | `EXPECTED_POSTGRES_SYSTEM_ID` | Optional explicit database identity constraint. Existing volumes derive their own identity; blank replacements learn and persist it from an authenticated, quorum-backed initialized cluster before cloning. Conflicting or unavailable evidence blocks learning. | empty |
 | `POSTGRES_MAJOR` | The major a new cluster is created at; set above the data's major to upgrade in place ([PostgreSQL majors and upgrades](#postgresql-majors-and-upgrades)) | image default (18) |
 | `PATRONI_SYNCHRONOUS_MODE` | `quorum`, `on` or `off` ([Synchronous Replication](#synchronous-replication)) | `quorum` |
@@ -225,36 +224,35 @@ Key Points:
 | `ETCD_HEARTBEAT_INTERVAL`, `ETCD_ELECTION_TIMEOUT` | etcd's raft timers in milliseconds, the same on every member; an election timeout under five heartbeats or over 50 s falls back to the defaults. A member whose round trip to another is over a tenth of the election timeout logs so once, with values that fit | `200`, `2000` |
 | `ETCD_*` | Any other etcd setting by its environment name, e.g. `ETCD_QUOTA_BACKEND_BYTES` (the same on every member) | etcd's |
 | `PRIMARY_PLACEMENT` | `off` keeps a primary where it is; by default one far from the other members hands over ([below](#a-primary-far-from-the-others)) | `auto` |
-| `PRIMARY_PLACEMENT_HOLD_SECONDS`, `PRIMARY_PLACEMENT_INTERVAL_SECONDS` | How long a primary must have been worse placed before it hands over, and the least time between two hand-overs | `3600`, `86400` |
+| `PRIMARY_PLACEMENT_WORSE_FOR_SECONDS`, `PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS` | How long a primary must have been worse placed before it hands over, and the least time between two hand-overs | `3600`, `86400` |
 | `MOVE_FROM`, `MOVE_FROM_PORTS` | The app this one copies and follows until it takes over, and that app's published PostgreSQL, Patroni API and etcd client ports ([below](#moving-a-cluster-to-a-new-deployment)) | empty |
-| `CLUSTER_SEED_IPS` | Optional comma-separated known peer IPs, probed in addition to discovery and persisted membership. | empty |
-| `RETIRED_CLUSTER_IPS` | Operator-confirmed fenced former peers excluded from active discovery/recovery. Never use merely because Flux omitted a node. | empty |
-| `ALLOW_NEW_CLUSTER_BOOTSTRAP` | Opt in to automatic creation after the full deployment confirms empty data and no identity. Same checks as `AUTO_BOOTSTRAP_IF_FRESH`. | `false` |
+| `KNOWN_MEMBER_ADDRESSES` | Optional comma-separated known peer IPs, probed in addition to discovery and persisted membership. Formerly `CLUSTER_SEED_IPS`. | empty |
+| `FENCED_FORMER_MEMBER_ADDRESSES` | Operator-confirmed fenced former peers excluded from active discovery/recovery. Never use merely because Flux omitted a node. Formerly `RETIRED_CLUSTER_IPS`. | empty |
 | `ALLOW_ANY_NODE_BOOTSTRAP` | Deprecated compatibility setting; cannot authorize initdb. | `false` |
-| `AUTO_BOOTSTRAP_IF_FRESH` | Opt in to new database creation when all declared instances repeatedly authenticate strictly empty PGDATA and fresh etcd state, with no identity pin/history. Also permits a new database after total volume/identity loss; backups are operator-managed. | `false` |
-| `DEAD_CLUSTER_RECOVERY` | Allow rebuilding DCS around pinned, preserved PGDATA after repeated unanimous evidence from all remembered active peers. An unreachable one blocks recovery until the operator fences and retires it, except a member the cluster had already replaced. Does not authorize initdb. | `true` |
-| `FLUX_PLACEMENT_RECOVERY` | Opt into automatic majority replacement using the Flux placement list and an enforced write cutoff. Requires a complete, authoritative placement view and all old voters enrolled before failure. | `false` |
+| `CREATE_CLUSTER_WHEN_EMPTY` | Opt in to new database creation when all declared instances repeatedly authenticate strictly empty PGDATA and fresh etcd state, with no identity pin/history. Also permits a new database after total volume/identity loss; backups are operator-managed. Formerly `AUTO_BOOTSTRAP_IF_FRESH` and `ALLOW_NEW_CLUSTER_BOOTSTRAP`, either of which turned it on. | `false` |
+| `REBUILD_ETCD_AROUND_KEPT_DATA` | Allow rebuilding DCS around pinned, preserved PGDATA after repeated unanimous evidence from all remembered active peers. An unreachable one blocks recovery until the operator fences and retires it, except a member the cluster had already replaced. Does not authorize initdb. Formerly `DEAD_CLUSTER_RECOVERY`. | `true` |
+| `REPLACE_LOST_MAJORITY` | Opt into automatic majority replacement using the Flux placement list and an enforced write cutoff. Requires a complete, authoritative placement view and all old voters enrolled before failure. Formerly `FLUX_PLACEMENT_RECOVERY`. | `false` |
 | `ALLOW_PG_DATA_WIPE` | Deprecated compatibility setting; mismatched PGDATA is preserved even when this is true. Operator-verified replacement is manual. | `false` |
 | `ETCD_JOIN_MAX_RETRIES` | Peer-join attempts made by the deterministic candidate before evaluating bootstrap. Non-candidates wait at least 60 attempts and never bootstrap themselves. | `12` |
 | `ETCD_JOIN_RETRY_DELAY_SECONDS` | Delay between peer-join retries | `10` |
-| `BOOTSTRAP_PEER_CONFIRM_CYCLES` | Consecutive unanimous confirmations required before control-plane recovery | `3` |
-| `BOOTSTRAP_PEER_PROBE_INTERVAL_SECONDS` | Delay between recovery confirmation cycles | `10` |
-| `BOOTSTRAP_PEER_PROBE_TIMEOUT_SECONDS` | Timeout for each peer identity probe | `5` |
-| `UPDATE_INTERVAL_SECONDS` | Update daemon reconciliation interval | `60` |
-| `DESIRED_STATE_STABILITY_CYCLES` | API desired-state cycles required before membership removal/rewrite | `3` |
-| `ETCD_UNAVAILABLE_RECOVERY_CYCLES` | Consecutive updater cycles with local etcd unavailable before peer-evidence recovery kicks in | `2` |
+| `PEER_CONFIRMATION_CYCLES` | Consecutive unanimous confirmations required before control-plane recovery. Formerly `BOOTSTRAP_PEER_CONFIRM_CYCLES`. | `3` |
+| `PEER_PROBE_INTERVAL_SECONDS` | Delay between recovery confirmation cycles. Formerly `BOOTSTRAP_PEER_PROBE_INTERVAL_SECONDS`. | `10` |
+| `PEER_PROBE_TIMEOUT_SECONDS` | Timeout for each peer identity probe. Formerly `BOOTSTRAP_PEER_PROBE_TIMEOUT_SECONDS`. | `5` |
+| `RECONCILE_INTERVAL_SECONDS` | Update daemon reconciliation interval. Formerly `UPDATE_INTERVAL_SECONDS`. | `60` |
+| `MEMBER_LIST_STABLE_CYCLES` | API desired-state cycles required before membership removal/rewrite. Formerly `DESIRED_STATE_STABILITY_CYCLES`. | `3` |
+| `ETCD_UNREACHABLE_CYCLES_BEFORE_RECOVERY` | Consecutive updater cycles with local etcd unavailable before peer-evidence recovery kicks in. Formerly `ETCD_UNAVAILABLE_RECOVERY_CYCLES`. | `2` |
 | `PATRONI_TTL` | Patroni DCS TTL (seconds) — how long a leader key is valid before another node may start an election | `30` |
 | `PATRONI_FAILSAFE_MODE` | While etcd is unreachable the primary keeps serving as long as every other member answers it | `true` |
 | `PATRONI_LOG_LEVEL` | Patroni's log level | `INFO` |
 | `PATRONI_LOOP_WAIT` | Patroni main loop interval (seconds); `PATRONI_LOOP_WAIT + 2 × PATRONI_RETRY_TIMEOUT` must not exceed `PATRONI_TTL` | `5` |
 | `PATRONI_RETRY_TIMEOUT` | Patroni DCS operation retry timeout (seconds) | `12` |
-| `PATRONI_MAX_LAG` | Maximum replication lag (bytes) a replica may have and still be eligible for leader election. Default 32 MB is generous enough to tolerate WAN jitter without excluding healthy replicas. | `33554432` |
-| `PATRONI_MASTER_START_TIMEOUT` | Seconds Patroni lets a crashed primary's recovery run before failing over; applied to the cluster at every reconcile | `60` |
-| `PATRONI_MASTER_STOP_TIMEOUT` | Seconds Patroni waits for the primary to stop cleanly before forcibly terminating it | `300` |
+| `PATRONI_MAXIMUM_LAG_ON_FAILOVER` | Maximum replication lag (bytes) a replica may have and still be eligible for leader election. Default 32 MB is generous enough to tolerate WAN jitter without excluding healthy replicas. Formerly `PATRONI_MAX_LAG`. | `33554432` |
+| `PATRONI_PRIMARY_START_TIMEOUT` | Seconds Patroni lets a crashed primary's recovery run before failing over; applied to the cluster at every reconcile. Formerly `PATRONI_MASTER_START_TIMEOUT`. | `60` |
+| `PATRONI_PRIMARY_STOP_TIMEOUT` | Seconds Patroni waits for the primary to stop cleanly before forcibly terminating it. Formerly `PATRONI_MASTER_STOP_TIMEOUT`. | `300` |
 | `PATRONI_USE_SLOTS` | Whether the leader keeps a replication slot per member, so a member that restarts or rewinds finds the WAL it needs. A slot retains at most `max_slot_wal_keep_size` (2 GB) beyond `wal_keep_size` (1 GB), and Patroni drops the slot of a member gone from the cluster. | `true` |
 | `PROXY_ENABLED` | Route SQL clients on port 5433 to the primary. With `false` a client is refused there; the port stays open, because the members confirm each other's identity on it. | `true` |
 | `PROXY_LISTEN_PORT` | Port the primary-routing proxy listens on inside the container | `5433` |
-| `PROXY_HEALTH_INTERVAL_SECONDS` | How often (seconds) the proxy polls Patroni to discover the current primary | `3` |
+| `PROXY_PRIMARY_LOOKUP_INTERVAL_SECONDS` | How often (seconds) the proxy polls Patroni to discover the current primary. Formerly `PROXY_HEALTH_INTERVAL_SECONDS`. | `3` |
 | `WAL_ARCHIVE_MAX_BYTES` | How much archived WAL each member keeps on its data volume, the oldest dropped first | `2147483648` (2 GB) |
 | `BACKUP_ENABLED` | Enable periodic `pg_dumpall` logical backups (taken only on the healthy primary). | `false` |
 | `BACKUP_INTERVAL_SECONDS` | How often a backup is attempted. Minimum 60. | `86400` (daily) |
@@ -357,7 +355,7 @@ failover) or three or more.
 A bigger disk, a new name or new placement is a new Flux app. The new app copies the running one
 and follows it, then takes over at a moment you choose, losing no acknowledged write:
 
-1. Register the new app on the same image release, with the old app's `SSL_PASSPHRASE`,
+1. Register the new app on the same image release, with the old app's `TLS_CA_SECRET`,
    `POSTGRES_SUPERUSER_PASSWORD` and `POSTGRES_REPLICATION_PASSWORD` unchanged, and
    `MOVE_FROM=<old app>` and `MOVE_FROM_PORTS=<pg>,<patroni api>,<etcd client>` (the old app's
    published ports). One member copies the old app's primary; the others clone from it; it then
@@ -427,7 +425,7 @@ paused past its deadline is stopped within milliseconds of waking. Where no such
 clock runs on (arm64, some hypervisors), and as a second line everywhere, a
 member that runs as primary and finds another holding the leader key on a newer
 timeline of the same database stops its PostgreSQL (`flux-agent proxy`, every
-`PROXY_HEALTH_INTERVAL_SECONDS`, 3 by default). A member that does not answer never causes it.
+`PROXY_PRIMARY_LOOKUP_INTERVAL_SECONDS`, 3 by default). A member that does not answer never causes it.
 Between waking and the stop, a client connected to PostgreSQL directly can still
 be answered.
 
@@ -531,7 +529,7 @@ Each node runs a lightweight TCP proxy on **port 5433** that automatically route
 App → any-node:5433 (proxy) → discovers primary via Patroni API → forwards to primary:5432
 ```
 
-The proxy asks every member's Patroni every `PROXY_HEALTH_INTERVAL_SECONDS` (default 3 s) whether it leads, each on its own, and routes on their latest answers. An answer counts at once: after a failover new connections go to the new primary, and connections to the old one are closed. A member that does not answer in time keeps its last answer for 10 seconds, so a slow or lossy link does not interrupt connections. With no answer from most members the proxy routes nowhere.
+The proxy asks every member's Patroni every `PROXY_PRIMARY_LOOKUP_INTERVAL_SECONDS` (default 3 s) whether it leads, each on its own, and routes on their latest answers. An answer counts at once: after a failover new connections go to the new primary, and connections to the old one are closed. A member that does not answer in time keeps its last answer for 10 seconds, so a slow or lossy link does not interrupt connections. With no answer from most members the proxy routes nowhere.
 
 #### Connection Strings
 
@@ -583,7 +581,7 @@ postgresql://postgres:[PASSWORD]@localhost:[HOST_POSTGRES_PORT]/[POSTGRES_DB]
 ### Who may log in
 
 With `CLIENT_ACCESS=members` an address outside the cluster is refused, with the right password too, unless `CLIENT_ADDRESSES` lists it or, with
-`SSL_ENABLED=true`, it shows a certificate of the cluster's CA. From another node only TLS is accepted. Before you set it on a cluster that runs
+`TLS_ENABLED=true`, it shows a certificate of the cluster's CA. From another node only TLS is accepted. Before you set it on a cluster that runs
 with `any`, look for `CLIENT_ACCESS=members would refuse it` in the members' logs: each line names an address that relies on `any`. It is
 repeated once an hour while the login is seen, and kept in etcd under `/flux-pg/<scope>/outside_logins/`: `<member>` holds what came to that member's
 PostgreSQL port, `<member>/proxy` what came to its proxy. Rules of your own in Patroni's `pg_hba` are kept.
@@ -594,13 +592,13 @@ Passwords are stored as SCRAM. `postgres`, `replicator` and an `admin` that stil
 primary starts on this release; a role of your own keeps its form until its password is set again, and logs in either way. A client needs a
 driver with SCRAM (libpq 10 or later).
 
-With `SSL_ENABLED=true` a connection through a member's proxy is encrypted from that node to the primary's: by the client's own TLS, end to end, or
+With `TLS_ENABLED=true` a connection through a member's proxy is encrypted from that node to the primary's: by the client's own TLS, end to end, or
 by the proxy when the client uses none. The proxy accepts only a primary with a certificate of the cluster's CA.
 
 ### Patroni REST API
 
 Each member serves Patroni's REST API on port 8008, over TLS when
-`SSL_ENABLED=true`. Reads (`GET /cluster`, `GET /patroni`, `GET /health`) are
+`TLS_ENABLED=true`. Reads (`GET /cluster`, `GET /patroni`, `GET /health`) are
 open. Writes (restart, reinitialize, switchover, failover, config, failsafe)
 require a client certificate from the cluster's CA once every running member
 runs this release; while a running member is on an older image, or with TLS

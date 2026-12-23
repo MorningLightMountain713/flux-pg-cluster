@@ -30,7 +30,7 @@ func TestLegacyReplacementRequiresTheClusterCA(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := testkit.BootstrapTestConfig()
-	cfg.SSLEnabled = true
+	cfg.TLSEnabled = true
 	_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
 	cfg.HostPatroniAPIPort, _ = strconv.Atoi(port)
 	caPath := filepath.Join(t.TempDir(), "ca.pem")
@@ -182,7 +182,7 @@ func TestReplacementLearningPersistsWithoutDeploymentPin(t *testing.T) {
 	if err != nil || id != testkit.TestSystemID || restarted.ExpectedSystemID != "" {
 		t.Fatalf("restart without ENV: id=%q err=%v", id, err)
 	}
-	if err := RestoreReplacementIdentity(restarted, marker); err != nil || restarted.ClusterSeedIPs != "10.0.0.1" {
+	if err := RestoreReplacementIdentity(restarted, marker); err != nil || restarted.KnownMemberAddresses != "10.0.0.1" {
 		t.Fatalf("remembered peer discovery: %v", err)
 	}
 }

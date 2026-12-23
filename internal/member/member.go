@@ -23,7 +23,7 @@ func Load() (*config.Config, error) {
 // EtcdTLS are etcdctl's options for the cluster's certificates; none when the
 // cluster runs without TLS.
 func EtcdTLS(cfg *config.Config) []string {
-	if !cfg.SSLEnabled {
+	if !cfg.TLSEnabled {
 		return nil
 	}
 	return []string{"--cert=" + paths.EtcdClientCert, "--key=" + paths.EtcdClientKey, "--cacert=" + paths.ClusterCA}
@@ -42,11 +42,11 @@ func EtcdAt(cfg *config.Config, host string, port int) *etcdmgr.Client {
 
 // Patroni reaches Patroni's REST API on the container's port: this member's.
 func Patroni(cfg *config.Config) *patroni.Client {
-	return patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	return patroni.New(cfg.TLSEnabled, cfg.PatroniAPIPort)
 }
 
 // PeerPatroni reaches Patroni's REST API on the published port, where the
 // other members answer.
 func PeerPatroni(cfg *config.Config) *patroni.Client {
-	return patroni.New(cfg.SSLEnabled, cfg.HostPatroniAPIPort)
+	return patroni.New(cfg.TLSEnabled, cfg.HostPatroniAPIPort)
 }

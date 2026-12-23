@@ -42,10 +42,10 @@ func formerCase(edit func(cfg *config.Config, nodes map[string]*peerIdentityResu
 		edit(cfg, nodes)
 	}
 	var results []peerIdentityResult
-	for _, ip := range member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName) {
+	for _, ip := range member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName) {
 		results = append(results, *nodes[ip])
 	}
-	return evaluateRecoveryAuthority(cfg, nodes[cfg.MyIP].Identity, results)
+	return evaluateRecoveryAuthority(cfg, nodes[cfg.MemberAddress].Identity, results)
 }
 
 func TestARecoveryDoesNotWaitForAReplacedMember(t *testing.T) {
@@ -209,7 +209,7 @@ for a in "$@"; do case $a in --endpoints=*) echo "${a#--endpoints=}";; esac; don
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cfg, dir := testkit.BootstrapTestConfig(), t.TempDir()
-			cfg.MyIP, cfg.ExpectedSystemID = me, testkit.TestSystemID
+			cfg.MemberAddress, cfg.ExpectedSystemID = me, testkit.TestSystemID
 			cfg.PatroniAPIPort = servePatroni(t, c.mine)
 			cfg.HostPatroniAPIPort = servePatroni(t, []*patroni.NodeInfo{c.theirs})
 			writeTestHistory(t, dir, cfg, []string{me, other, replaced})

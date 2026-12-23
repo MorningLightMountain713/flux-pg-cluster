@@ -78,8 +78,8 @@ func startEtcd(t *testing.T, etcd string, retention string) string {
 	ports := freePorts(t, 2)
 	client, peer := ports[0], ports[1]
 	cfg := &config.Config{
-		MyName:                      "node-test",
-		MyIP:                        "127.0.0.1",
+		MemberName:                  "node-test",
+		MemberAddress:               "127.0.0.1",
 		EtcdClientPort:              client,
 		HostEtcdClientPort:          client,
 		EtcdPeerPort:                peer,

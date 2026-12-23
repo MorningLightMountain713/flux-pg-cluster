@@ -60,14 +60,14 @@ func WritePeerCABundle(out string, cas ...string) error {
 func RunCertsScript(script string, cfg *config.Config, appName, certDir string) error {
 	cmd := exec.Command(script)
 	cmd.Env = append(os.Environ(),
-		"SSL_PASSPHRASE="+cfg.SSLPassphrase,
-		"SSL_CERT_VALIDITY_DAYS="+strconv.Itoa(cfg.SSLCertValidityDays),
+		"TLS_CA_SECRET="+cfg.TLSCASecret,
+		"TLS_CERT_VALIDITY_DAYS="+strconv.Itoa(cfg.TLSCertValidityDays),
 		"APP_NAME="+appName,
 		"CERT_DIR="+certDir,
-		"MY_IP="+cfg.MyIP,
+		"MEMBER_ADDRESS="+cfg.MemberAddress,
 		// The members name the server certificates; only init has discovered
 		// ClusterIPs, the agent's later runs read them from ETCD_HOSTS.
-		"CLUSTER_IPS="+strings.Join(UnionIPs(cfg.ClusterIPs, CandidateIPs(cfg), []string{cfg.MyIP}), " "),
+		"CLUSTER_IPS="+strings.Join(UnionIPs(cfg.ClusterIPs, CandidateIPs(cfg), []string{cfg.MemberAddress}), " "),
 	)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

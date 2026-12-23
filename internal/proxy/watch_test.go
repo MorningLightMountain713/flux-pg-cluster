@@ -61,7 +61,7 @@ func TestTheProxyRoutesOnTheLatestAnswers(t *testing.T) {
 func watching() *proxyWatch {
 	var target atomic.Value
 	target.Store("")
-	return newProxyWatch(&config.Config{ProxyHealthInterval: 3}, &target, &proxySessions{connections: map[net.Conn]string{}})
+	return newProxyWatch(&config.Config{ProxyPrimaryLookupInterval: 3}, &target, &proxySessions{connections: map[net.Conn]string{}})
 }
 
 func TestWhatAnAnswerChanges(t *testing.T) {
@@ -112,7 +112,7 @@ func TestASlowMemberStillAnswers(t *testing.T) {
 	defer srv.Close()
 	host, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "https://"))
 	n, _ := strconv.Atoi(port)
-	cfg := &config.Config{SSLEnabled: true, HostPatroniAPIPort: n}
+	cfg := &config.Config{TLSEnabled: true, HostPatroniAPIPort: n}
 	before := time.Now()
 	a, err := askMember(context.Background(), cfg, host)
 	if err != nil || !a.leads || a.info.Timeline != 7 || a.info.DatabaseSystemIdentifier != "db" {

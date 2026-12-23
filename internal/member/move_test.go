@@ -10,7 +10,7 @@ import (
 )
 
 func TestTheSourceIsReachedOnItsPortTrustingItsCA(t *testing.T) {
-	cfg := &config.Config{SSLEnabled: true}
+	cfg := &config.Config{TLSEnabled: true}
 	conn := sourceConnString(cfg, config.MoveSource{App: "source", PGPort: 31000}, "192.0.2.1")
 	for _, want := range []string{"host=192.0.2.1 ", "port=31000 ", "sslmode=verify-ca", "sslrootcert=" + paths.SourceCerts + "/ca/ca.crt"} {
 		if !strings.Contains(conn, want) {

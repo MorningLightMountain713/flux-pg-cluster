@@ -69,8 +69,8 @@ func VoterIPs(members []etcdmgr.Member) []string {
 }
 
 // OtherIPsFromInitialCluster parses "name=URL,name=URL" and returns the IPs of
-// members whose name is NOT myName.
-func OtherIPsFromInitialCluster(initial, myName string) []string {
+// members whose name is not memberName.
+func OtherIPsFromInitialCluster(initial, memberName string) []string {
 	var out []string
 	for _, part := range strings.Split(initial, ",") {
 		part = strings.TrimSpace(part)
@@ -78,7 +78,7 @@ func OtherIPsFromInitialCluster(initial, myName string) []string {
 		if !ok {
 			continue
 		}
-		if name == myName {
+		if name == memberName {
 			continue
 		}
 		ip := ExtractHostFromURL(url)
@@ -109,7 +109,7 @@ func NodeNameFromIP(ip string) string {
 func PatroniProbeTarget(cfg *config.Config, ip string) (host string, port int) {
 	host = ip
 	port = cfg.HostPatroniAPIPort
-	if cfg.MyIP != "" && ip == cfg.MyIP {
+	if cfg.MemberAddress != "" && ip == cfg.MemberAddress {
 		host = "127.0.0.1"
 		port = cfg.PatroniAPIPort
 	}
@@ -141,7 +141,7 @@ func DiscoverClusterIPs(cfg *config.Config) ([]string, error) {
 // DiscoverAppIPs reads appName's member addresses from the Flux API.
 func DiscoverAppIPs(cfg *config.Config, appName string) ([]string, error) {
 	// Retry with backoff: at container start the Flux API container may not
-	// yet be accepting connections. Without this retry we fall back to MY_IP
+	// yet be accepting connections. Without this retry we fall back to MEMBER_ADDRESS
 	// only, causing a 1-node etcd bootstrap that fights with co-booting peers.
 	c := fluxapi.New(cfg.FluxAPIURL)
 	var lastErr error

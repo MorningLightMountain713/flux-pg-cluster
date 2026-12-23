@@ -11,11 +11,11 @@ import (
 )
 
 // A cluster runs only from an encrypted (enterprise) specification: the
-// specification carries the database passwords and SSL_PASSPHRASE, from which
+// specification carries the database passwords and TLS_CA_SECRET, from which
 // every key and certificate of the cluster, its CA's included, is derived. A
 // public specification gives anyone the database and every member's identity.
 
-var ErrPublicSpec = errors.New("the app's specification is public: its passwords and SSL_PASSPHRASE, " +
+var ErrPublicSpec = errors.New("the app's specification is public: its passwords and TLS_CA_SECRET, " +
 	"from which every certificate of the cluster is derived, are readable by anyone; " +
 	"deploy it as an enterprise (encrypted) app")
 

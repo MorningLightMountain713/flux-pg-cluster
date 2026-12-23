@@ -29,7 +29,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proxy"
 )
 
-// RunDaemon is the agent's loop: every UPDATE_INTERVAL_SECONDS one cycle, which
+// RunDaemon is the agent's loop: every RECONCILE_INTERVAL_SECONDS one cycle, which
 // keeps the member's etcd, Patroni and PostgreSQL in line with where Flux
 // places the app and with what the members agree on.
 func RunDaemon(args []string) {
@@ -40,12 +40,12 @@ func RunDaemon(args []string) {
 	if err != nil {
 		pkglog.Fatalf("cannot load %s: %v", config.ClusterEnvFile, err)
 	}
-	pkglog.Infof("MY_NAME=%s MY_IP=%s SSL=%v UPDATE_INTERVAL=%ds STABILITY=%d",
-		cfg.MyName, cfg.MyIP, cfg.SSLEnabled, cfg.UpdateIntervalSeconds, cfg.DesiredStateStabilityCycles)
+	pkglog.Infof("MEMBER_NAME=%s MEMBER_ADDRESS=%s SSL=%v UPDATE_INTERVAL=%ds STABILITY=%d",
+		cfg.MemberName, cfg.MemberAddress, cfg.TLSEnabled, cfg.ReconcileIntervalSeconds, cfg.MemberListStableCycles)
 
 	a := &agent{cfg: cfg, flux: fluxapi.New(cfg.FluxAPIURL), marks: containerMarks(),
-		forceNewClusterEvery: config.ForceNewClusterCooldownSeconds(),
-		placement:            &placement.PlacementState{}, links: &placement.SharedLinks{}, moveInit: &move.InitObservation{}}
+		newClusterHintEvery: config.EtcdNewClusterHintIntervalSeconds(),
+		placement:           &placement.PlacementState{}, links: &placement.SharedLinks{}, moveInit: &move.InitObservation{}}
 
 	go placement.WatchMemberLinks(cfg, a.links)
 	go access.WatchOutsideLogins()
@@ -53,8 +53,8 @@ func RunDaemon(args []string) {
 	for {
 		pkglog.Section(fmt.Sprintf("CLUSTER UPDATE CYCLE - %s", time.Now().Format(time.RFC3339)))
 		a.runCycle()
-		pkglog.Infof("sleeping for %d seconds", cfg.UpdateIntervalSeconds)
-		time.Sleep(time.Duration(cfg.UpdateIntervalSeconds) * time.Second)
+		pkglog.Infof("sleeping for %d seconds", cfg.ReconcileIntervalSeconds)
+		time.Sleep(time.Duration(cfg.ReconcileIntervalSeconds) * time.Second)
 	}
 }
 
@@ -93,7 +93,7 @@ func updateStateTracker(file, desired string, threshold int) (bool, int) {
 	return count >= threshold, count
 }
 
-func shouldFNFNow(cooldownFile string, cooldownSecs int) bool {
+func newClusterHintDue(cooldownFile string, cooldownSecs int) bool {
 	if cooldownSecs <= 0 {
 		return true
 	}
@@ -111,7 +111,7 @@ func shouldFNFNow(cooldownFile string, cooldownSecs int) bool {
 }
 
 func triggerForceNewCluster(cfg *config.Config, sslOpts []string, systemID, flagFile, cooldownFile, noQuorumFile string) {
-	if !cfg.DeadClusterRecovery || member.AnyDCSQuorum(cfg) {
+	if !cfg.RebuildEtcdAroundKeptData || member.AnyDCSQuorum(cfg) {
 		pkglog.Infof("control-plane rebuild cancelled: recovery disabled or quorum has returned")
 		return
 	}
@@ -236,7 +236,7 @@ func checkPatroniSystemID(cfg *config.Config, ec *etcdmgr.Client) {
 		host, port := member.PatroniProbeTarget(cfg, ip)
 		client := pc
 		if port == cfg.PatroniAPIPort {
-			client = patroni.New(cfg.SSLEnabled, port)
+			client = patroni.New(cfg.TLSEnabled, port)
 		}
 		info, err := client.GetInfo(ctx, host)
 		if client != pc {
@@ -266,12 +266,12 @@ func (c *cycle) handleEtcdUnreachable() {
 	}
 	count++
 	_ = os.WriteFile(c.marks.Unavailable, []byte(strconv.Itoa(count)), 0o644)
-	pkglog.Infof("etcd unavailable counter: %d/%d", count, c.cfg.EtcdUnavailableRecoveryCycles)
+	pkglog.Infof("etcd unavailable counter: %d/%d", count, c.cfg.EtcdUnreachableCyclesBeforeRecovery)
 
 	// Check peer evidence to decide action
 	reachable, knowUs, dontKnowUs := 0, 0, 0
 	for _, ip := range member.CandidateIPs(c.cfg) {
-		if ip == c.cfg.MyIP {
+		if ip == c.cfg.MemberAddress {
 			continue
 		}
 		endpoint := fmt.Sprintf("%s://%s:%d", c.cfg.EtcdProtocol(), ip, c.cfg.HostEtcdClientPort)
@@ -283,7 +283,7 @@ func (c *cycle) handleEtcdUnreachable() {
 			continue
 		}
 		reachable++
-		if etcdmgr.FindByName(members, c.cfg.MyName) != nil {
+		if etcdmgr.FindByName(members, c.cfg.MemberName) != nil {
 			knowUs++
 		} else {
 			dontKnowUs++
@@ -295,12 +295,12 @@ func (c *cycle) handleEtcdUnreachable() {
 	// working endpoint. Recover only after the Flux membership is stable and
 	// every authenticated identity endpoint agrees on a safe authority. This
 	// blocks force-new during partitions and ambiguous multi-primary states.
-	if count >= c.cfg.EtcdUnavailableRecoveryCycles && c.stable && c.cfg.DeadClusterRecovery && reachable == 0 {
+	if count >= c.cfg.EtcdUnreachableCyclesBeforeRecovery && c.stable && c.cfg.RebuildEtcdAroundKeptData && reachable == 0 {
 		authority, safe, reason := identity.ConfirmRecoveryAuthorityWithPeers(c.cfg)
 		if !safe {
 			pkglog.Errorf("AUTOMATIC DEAD-CLUSTER RECOVERY BLOCKED: %s", reason)
-		} else if authority.IP == c.cfg.MyIP {
-			if shouldFNFNow(c.marks.ForceNewClusterLast, c.forceNewClusterEvery) {
+		} else if authority.IP == c.cfg.MemberAddress {
+			if newClusterHintDue(c.marks.ForceNewClusterLast, c.newClusterHintEvery) {
 				pkglog.Warnf("automatic dead-cluster recovery authorized: %s", reason)
 				triggerForceNewCluster(c.cfg, member.EtcdTLS(c.cfg), authority.SystemID,
 					c.marks.ForceNewCluster, c.marks.ForceNewClusterLast, c.marks.NoQuorum)
@@ -317,7 +317,7 @@ func (c *cycle) handleEtcdUnreachable() {
 		}
 	}
 
-	if count >= c.cfg.EtcdUnavailableRecoveryCycles && reachable > 0 {
+	if count >= c.cfg.EtcdUnreachableCyclesBeforeRecovery && reachable > 0 {
 		if dontKnowUs > knowUs {
 			if !member.EtcdRestartCooldownExpired() {
 				return
@@ -364,7 +364,7 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 		return err
 	}
 	access.UpdatePatroniYAMLMembers(paths.PatroniConfig, cfg.PatroniEtcdHosts,
-		access.PatroniRESTAccess(cfg.SSLEnabled && access.RESTClientCertEnforced(), newHosts))
+		access.PatroniRESTAccess(cfg.TLSEnabled && access.RESTClientCertEnforced(), newHosts))
 	return nil
 }
 
@@ -386,6 +386,6 @@ func recordVoters(cfg *config.Config, members []etcdmgr.Member) {
 	}
 	if reload {
 		access.UpdatePatroniYAMLMembers(paths.PatroniConfig, hosts,
-			access.PatroniRESTAccess(cfg.SSLEnabled && access.RESTClientCertEnforced(), cfg.EtcdHosts))
+			access.PatroniRESTAccess(cfg.TLSEnabled && access.RESTClientCertEnforced(), cfg.EtcdHosts))
 	}
 }

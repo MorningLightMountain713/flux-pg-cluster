@@ -287,7 +287,7 @@ class ClusterManager:
         for key in unset_env:
             env.pop(key, None)
         env.update(env_overrides or {})
-        env["MY_IP"] = cfg.ip
+        env["MEMBER_ADDRESS"] = cfg.ip
 
         try:
             stale = self.docker_client.containers.get(cfg.container_name)
@@ -306,7 +306,7 @@ class ClusterManager:
         # Disconnect from the default bridge network before starting so that
         # `hostname -i` inside the container returns only the cluster network IP.
         # Without this, Docker attaches the bridge first and hostname -i returns
-        # the bridge IP (172.17.0.x) as MY_IP, causing wrong etcd peer URLs.
+        # the bridge IP (172.17.0.x) as MEMBER_ADDRESS, causing wrong etcd peer URLs.
         try:
             bridge = self.docker_client.networks.get("bridge")
             bridge.disconnect(container)

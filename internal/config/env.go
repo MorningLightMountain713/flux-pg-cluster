@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"strconv"
 	"strings"
 
@@ -9,7 +8,7 @@ import (
 )
 
 func envBoolOr(key string, def bool) bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	v := strings.ToLower(strings.TrimSpace(value(key)))
 	if v == "" {
 		return def
 	}
@@ -17,14 +16,14 @@ func envBoolOr(key string, def bool) bool {
 }
 
 func envStrOr(key, def string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+	if v := strings.TrimSpace(value(key)); v != "" {
 		return v
 	}
 	return def
 }
 
 func envInt64Or(key string, def int64) int64 {
-	v := strings.TrimSpace(os.Getenv(key))
+	v := strings.TrimSpace(value(key))
 	if v == "" {
 		return def
 	}
@@ -36,7 +35,7 @@ func envInt64Or(key string, def int64) int64 {
 }
 
 func envIntOr(key string, def int) int {
-	v := os.Getenv(key)
+	v := value(key)
 	if v == "" {
 		return def
 	}
@@ -48,9 +47,9 @@ func envIntOr(key string, def int) int {
 }
 
 // InEnvironment says whether the environment this program was started with
-// has the setting name, whatever its value.
+// has the setting name, under that name or a former one, whatever its value.
 func InEnvironment(name string) bool {
-	_, has := os.LookupEnv(name)
+	_, has := lookup(name)
 	return has
 }
 
@@ -77,32 +76,34 @@ func BackupMaxTotalBytes() int64 { return envInt64Or("BACKUP_MAX_TOTAL_BYTES", 0
 // WALArchiveMaxBytes is WAL_ARCHIVE_MAX_BYTES: the most the WAL archive may take.
 func WALArchiveMaxBytes() int64 { return envInt64Or("WAL_ARCHIVE_MAX_BYTES", 2<<30) }
 
-// ForceNewClusterCooldownSeconds is FNF_COOLDOWN_SECS: the least time between
+// EtcdNewClusterHintIntervalSeconds is ETCD_NEW_CLUSTER_HINT_INTERVAL_SECONDS: the least time between
 // two hints to form a new etcd cluster.
-func ForceNewClusterCooldownSeconds() int { return envIntOr("FNF_COOLDOWN_SECS", 300) }
+func EtcdNewClusterHintIntervalSeconds() int {
+	return envIntOr("ETCD_NEW_CLUSTER_HINT_INTERVAL_SECONDS", 300)
+}
 
 // PostgresMajor is POSTGRES_MAJOR: the major the owner asks for, "" for none.
-func PostgresMajor() string { return strings.TrimSpace(os.Getenv("POSTGRES_MAJOR")) }
+func PostgresMajor() string { return strings.TrimSpace(value("POSTGRES_MAJOR")) }
 
 // DefaultPostgresMajor is DEFAULT_POSTGRES_MAJOR: the image's major for a new
 // cluster whose owner names none.
-func DefaultPostgresMajor() string { return strings.TrimSpace(os.Getenv("DEFAULT_POSTGRES_MAJOR")) }
+func DefaultPostgresMajor() string { return strings.TrimSpace(value("DEFAULT_POSTGRES_MAJOR")) }
 
 // OldestNewClusterMajor is OLDEST_NEW_CLUSTER_MAJOR: the oldest major the
 // image creates a new cluster on.
-func OldestNewClusterMajor() string { return strings.TrimSpace(os.Getenv("OLDEST_NEW_CLUSTER_MAJOR")) }
+func OldestNewClusterMajor() string { return strings.TrimSpace(value("OLDEST_NEW_CLUSTER_MAJOR")) }
 
-// PlacementRecovery is FLUX_PLACEMENT_RECOVERY: whether the placement guard
+// ReplaceLostMajority is REPLACE_LOST_MAJORITY: whether the placement guard
 // may bring a cluster back by itself.
-func PlacementRecovery() bool {
-	enabled, _ := strconv.ParseBool(os.Getenv("FLUX_PLACEMENT_RECOVERY"))
+func ReplaceLostMajority() bool {
+	enabled, _ := strconv.ParseBool(value("REPLACE_LOST_MAJORITY"))
 	return enabled
 }
 
 // GivenAppName is APP_NAME as the container was started with it, "" when the
 // deployment sets none and the name comes from Flux.
-func GivenAppName() string { return os.Getenv("APP_NAME") }
+func GivenAppName() string { return value("APP_NAME") }
 
-// GivenMyIP is MY_IP as the container was started with it, "" when the
+// GivenMemberAddress is MEMBER_ADDRESS as the container was started with it, "" when the
 // deployment sets none and the address is looked up.
-func GivenMyIP() string { return strings.TrimSpace(os.Getenv("MY_IP")) }
+func GivenMemberAddress() string { return strings.TrimSpace(value("MEMBER_ADDRESS")) }

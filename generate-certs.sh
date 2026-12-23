@@ -7,7 +7,7 @@ set -e
 # CERT_DIR and APP_NAME name whose certificates these are: a move's source is
 # derived into its own directory from the same passphrase.
 CERT_DIR="${CERT_DIR:-/etc/ssl/cluster}"
-CERT_VALIDITY_DAYS=${SSL_CERT_VALIDITY_DAYS:-3650}
+CERT_VALIDITY_DAYS=${TLS_CERT_VALIDITY_DAYS:-3650}
 
 echo "=============================================================================="
 echo "SSL CERTIFICATE GENERATION"
@@ -17,8 +17,8 @@ echo "Certificate validity: $CERT_VALIDITY_DAYS days"
 echo "Time: $(date)"
 
 # Validate required environment variables
-if [ -z "$SSL_PASSPHRASE" ]; then
-    echo "ERROR: SSL_PASSPHRASE environment variable is required"
+if [ -z "$TLS_CA_SECRET" ]; then
+    echo "ERROR: TLS_CA_SECRET environment variable is required"
     exit 1
 fi
 
@@ -32,13 +32,13 @@ if [ -z "$CLUSTER_IPS" ]; then
     exit 1
 fi
 
-if [ -z "$MY_IP" ]; then
-    echo "ERROR: MY_IP environment variable is required"
+if [ -z "$MEMBER_ADDRESS" ]; then
+    echo "ERROR: MEMBER_ADDRESS environment variable is required"
     exit 1
 fi
 
 echo "Cluster name: $APP_NAME"
-echo "Node IP: $MY_IP"
+echo "Node IP: $MEMBER_ADDRESS"
 echo "Cluster IPs: $CLUSTER_IPS"
 
 # Create certificate directories
@@ -52,7 +52,7 @@ mkdir -p "$CERT_DIR"/{ca,etcd,postgres,patroni}
 generate_deterministic_key() {
     local service=$1
     local keyfile=$2
-    local seed="${SSL_PASSPHRASE}-${service}-${APP_NAME}"
+    local seed="${TLS_CA_SECRET}-${service}-${APP_NAME}"
     local seed_hex
     seed_hex=$(echo -n "$seed" | openssl dgst -sha256 | awk '{print $2}')
     if [ ${#seed_hex} -ne 64 ]; then
@@ -94,8 +94,8 @@ create_csr() {
     # Always include this node's own IP — it may not be in CLUSTER_IPS if the node
     # restarted while temporarily absent from the Flux API (e.g. rolling replacement).
     # Without its own IP in the SAN, peers reject TLS connections to this node.
-    if ! echo "$ip_sans" | grep -qF "IP:${MY_IP}"; then
-        ip_sans="${ip_sans},IP:${MY_IP}"
+    if ! echo "$ip_sans" | grep -qF "IP:${MEMBER_ADDRESS}"; then
+        ip_sans="${ip_sans},IP:${MEMBER_ADDRESS}"
     fi
 
     # Add common localhost addresses
@@ -136,8 +136,8 @@ sign_certificate() {
 
     # Always include this node's own IP — it may not be in CLUSTER_IPS if the node
     # restarted while temporarily absent from the Flux API (e.g. rolling replacement).
-    if ! echo "$ip_sans" | grep -qF "IP:${MY_IP}"; then
-        ip_sans="${ip_sans},IP:${MY_IP}"
+    if ! echo "$ip_sans" | grep -qF "IP:${MEMBER_ADDRESS}"; then
+        ip_sans="${ip_sans},IP:${MEMBER_ADDRESS}"
     fi
 
     # Add common localhost addresses
@@ -149,7 +149,7 @@ sign_certificate() {
     export SOURCE_DATE_EPOCH=1672531200  # 2023-01-01 00:00:00 UTC
 
     # Create deterministic serial number from service name and seed
-    local serial_seed="${SSL_PASSPHRASE}-${csrfile##*/}-${APP_NAME}"
+    local serial_seed="${TLS_CA_SECRET}-${csrfile##*/}-${APP_NAME}"
     local serial_hex=$(echo -n "$serial_seed" | sha256sum | cut -d' ' -f1 | head -c 16)
     # Use the hex value directly as serial number - OpenSSL accepts hex with 0x prefix
     local serial_number="0x$serial_hex"
@@ -208,7 +208,7 @@ EOL
         echo "certtool CA certificate generation failed, falling back to OpenSSL"
 
         # Fallback to OpenSSL
-        ca_serial_seed="${SSL_PASSPHRASE}-ca-${APP_NAME}"
+        ca_serial_seed="${TLS_CA_SECRET}-ca-${APP_NAME}"
         ca_serial_hex=$(echo -n "$ca_serial_seed" | sha256sum | cut -d' ' -f1 | head -c 16)
         ca_serial_number="0x$ca_serial_hex"
 
@@ -227,7 +227,7 @@ else
     echo "certtool not available, using OpenSSL for CA certificate generation"
 
     # Create deterministic serial number for CA
-    ca_serial_seed="${SSL_PASSPHRASE}-ca-${APP_NAME}"
+    ca_serial_seed="${TLS_CA_SECRET}-ca-${APP_NAME}"
     ca_serial_hex=$(echo -n "$ca_serial_seed" | sha256sum | cut -d' ' -f1 | head -c 16)
     ca_serial_number="0x$ca_serial_hex"
 

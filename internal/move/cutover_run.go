@@ -34,7 +34,7 @@ const (
 // sourceEtcdSSLOpts reaches the source's etcd with the client certificate
 // derived from the shared passphrase and the source's name.
 func sourceEtcdSSLOpts(cfg *config.Config) []string {
-	if !cfg.SSLEnabled {
+	if !cfg.TLSEnabled {
 		return nil
 	}
 	return []string{"--cert=" + paths.SourceCerts + "/etcd/client.crt", "--key=" + paths.SourceCerts + "/etcd/client.key",

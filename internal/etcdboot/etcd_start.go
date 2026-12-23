@@ -52,10 +52,10 @@ func RunEtcdStart(args []string) {
 		pkglog.Fatalf("cannot read %s: %v", config.ClusterEnvFile, err)
 	}
 
-	pkglog.Infof("NAME=%s SSL=%v INITIAL_CLUSTER=%s", cfg.MyName, cfg.SSLEnabled, cfg.EtcdInitialCluster)
+	pkglog.Infof("NAME=%s SSL=%v INITIAL_CLUSTER=%s", cfg.MemberName, cfg.TLSEnabled, cfg.EtcdInitialCluster)
 
 	s := &etcdStart{cfg: cfg, dataDir: paths.EtcdData, hint: paths.ForceNewCluster, token: "postgres-cluster-token",
-		otherIPs: member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)}
+		otherIPs: member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName)}
 	s.forceRejoin = !identity.EtcdHasLocalState(s.dataDir)
 	s.dataPresent = identity.EtcdHasLocalState(s.dataDir)
 
@@ -114,7 +114,7 @@ func (s *etcdStart) settleExistingData() {
 			if identityErr != nil {
 				pkglog.Fatalf("refusing etcd convergence: %v", identityErr)
 			}
-			if etcdmgr.FindByName(members, cfg.MyName) != nil {
+			if etcdmgr.FindByName(members, cfg.MemberName) != nil {
 				pkglog.Infof("peer %s knows about us", ip)
 				peerKnowsUs = true
 			} else {
@@ -144,7 +144,7 @@ func (s *etcdStart) settleExistingData() {
 // also keeps it from being applied later, should a peer come back meanwhile.
 func (s *etcdStart) formOnHintWithoutData() {
 	cfg := s.cfg
-	if !cfg.DeadClusterRecovery || !files.DirExists(filepath.Join(pgdata.DataDir(), "global")) {
+	if !cfg.RebuildEtcdAroundKeptData || !files.DirExists(filepath.Join(pgdata.DataDir(), "global")) {
 		return
 	}
 	state, hinted := consumeEmptyDCSRecoveryHint(cfg, s.dataDir, s.hint, decideBootstrap)
@@ -194,7 +194,7 @@ func (s *etcdStart) joinOrForm() {
 	cfg := s.cfg
 	pkglog.Infof("no data directory — attempting to join existing cluster")
 	candidate := bootstrapCandidate(cfg.EtcdInitialCluster)
-	isCandidate := cfg.MyName == candidate
+	isCandidate := cfg.MemberName == candidate
 	maxRetries := cfg.EtcdJoinMaxRetries
 	if !isCandidate && maxRetries < 60 {
 		maxRetries = 60
@@ -218,7 +218,7 @@ func (s *etcdStart) joinOrForm() {
 		pkglog.Errorf("rejoin was forced after archive but no peer reachable — refusing unsafe bootstrap")
 		os.Exit(1)
 	case giveUpAsNonCandidate:
-		pkglog.Errorf("non-candidate %s could not reach any peer after %d attempts — exiting (supervisor will retry)", cfg.MyName, maxRetries)
+		pkglog.Errorf("non-candidate %s could not reach any peer after %d attempts — exiting (supervisor will retry)", cfg.MemberName, maxRetries)
 		os.Exit(1)
 	}
 	state = decideBootstrap(cfg, s.dataDir)
@@ -250,11 +250,11 @@ func (s *etcdStart) forceNewOnHint() bool {
 		return false
 	}
 	_ = os.Remove(s.hint)
-	if !cfg.DeadClusterRecovery {
-		pkglog.Fatalf("force-new-cluster blocked: DEAD_CLUSTER_RECOVERY=false")
+	if !cfg.RebuildEtcdAroundKeptData {
+		pkglog.Fatalf("force-new-cluster blocked: REBUILD_ETCD_AROUND_KEPT_DATA=false")
 	}
 	authority, safe, reason := identity.ConfirmRecoveryAuthorityWithPeers(cfg)
-	if !safe || authority.IP != cfg.MyIP {
+	if !safe || authority.IP != cfg.MemberAddress {
 		pkglog.Fatalf("force-new-cluster blocked: %s", reason)
 	}
 	return s.dataPresent && !member.AnyDCSQuorum(cfg)
@@ -323,8 +323,8 @@ func consumeEmptyDCSRecoveryHint(cfg *config.Config, dataDir, flagFile string,
 }
 
 func configureSingleMemberBootstrap(cfg *config.Config) {
-	myPeerURL := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), cfg.MyIP, cfg.HostEtcdPeerPort)
-	cfg.EtcdInitialCluster = cfg.MyName + "=" + myPeerURL
+	memberPeerURL := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), cfg.MemberAddress, cfg.HostEtcdPeerPort)
+	cfg.EtcdInitialCluster = cfg.MemberName + "=" + memberPeerURL
 	pkglog.Infof("single-candidate bootstrap: ETCD_INITIAL_CLUSTER shrunk to %s", cfg.EtcdInitialCluster)
 }
 
@@ -342,7 +342,7 @@ func bootstrapRetryDelay(configuredSeconds int) time.Duration {
 // in dataDir: to recover one that lost its etcd, where the spec allows it, or to
 // start one that was created and has not run yet.
 func mayFormAroundData(cfg *config.Config, dataDir string) bool {
-	return cfg.DeadClusterRecovery || files.Exists(FirstCreationMarker(dataDir)) && identity.PostgresDurableRole(dataDir) == "primary"
+	return cfg.RebuildEtcdAroundKeptData || files.Exists(FirstCreationMarker(dataDir)) && identity.PostgresDurableRole(dataDir) == "primary"
 }
 
 func mayEvaluateBootstrap(isDeterministicCandidate, mayFormAroundData, hasPGData bool) bool {
@@ -373,10 +373,10 @@ func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, f
 		if err := loadClusterEnv(cfg); err != nil {
 			pkglog.Warnf("cannot refresh %s for peer discovery: %v", config.ClusterEnvFile, err)
 		} else {
-			otherIPs = member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)
+			otherIPs = member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName)
 		}
 		delay := time.Duration(cfg.EtcdJoinRetryDelaySeconds) * time.Second
-		peerURL := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), cfg.MyIP, cfg.HostEtcdPeerPort)
+		peerURL := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), cfg.MemberAddress, cfg.HostEtcdPeerPort)
 		pkglog.Infof("peer discovery attempt %d/%d", attempt, maxRetries)
 		for _, ip := range otherIPs {
 			endpoint := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdClientPort)
@@ -396,7 +396,7 @@ func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, f
 				continue
 			}
 
-			existing := etcdmgr.FindByName(members, cfg.MyName)
+			existing := etcdmgr.FindByName(members, cfg.MemberName)
 			if existing == nil {
 				existing = etcdmgr.FindByPeerURL(members, peerURL)
 			}
@@ -425,7 +425,7 @@ func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, f
 
 			pkglog.Infof("adding this node to the existing cluster as learner via %s", ip)
 			actx, acancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err = ec.MemberAddLearner(actx, cfg.MyName, peerURL)
+			err = ec.MemberAddLearner(actx, cfg.MemberName, peerURL)
 			acancel()
 			if err != nil {
 				if strings.Contains(err.Error(), "too many learner members") {
@@ -449,7 +449,7 @@ func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, f
 				pkglog.Warnf("read registered members: %v", listErr)
 				continue
 			}
-			rebuilt := rebuildInitialCluster(updated, cfg.MyName, peerURL)
+			rebuilt := rebuildInitialCluster(updated, cfg.MemberName, peerURL)
 			pkglog.Infof("successfully registered in existing cluster as learner")
 			return "existing", rebuilt, nil
 		}
@@ -469,7 +469,7 @@ func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, f
 // rebuildInitialCluster constructs an --initial-cluster value from the actual
 // registered members. For unstarted (no name) members, we assign our own name
 // if the peer URL matches ours; otherwise we skip them.
-func rebuildInitialCluster(members []etcdmgr.Member, myName, myPeerURL string) string {
+func rebuildInitialCluster(members []etcdmgr.Member, memberName, memberPeerURL string) string {
 	var parts []string
 	for _, m := range members {
 		if m.PeerURLs == "" {
@@ -477,8 +477,8 @@ func rebuildInitialCluster(members []etcdmgr.Member, myName, myPeerURL string) s
 		}
 		name := m.Name
 		if name == "" {
-			if m.PeerURLs == myPeerURL {
-				name = myName
+			if m.PeerURLs == memberPeerURL {
+				name = memberName
 			} else {
 				continue
 			}
@@ -499,7 +499,7 @@ func moveBootstrapBlocked(cfg *config.Config, mount, etcdDataDir string) string 
 		return "the data volume holds files"
 	case !identity.EtcdDataDirectoryIsFresh(etcdDataDir):
 		return "this member has etcd state"
-	case cfg.MyName != bootstrapCandidate(cfg.EtcdInitialCluster):
+	case cfg.MemberName != bootstrapCandidate(cfg.EtcdInitialCluster):
 		return "not the bootstrap candidate"
 	case cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "":
 		return "authenticated peer probes are unavailable"
@@ -516,8 +516,7 @@ func configChangedDuringConfirmation(cfg *config.Config) bool {
 		latest.AppName != cfg.AppName || latest.PatroniScope != cfg.PatroniScope ||
 		latest.ExpectedSystemID != cfg.ExpectedSystemID ||
 		latest.PostgresReplicationPassword != cfg.PostgresReplicationPassword ||
-		latest.AutoBootstrapIfFresh != cfg.AutoBootstrapIfFresh ||
-		latest.AllowNewClusterBootstrap != cfg.AllowNewClusterBootstrap ||
+		latest.CreateClusterWhenEmpty != cfg.CreateClusterWhenEmpty ||
 		latest.MoveFrom != cfg.MoveFrom
 }
 
@@ -543,10 +542,10 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 		pkglog.Warnf("MOVE: forming an empty cluster that copies %s", src.App)
 		return "new"
 	}
-	if pgDataEmpty && (cfg.AutoBootstrapIfFresh || cfg.AllowNewClusterBootstrap) {
+	if pgDataEmpty && cfg.CreateClusterWhenEmpty {
 		if cfg.ExpectedSystemID != "" || !identity.DirectoryIsEmpty(paths.PostgresMount) ||
 			!identity.EtcdDataDirectoryIsFresh(dataDir) ||
-			cfg.MyName != bootstrapCandidate(cfg.EtcdInitialCluster) ||
+			cfg.MemberName != bootstrapCandidate(cfg.EtcdInitialCluster) ||
 			cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "" {
 			pkglog.Errorf("automatic creation blocked: data/identity survives, not the candidate, or authenticated peer probes are unavailable")
 			return ""
@@ -584,7 +583,7 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 	}
 	if etcdDataEmpty && !pgDataEmpty && mayFormAroundData(cfg, pgdata.DataDir()) {
 		authority, safe, reason := identity.ConfirmRecoveryAuthorityWithPeers(cfg)
-		if safe && authority.IP == cfg.MyIP {
+		if safe && authority.IP == cfg.MemberAddress {
 			if member.AnyDCSQuorum(cfg) {
 				pkglog.Infof("DCS recovery cancelled: quorum has returned")
 				return ""
@@ -651,11 +650,11 @@ func etcdTimerArgs(heartbeatMS, electionMS int) []string {
 // buildEtcdArgs constructs the argument list for the etcd binary.
 func buildEtcdArgs(cfg *config.Config, dataDir, token, state string, forceNewCluster bool, sslOpts []string) []string {
 	args := []string{
-		"--name=" + cfg.MyName,
+		"--name=" + cfg.MemberName,
 		fmt.Sprintf("--listen-client-urls=%s://0.0.0.0:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort),
-		fmt.Sprintf("--advertise-client-urls=%s://%s:%d", cfg.EtcdProtocol(), cfg.MyIP, cfg.HostEtcdClientPort),
+		fmt.Sprintf("--advertise-client-urls=%s://%s:%d", cfg.EtcdProtocol(), cfg.MemberAddress, cfg.HostEtcdClientPort),
 		fmt.Sprintf("--listen-peer-urls=%s://0.0.0.0:%d", cfg.EtcdProtocol(), cfg.EtcdPeerPort),
-		fmt.Sprintf("--initial-advertise-peer-urls=%s://%s:%d", cfg.EtcdProtocol(), cfg.MyIP, cfg.HostEtcdPeerPort),
+		fmt.Sprintf("--initial-advertise-peer-urls=%s://%s:%d", cfg.EtcdProtocol(), cfg.MemberAddress, cfg.HostEtcdPeerPort),
 		"--initial-cluster=" + cfg.EtcdInitialCluster,
 		"--initial-cluster-state=" + state,
 		"--initial-cluster-token=" + token,
