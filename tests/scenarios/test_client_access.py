@@ -165,7 +165,8 @@ def test_the_setting_opens_and_closes_a_running_cluster(cluster, faults, outside
         time.sleep(2)
 
     # Each member's watch is one psql at a time, started again at its limit: the members and the setting are read anew.
-    watches = "ps -eo pid=,comm=,args= | awk '$2 == \"psql\" && / -X -q -At / {print $1}'"
+    # The watch's psql is the one given "-q -At"; the sessions the WAL peers keep are given "-A -t -q".
+    watches = "ps -eo pid=,comm=,args= | awk '$2 == \"psql\" && / -q -At / {print $1}'"
     first: dict[str, str] = {}
     again: set[str] = set()
     deadline = time.time() + 180
