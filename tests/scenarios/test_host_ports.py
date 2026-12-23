@@ -8,13 +8,12 @@ pass it, as on a router without hairpin NAT.
 from __future__ import annotations
 
 import json
-import subprocess
 
 import psycopg2
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.waiting import wait_until
 
 # container port, host port
@@ -29,14 +28,7 @@ ENV = {
 
 @pytest.fixture(scope="module")
 def running_cluster(project_dir, compose_cmd, built_image, faults):
-    previous = compose_cmd[:]
-    override = project_dir / ".pytest_cache" / "host-ports.json"
-    override.parent.mkdir(exist_ok=True)
-    override.write_text(json.dumps({"services": {name: {"environment": ENV} for name in BASE_NODES}}))
-    compose_cmd[:] = previous + ["-f", str(override)]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        start_new_cluster(project_dir, compose_cmd)
+    with cluster_with(project_dir, compose_cmd, "host-ports", {name: {"environment": ENV} for name in BASE_NODES}):
         # Only what arrives from outside is redirected: nat PREROUTING does not see a member's own packets.
         rules = "; ".join(f"iptables -t nat -A PREROUTING -p tcp --dport {host} -j REDIRECT --to-ports {inner}"
                           for inner, host in PORTS)
@@ -45,9 +37,6 @@ def running_cluster(project_dir, compose_cmd, built_image, faults):
         for cfg in BASE_NODES.values():
             faults._in_netns(cfg.container_name, rules)
         yield
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-        compose_cmd[:] = previous
 
 
 @pytest.fixture(scope="module")

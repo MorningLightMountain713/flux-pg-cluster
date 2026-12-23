@@ -14,6 +14,7 @@ import time
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.measure import MeasuredRun, node_for_member
 
 OLD = {"PATRONI_TTL": "30", "PATRONI_LOOP_WAIT": "5", "PATRONI_RETRY_TIMEOUT": "12", "PATRONI_MAXIMUM_LAG_ON_FAILOVER": "33554432",
@@ -27,19 +28,8 @@ LIVE = {"ttl": "PATRONI_TTL", "loop_wait": "PATRONI_LOOP_WAIT", "retry_timeout":
 
 @pytest.fixture(scope="module")
 def running_cluster(project_dir, compose_cmd, built_image):
-    from tests.helpers.lifecycle import start_new_cluster
-    previous = compose_cmd[:]
-    override = project_dir / ".pytest_cache" / "spec-change.json"
-    override.parent.mkdir(exist_ok=True)
-    override.write_text(json.dumps({"services": {name: {"environment": dict(OLD)} for name in BASE_NODES}}))
-    compose_cmd[:] = previous + ["-f", str(override)]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        start_new_cluster(project_dir, compose_cmd)
+    with cluster_with(project_dir, compose_cmd, "spec-change", {name: {"environment": dict(OLD)} for name in BASE_NODES}) as override:
         yield override
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-        compose_cmd[:] = previous
 
 
 def _live(cluster) -> dict:

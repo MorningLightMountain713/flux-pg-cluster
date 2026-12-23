@@ -6,29 +6,24 @@ import time
 
 import pytest
 
-from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, ClusterManager
+from tests.helpers.layout import NO_CLUSTER
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.mock_api import MockApiClient
 
 
 @pytest.fixture(scope="module")
 def running_cluster(project_dir, compose_cmd, built_image, docker_client):
-    previous = compose_cmd[:]
-    override = project_dir / ".pytest_cache" / "automatic-bootstrap.json"
-    override.parent.mkdir(exist_ok=True)
-    override.write_text(json.dumps({"services": {
-        name: {"environment": {
-            "CREATE_CLUSTER_WHEN_EMPTY": "true",
-            "EXPECTED_POSTGRES_SYSTEM_ID": "",
-            "PEER_CONFIRMATION_CYCLES": "2",
-            "PEER_PROBE_INTERVAL_SECONDS": "1",
-            "PEER_PROBE_TIMEOUT_SECONDS": "2",
-            "POSTGRES_DB": "automatic_bootstrap_app",
-        }} for name in BASE_NODES
-    }}))
-    compose_cmd[:] = previous + ["-f", str(override)]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
+    spec = {name: {"environment": {
+        "CREATE_CLUSTER_WHEN_EMPTY": "true",
+        "EXPECTED_POSTGRES_SYSTEM_ID": "",
+        "PEER_CONFIRMATION_CYCLES": "2",
+        "PEER_PROBE_INTERVAL_SECONDS": "1",
+        "PEER_PROBE_TIMEOUT_SECONDS": "2",
+        "POSTGRES_DB": "automatic_bootstrap_app",
+    }} for name in BASE_NODES}
+
+    def start(project_dir, compose_cmd):
         # The Flux spec and location list declare three nodes, but the third is
         # initially absent. Two healthy empty peers must not initialize early.
         subprocess.run(compose_cmd + ["up", "-d", "--no-build", "mock-api", "postgres-node1", "postgres-node2"], cwd=project_dir, check=True)
@@ -47,10 +42,9 @@ def running_cluster(project_dir, compose_cmd, built_image, docker_client):
             assert result.exit_code == 0, "incomplete placement initialized PostgreSQL"
         api.reset()
         subprocess.run(compose_cmd + ["up", "-d", "--no-build", "postgres-node3"], cwd=project_dir, check=True)
+
+    with cluster_with(project_dir, compose_cmd, "automatic-bootstrap", spec, start=start):
         yield
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-        compose_cmd[:] = previous
 
 
 def test_normal_entrypoint_bootstraps_once_and_preserves_data_on_restart(cluster, project_dir, compose_cmd, request):

@@ -29,7 +29,7 @@ import pytest
 from tests.helpers.access import ANYBODY, REPLICATION_BY_CERTIFICATE, wait_for_rules
 from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL
 from tests.helpers.evidence import save_member_logs
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.measure import MeasuredRun, node_for_member
 from tests.helpers.mock_api import MockApiClient
 from tests.helpers.timeline import RESULTS_DIR
@@ -39,23 +39,10 @@ from tests.helpers.timeline import RESULTS_DIR
 # are per test rather than per module.
 @pytest.fixture
 def running_cluster(project_dir, compose_cmd, rollout_images, built_image):
-    previous = compose_cmd[:]
-    pin = project_dir / ".pytest_cache" / "cluster-pin.json"
-    base = previous[:-2] if previous[-2:] == ["-f", str(pin)] else previous
-    override = project_dir / ".pytest_cache" / "rollout-images.json"
-    override.parent.mkdir(exist_ok=True)
     # The old image's own POSTGRES_MAJOR applies, as in a deployed spec.
-    override.write_text(json.dumps({"services": {
-        name: {"image": rollout_images[0], "environment": {"POSTGRES_MAJOR": ""}} for name in BASE_NODES
-    }}))
-    compose_cmd[:] = base + ["-f", str(override)]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        start_new_cluster(project_dir, compose_cmd)
+    spec = {name: {"image": rollout_images[0], "environment": {"POSTGRES_MAJOR": ""}} for name in BASE_NODES}
+    with cluster_with(project_dir, compose_cmd, "rollout-images", spec, replaces_pin=True) as override:
         yield override
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-        compose_cmd[:] = previous
 
 
 @pytest.fixture

@@ -9,7 +9,7 @@ import requests
 
 from tests.helpers.layout import DATA_DIR, MOUNT, NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.waiting import wait_until
 
 
@@ -34,16 +34,8 @@ def rolling_spec(project_dir, compose_cmd, rollout_images):
 
 @pytest.fixture(scope="module")
 def running_cluster(project_dir, compose_cmd, built_image, rolling_spec):
-    override, _ = rolling_spec
-    previous = compose_cmd[:]
-    compose_cmd[:] = previous + ["-f", str(override)]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        start_new_cluster(project_dir, compose_cmd)
+    with cluster_with(project_dir, compose_cmd, override=rolling_spec[0]):
         yield
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        compose_cmd[:] = previous
 
 
 def client_view(mock_api, ip, ips):

@@ -4,8 +4,7 @@ Loss of a discovery entry cannot prove that an old writer stopped. The tests
 stop both old nodes and explicitly retire their IPs before rebuilding DCS.
 """
 
-import subprocess
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 
 import docker as docker_sdk
 import pytest
@@ -16,10 +15,8 @@ from tests.helpers.mock_api import MockApiClient
 
 @pytest.fixture(scope="function")
 def running_cluster(project_dir, compose_cmd, built_image):
-    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-    start_new_cluster(project_dir, compose_cmd)
-    yield
-    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
+    with cluster_with(project_dir, compose_cmd):
+        yield
 
 
 @pytest.fixture(scope="function")

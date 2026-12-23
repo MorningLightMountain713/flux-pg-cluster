@@ -23,7 +23,7 @@ import pytest
 from tests.helpers.cluster import BASE_NODES, ClusterManager, MOCK_API_URL
 from tests.helpers.dcs import patroni_scope
 from tests.helpers.layout import DATA_DIR
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.measure import MeasuredRun, member_name, node_for_member
 from tests.helpers.mock_api import MockApiClient
 from tests.helpers.shell import sh
@@ -40,10 +40,8 @@ VERIFY_PORT = 5499
 # so these fixtures are per test rather than per module.
 @pytest.fixture
 def running_cluster(project_dir, compose_cmd, built_image):
-    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-    start_new_cluster(project_dir, compose_cmd)
-    yield
-    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
+    with cluster_with(project_dir, compose_cmd):
+        yield
 
 
 @pytest.fixture

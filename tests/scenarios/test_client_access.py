@@ -21,6 +21,7 @@ import pytest
 from tests.helpers.access import ANYBODY, LOGIN_BY_CERTIFICATE, REPLICATION_BY_CERTIFICATE, wait_for_rules
 from tests.helpers.cluster import BASE_NODES, ip
 from tests.helpers.dcs import patroni_scope
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.measure import PG_PORT, member_name, node_for_member
 
 OUTSIDER = "203.0.113.5"
@@ -30,19 +31,9 @@ HOST = f"{ip(1)}/32"
 
 @pytest.fixture(scope="module")
 def running_cluster(project_dir, compose_cmd, built_image):
-    from tests.helpers.lifecycle import start_new_cluster
-    previous = compose_cmd[:]
-    override = project_dir / ".pytest_cache" / "client-access.json"
-    override.parent.mkdir(exist_ok=True)
-    override.write_text(json.dumps({"services": {n: {"environment": {"CLIENT_ADDRESSES": HOST}} for n in BASE_NODES}}))
-    compose_cmd[:] = previous + ["-f", str(override)]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        start_new_cluster(project_dir, compose_cmd)
+    spec = {n: {"environment": {"CLIENT_ADDRESSES": HOST}} for n in BASE_NODES}
+    with cluster_with(project_dir, compose_cmd, "client-access", spec) as override:
         yield override
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-        compose_cmd[:] = previous
 
 
 @pytest.fixture(scope="module")

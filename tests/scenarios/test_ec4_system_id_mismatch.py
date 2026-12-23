@@ -4,9 +4,8 @@ A stale /initialize value may be repaired only toward the verified deployment
 identity using compare-and-swap. Isolated empty replacements cannot run initdb.
 """
 
-import subprocess
 from tests.helpers.layout import NO_CLUSTER
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 import time
 
 import docker as docker_sdk
@@ -23,10 +22,8 @@ from tests.helpers.mock_api import MockApiClient
 
 @pytest.fixture(scope="module")
 def running_cluster(project_dir, compose_cmd, built_image):
-    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-    start_new_cluster(project_dir, compose_cmd)
-    yield
-    subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
+    with cluster_with(project_dir, compose_cmd):
+        yield
 
 
 @pytest.fixture(scope="module")

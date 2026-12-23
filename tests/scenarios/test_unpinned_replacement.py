@@ -10,7 +10,7 @@ import psycopg2
 from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.cluster import BASE_NODES, NODE_IMAGE, ip
 from tests.helpers.faults import Link
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.measure import member_name
 from tests.helpers.waiting import wait_until
 
@@ -18,33 +18,27 @@ from tests.helpers.waiting import wait_until
 FAR = Link(delay_ms=200, jitter_ms=20)
 
 
+def _start_as_deployed(project_dir, compose_cmd):
+    """The cluster comes up as a deployment does, with no creation by an operator."""
+    subprocess.run(compose_cmd + ["up", "-d", "--no-build"], cwd=project_dir, check=True)
+
+
 @pytest.fixture(scope="module")
 def running_cluster(project_dir, compose_cmd, built_image, request):
-    previous = compose_cmd[:]
     legacy = request.config.getoption("--legacy-from-image")
-    if legacy:
-        # Exercise the old deployment contract: a pre-safety auto-initialized cluster,
-        # persisted PGDATA/etcd, and no new identity environment variable.
-        override = project_dir / ".pytest_cache" / "replacement-legacy.json"
-        override.parent.mkdir(exist_ok=True)
-        override.write_text(json.dumps({"services": {
-            name: {"image": legacy, "environment": {
-                "EXPECTED_POSTGRES_SYSTEM_ID": "",
-                "AUTO_BOOTSTRAP_IF_FRESH": "true",
-                "ALLOW_NEW_CLUSTER_BOOTSTRAP": "false",
-            }} for name in BASE_NODES
-        }}))
-        compose_cmd[:] = previous + ["-f", str(override)]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        if legacy:
-            subprocess.run(compose_cmd + ["up", "-d", "--no-build"], cwd=project_dir, check=True)
-        else:
-            start_new_cluster(project_dir, compose_cmd)
+    if not legacy:
+        with cluster_with(project_dir, compose_cmd):
+            yield
+        return
+    # Exercise the old deployment contract: a pre-safety auto-initialized cluster,
+    # persisted PGDATA/etcd, and no new identity environment variable.
+    spec = {name: {"image": legacy, "environment": {
+        "EXPECTED_POSTGRES_SYSTEM_ID": "",
+        "AUTO_BOOTSTRAP_IF_FRESH": "true",
+        "ALLOW_NEW_CLUSTER_BOOTSTRAP": "false",
+    }} for name in BASE_NODES}
+    with cluster_with(project_dir, compose_cmd, "replacement-legacy", spec, start=_start_as_deployed):
         yield
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-        compose_cmd[:] = previous
 
 
 def replacement_rows(password):

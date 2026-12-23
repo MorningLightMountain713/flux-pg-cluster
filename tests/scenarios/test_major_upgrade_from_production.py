@@ -8,14 +8,12 @@ does the cluster upgrade; the checks are test_major_upgrade's.
 """
 from __future__ import annotations
 
-import json
-import subprocess
 import time
 
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, MOCK_API_URL, NODE_IMAGE, ip
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.mock_api import MockApiClient
 from tests.helpers.upgrade import run_major_upgrade, TARGET
 
@@ -30,22 +28,9 @@ def production_image(request, built_image):
 
 @pytest.fixture(scope="module")
 def running_cluster(project_dir, compose_cmd, production_image, built_image):
-    previous = compose_cmd[:]
-    pin = project_dir / ".pytest_cache" / "cluster-pin.json"
-    base = previous[:-2] if previous[-2:] == ["-f", str(pin)] else previous
-    override = project_dir / ".pytest_cache" / "production-image.json"
-    override.parent.mkdir(exist_ok=True)
-    override.write_text(json.dumps({"services": {
-        name: {"image": production_image, "environment": {"POSTGRES_MAJOR": ""}} for name in BASE_NODES
-    }}))
-    compose_cmd[:] = base + ["-f", str(override)]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        start_new_cluster(project_dir, compose_cmd)
+    spec = {name: {"image": production_image, "environment": {"POSTGRES_MAJOR": ""}} for name in BASE_NODES}
+    with cluster_with(project_dir, compose_cmd, "production-image", spec, replaces_pin=True):
         yield
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-        compose_cmd[:] = previous
 
 
 @pytest.fixture(scope="module")

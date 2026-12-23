@@ -7,14 +7,12 @@ segments.
 """
 from __future__ import annotations
 
-import json
-import subprocess
 import time
 
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.measure import node_for_member
 from tests.helpers.shell import sh
 from tests.helpers.wal import lsn_to_int
@@ -26,20 +24,9 @@ ARCHIVE = "/var/lib/postgresql/data/wal-archive"
 
 @pytest.fixture(scope="module")
 def running_cluster(project_dir, compose_cmd, built_image):
-    override = project_dir / ".pytest_cache" / "wal-archive-cap.json"
-    override.parent.mkdir(exist_ok=True)
-    override.write_text(json.dumps({"services": {
-        name: {"environment": {"WAL_ARCHIVE_MAX_BYTES": str(CAP)}} for name in BASE_NODES
-    }}))
-    previous = compose_cmd[:]
-    compose_cmd[:] = previous + ["-f", str(override)]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        start_new_cluster(project_dir, compose_cmd)
+    spec = {name: {"environment": {"WAL_ARCHIVE_MAX_BYTES": str(CAP)}} for name in BASE_NODES}
+    with cluster_with(project_dir, compose_cmd, "wal-archive-cap", spec):
         yield
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-        compose_cmd[:] = previous
 
 
 @pytest.mark.timeout(1800)

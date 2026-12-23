@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import threading
 import time
 from datetime import datetime
@@ -19,8 +18,7 @@ import psycopg2
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
-from tests.helpers.former_names import former_names_overlay
-from tests.helpers.lifecycle import start_new_cluster
+from tests.helpers.lifecycle import cluster_with
 from tests.helpers.measure import node_for_member
 from tests.helpers.shell import sh
 from tests.helpers.waiting import wait_until
@@ -68,22 +66,9 @@ CAPPED_NODE = "postgres-node2"
 
 @pytest.fixture(scope="module")
 def running_cluster(request, project_dir, compose_cmd, built_image):
-    previous = compose_cmd[:]
-    override = project_dir / ".pytest_cache" / "settings.json"
-    override.parent.mkdir(exist_ok=True)
-    override.write_text(json.dumps({"services": {
-        name: {"environment": SETTINGS | (CAPPED if name == CAPPED_NODE else {})} for name in BASE_NODES
-    }}))
-    compose_cmd[:] = previous + ["-f", str(override)]
-    if request.config.getoption("--former-names"):
-        compose_cmd += ["-f", str(former_names_overlay(project_dir, compose_cmd, "former-names-settings"))]
-    try:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=True)
-        start_new_cluster(project_dir, compose_cmd)
+    spec = {name: {"environment": SETTINGS | (CAPPED if name == CAPPED_NODE else {})} for name in BASE_NODES}
+    with cluster_with(project_dir, compose_cmd, "settings", spec, former_names=request.config.getoption("--former-names")):
         yield
-    finally:
-        subprocess.run(compose_cmd + ["down", "-v", "--remove-orphans"], cwd=project_dir, check=False)
-        compose_cmd[:] = previous
 
 
 def test_patronis_settings_reach_its_live_configuration(cluster):
