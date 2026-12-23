@@ -5,6 +5,7 @@ without it the cluster scenario's green would prove nothing.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 
 import pytest
@@ -51,3 +52,7 @@ def test_elle_judges_known_histories(elle_image, tmp_path_factory, history, vali
     path.write_text(history)
     got, output = run_elle(path)
     assert got is valid, output
+    # What the checker writes is the caller's to remove: a run's directory is replaced by the next run of its lane.
+    out_dir = path.parent / (path.stem + "-elle")
+    others = [str(f) for f in [out_dir, *out_dir.rglob("*")] if f.stat().st_uid != os.getuid()]
+    assert not others, f"the checker left files of another user: {others[:5]}"

@@ -11,6 +11,7 @@ serial order explains, and so on.
 from __future__ import annotations
 
 import itertools
+import os
 import random
 import subprocess
 import threading
@@ -142,7 +143,9 @@ def run_elle(history_path: Path, model: str = "snapshot-isolation") -> tuple[boo
     out_dir = history_path.parent / (history_path.stem + "-elle")
     out_dir.mkdir(exist_ok=True)
     result = subprocess.run(
-        ["docker", "run", "--rm", "-v", f"{history_path.parent}:{history_path.parent}", ELLE_IMAGE,
+        # As the caller, whose directory this is: files of another user would stay when it is removed.
+        ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+         "-v", f"{history_path.parent}:{history_path.parent}", ELLE_IMAGE,
          "--model", "list-append", "-c", model, "-d", str(out_dir), str(history_path)],
         capture_output=True, text=True)
     (out_dir / "elle-cli.txt").write_text(result.stdout + result.stderr)
