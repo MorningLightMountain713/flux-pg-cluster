@@ -14,6 +14,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // A commit waits for the nearest synchronous_node_count replicas, so a primary
@@ -236,7 +237,7 @@ func checkPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client)
 func handOver(cfg *config.Config, ec *etcdmgr.Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), segmentFillBudget+time.Minute)
 	defer cancel()
-	if err := fillSegment(ctx, func(q string) (string, error) { return localSQL(cfg, q) }, time.Sleep); err != nil {
+	if err := fillSegment(ctx, func(q string) (string, error) { return pg.LocalQuery(cfg.PostgresPort, q) }, time.Sleep); err != nil {
 		pkglog.Warnf("primary placement: fill the WAL segment: %v; not handing over", err)
 		return
 	}
@@ -341,8 +342,8 @@ func gatherPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client
 		}
 		v.RTT[m.Name] = adv.Links
 	}
-	rows, err := localSQL(cfg, "SELECT host(client_addr), count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' "+
-		"AND client_addr IS NOT NULL AND application_name NOT LIKE 'Patroni%' AND application_name <> "+sqlLiteral(agentApplicationName)+" GROUP BY 1")
+	rows, err := pg.LocalQuery(cfg.PostgresPort, "SELECT host(client_addr), count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' "+
+		"AND client_addr IS NOT NULL AND application_name NOT LIKE 'Patroni%' AND application_name <> "+pg.Literal(agentApplicationName)+" GROUP BY 1")
 	if err != nil {
 		return v, false
 	}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -207,14 +206,6 @@ func TestAnOutsideLoginIsLoggedOnceAnHourAndForgottenAfterAMonth(t *testing.T) {
 	}
 	if len(o.list()) != outsideLoginMax {
 		t.Fatalf("%d kept", len(o.list()))
-	}
-}
-
-// The limit of the watch ends psql only when psql is the program the agent
-// starts.
-func TestTheLoginWatchIsPsqlItself(t *testing.T) {
-	if cmd := loginWatch(context.Background(), 5432); cmd.Args[0] != "psql" {
-		t.Fatalf("the watch runs %q: the limit would end that program and leave psql", cmd.Args)
 	}
 }
 

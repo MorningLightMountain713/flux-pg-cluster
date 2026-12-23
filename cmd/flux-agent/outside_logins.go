@@ -6,17 +6,12 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
-	"os/exec"
-	"os/user"
-	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // Under CLIENT_ACCESS=any this names the logins that CLIENT_ACCESS=members
@@ -174,7 +169,7 @@ func (o *outsideLogins) follow(cfg *config.Config) {
 	ctx, cancel := context.WithTimeout(context.Background(), outsideLoginLook)
 	defer cancel()
 	ownNets, addresses := ownNetworks(), accessAddresses(cfg)
-	proc.ReadLines(ctx, loginWatch(ctx, cfg.PostgresPort), outsideLoginQuery, func(line string) {
+	pg.LocalStream(ctx, cfg.PostgresPort, outsideLoginQuery, func(line string) {
 		l, ok := parseLoginSeen(line)
 		if !ok || !refusedUnderMembers(l, cfg.SSLEnabled, ownNets, addresses) || !o.note(l, time.Now()) {
 			return
@@ -183,21 +178,6 @@ func (o *outsideLogins) follow(cfg *config.Config) {
 		logOutsideLogin(l)
 		o.store(cfg)
 	})
-}
-
-// loginWatch is the psql that looks, run as postgres by the agent itself, so
-// that ctx ends psql and with it its session. Under su or runuser ctx ends
-// that program and psql goes on.
-func loginWatch(ctx context.Context, port int) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1",
-		"-h", "/var/run/postgresql", "-d", "postgres", "-p", strconv.Itoa(port))
-	cmd.Dir = "/tmp"
-	if u, err := user.Lookup("postgres"); err == nil && os.Geteuid() == 0 {
-		uid, _ := strconv.Atoi(u.Uid)
-		gid, _ := strconv.Atoi(u.Gid)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
-	}
-	return cmd
 }
 
 func logOutsideLogin(l loginSeen) {

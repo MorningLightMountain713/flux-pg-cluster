@@ -15,6 +15,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // A newly elected etcd leader renews every lease to its full TTL, so a
@@ -139,7 +140,7 @@ func moveEtcdLeaderOffPrimary(cfg *config.Config, ec *etcdmgr.Client) {
 		pkglog.Warnf("etcd leader: read Patroni's /sync: %v", err)
 		return
 	}
-	rows, err := localSQL(cfg, "SELECT application_name, state FROM pg_stat_replication")
+	rows, err := pg.LocalQuery(cfg.PostgresPort, "SELECT application_name, state FROM pg_stat_replication")
 	if err != nil {
 		pkglog.Warnf("etcd leader: read pg_stat_replication: %v", err)
 		return

@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -587,30 +586,6 @@ func reconcilePatroniDCSConfig(cfg *config.Config, ec patroniConfigStore, specs 
 
 const postgresCredentialsMarker = "/tmp/postgres-credentials-reconciled"
 
-func sqlLiteral(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
-}
-
-// agentSQLTimeout bounds the agent's own statements, as a limit on the client:
-// PostgreSQL's statement_timeout does not end a commit's wait for a replica.
-const agentSQLTimeout = 90 * time.Second
-
-// agentWriteOptions are for the agent's own writes. They wait for no replica:
-// under strict synchronous replication a primary whose replicas are away
-// commits nothing, and they return only once this agent goes on to admit them.
-// Each write is repeated on whichever member is the primary next.
-const agentWriteOptions = "-c synchronous_commit=local"
-
-func localPSQL(port int, sql string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentSQLTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "su", "-s", "/bin/bash", "postgres", "-c",
-		fmt.Sprintf("PGOPTIONS='%s' exec psql -X -h /var/run/postgresql -p %d -d postgres -v ON_ERROR_STOP=1 -At", agentWriteOptions, port))
-	cmd.WaitDelay = time.Second
-	cmd.Stdin = strings.NewReader(sql)
-	return cmd.CombinedOutput()
-}
-
 // reconcilePostgresCredentials runs once per container lifetime, and only on
 // the writable primary. Roles are database state and therefore come from the
 // backup; environment secrets are deployment state. Re-applying them after a
@@ -619,18 +594,18 @@ func reconcilePostgresCredentials(cfg *config.Config) {
 	if files.Exists(postgresCredentialsMarker) || !files.DirExists(filepath.Join(pgDataDir(), "global")) {
 		return
 	}
-	out, err := localPSQL(cfg.PostgresPort, "SELECT CASE WHEN pg_is_in_recovery() THEN 'replica' ELSE 'primary' END;\n")
+	out, err := pg.LocalBatch(cfg.PostgresPort, "SELECT CASE WHEN pg_is_in_recovery() THEN 'replica' ELSE 'primary' END;\n")
 	if err != nil || strings.TrimSpace(string(out)) != "primary" {
 		return
 	}
-	out, err = localPSQL(cfg.PostgresPort, postgresCredentialSQL(cfg))
+	out, err = pg.LocalBatch(cfg.PostgresPort, postgresCredentialSQL(cfg))
 	if err != nil {
 		pkglog.Errorf("failed to reconcile PostgreSQL cluster roles after restore: %v (output=%s)", err, strings.TrimSpace(string(out)))
 		return
 	}
 	creationMarker := firstCreationMarker(pgDataDir())
 	if files.Exists(creationMarker) {
-		out, err := localPSQL(cfg.PostgresPort, initialApplicationSQL(cfg))
+		out, err := pg.LocalBatch(cfg.PostgresPort, initialApplicationSQL(cfg))
 		if err != nil {
 			pkglog.Errorf("first-creation application setup failed: %v (output=%s)", err, strings.TrimSpace(string(out)))
 			return
@@ -656,9 +631,9 @@ BEGIN
 END
 $do$;
 ALTER ROLE admin WITH PASSWORD %s;
-`, sqlLiteral(cfg.PostgresSuperuserPassword))
+`, pg.Literal(cfg.PostgresSuperuserPassword))
 	if cfg.PostgresDB != "" && cfg.PostgresDB != "postgres" {
-		sql += fmt.Sprintf("SELECT format('CREATE DATABASE %%I OWNER admin', %s) WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname=%s) \\gexec\n", sqlLiteral(cfg.PostgresDB), sqlLiteral(cfg.PostgresDB))
+		sql += fmt.Sprintf("SELECT format('CREATE DATABASE %%I OWNER admin', %s) WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname=%s) \\gexec\n", pg.Literal(cfg.PostgresDB), pg.Literal(cfg.PostgresDB))
 	}
 	return sql
 }

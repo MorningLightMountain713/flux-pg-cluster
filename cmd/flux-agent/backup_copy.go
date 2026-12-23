@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // Every member other than the primary holds copies of the primary's dumps,
@@ -105,17 +105,7 @@ func runningUserHome() string {
 // peerSQL runs query on peer as the superuser over the members' TLS
 // connection and returns its unaligned output.
 func peerSQL(cfg *config.Config, peer, query string) (string, error) {
-	cmd := exec.Command("psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", peerConnString(cfg, peer), "-c", query)
-	cmd.Env = append(os.Environ(), peerSQLEnv(cfg)...)
-	out, err := cmd.Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-			return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(strings.SplitN(string(exit.Stderr), "\n", 2)[0]))
-		}
-		return "", err
-	}
-	return string(out), nil
+	return pg.RemoteQuery(peerConnString(cfg, peer), peerSQLEnv(cfg), query)
 }
 
 // peerConnString reaches peer's PostgreSQL as the superuser, over TLS when the
@@ -149,7 +139,7 @@ func listRemoteDumps(cfg *config.Config, peer, dir string) ([]remoteDump, error)
 	out, err := peerSQL(cfg, peer, fmt.Sprintf(
 		"SELECT f || ' ' || s.size FROM pg_ls_dir(%s, true, false) f, pg_stat_file(%s || '/' || f, true) s "+
 			"WHERE f LIKE %s AND s.size IS NOT NULL",
-		sqlLiteral(dir), sqlLiteral(dir), sqlLiteral(backupFilePrefix+"%"+backupFileSuffix)))
+		pg.Literal(dir), pg.Literal(dir), pg.Literal(backupFilePrefix+"%"+backupFileSuffix)))
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +161,7 @@ func listRemoteDumps(cfg *config.Config, peer, dir string) ([]remoteDump, error)
 func readRemoteChunk(cfg *config.Config, peer, path string, offset, length int64) ([]byte, error) {
 	out, err := peerSQL(cfg, peer, fmt.Sprintf(
 		"SELECT coalesce(encode(pg_read_binary_file(%s, %d, %d, true), 'base64'), 'GONE')",
-		sqlLiteral(path), offset, length))
+		pg.Literal(path), offset, length))
 	if err != nil {
 		return nil, err
 	}

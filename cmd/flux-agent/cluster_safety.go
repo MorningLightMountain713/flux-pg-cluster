@@ -550,9 +550,8 @@ func initializePostgresCluster(cfg *config.Config, mount, dataDir string) error 
 		if out, err := exec.Command("chown", "postgres:postgres", pw.Name(), dataDir).CombinedOutput(); err != nil {
 			return fmt.Errorf("set initdb ownership: %w: %s", err, out)
 		}
-		cmdArgs = append([]string{"runuser", "-u", "postgres", "--"}, cmdArgs...)
 	}
-	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+	cmd := pg.Command(context.Background(), cmdArgs[0], cmdArgs[1:]...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

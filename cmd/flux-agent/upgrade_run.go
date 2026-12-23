@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -215,7 +214,7 @@ func runUpgradeAction(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw
 // fresh dump, and records the upgrade at stepStopping.
 func beginUpgrade(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
 	from, to := v.Plan.Run, v.Plan.UpgradeTo
-	row, err := localPSQL(cfg.PostgresPort, localeQueryFor(from)+";")
+	row, err := pg.LocalBatch(cfg.PostgresPort, localeQueryFor(from)+";")
 	if err != nil {
 		return fmt.Errorf("read template1 locale: %v: %s", err, row)
 	}
@@ -321,7 +320,7 @@ func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecor
 	var at string
 	running := postgresListening(cfg)
 	if running {
-		out, err := localPSQL(cfg.PostgresPort, "SELECT pg_last_wal_replay_lsn();")
+		out, err := pg.LocalBatch(cfg.PostgresPort, "SELECT pg_last_wal_replay_lsn();")
 		if err != nil {
 			return fmt.Errorf("read replay position: %v: %s", err, out)
 		}
@@ -696,18 +695,9 @@ func isStreamingReplica(cfg *config.Config) bool {
 	return err == nil && info.Role == "replica" && (info.State == "streaming" || info.State == "running")
 }
 
+// runAsPostgres runs args, a program and its arguments, as the postgres user.
 func runAsPostgres(args []string) ([]byte, error) {
-	return runAsPostgresContext(context.Background(), args)
-}
-
-func runAsPostgresContext(ctx context.Context, args []string) ([]byte, error) {
-	if os.Geteuid() == 0 {
-		args = append([]string{"runuser", "-u", "postgres", "--"}, args...)
-	}
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.WaitDelay = time.Second // runuser's child can keep the output open
-	cmd.Dir = "/tmp"
-	return cmd.CombinedOutput()
+	return pg.Run(context.Background(), args[0], args[1:]...)
 }
 
 func preUpgradeDump(cfg *config.Config, from, to string) (string, error) {

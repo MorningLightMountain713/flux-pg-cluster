@@ -50,23 +50,11 @@ func timelineStillInFirstSegment(insert, began, segmentSize uint64) bool {
 	return segmentSize > 0 && insert/segmentSize == began/segmentSize
 }
 
-// localSQL runs one statement on this member's PostgreSQL over its socket.
-func localSQL(cfg *config.Config, query string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), agentSQLTimeout)
-	defer cancel()
-	out, err := runAsPostgresContext(ctx, []string{"psql", "-X", "-At", "-v", "ON_ERROR_STOP=1",
-		"-h", "/var/run/postgresql", "-p", strconv.Itoa(cfg.PostgresPort), "-d", "postgres", "-c", query})
-	if err != nil {
-		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
 // switchOutOfTimelineStart switches this primary to a new WAL segment when its
 // timeline is still in the segment it began in. It reports whether PostgreSQL
 // was still in recovery, in which case nothing was checked.
 func switchOutOfTimelineStart(cfg *config.Config) (inRecovery bool, err error) {
-	row, err := localSQL(cfg, "SELECT pg_is_in_recovery(), CASE WHEN pg_is_in_recovery() THEN '' ELSE "+
+	row, err := pg.LocalQuery(cfg.PostgresPort, "SELECT pg_is_in_recovery(), CASE WHEN pg_is_in_recovery() THEN '' ELSE "+
 		"pg_walfile_name(pg_current_wal_insert_lsn()) || ' ' || pg_current_wal_insert_lsn()::text END, "+
 		"(SELECT setting FROM pg_settings WHERE name = 'wal_segment_size')")
 	if err != nil {
@@ -95,7 +83,7 @@ func switchOutOfTimelineStart(cfg *config.Config) (inRecovery bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("wal_segment_size %q: %w", fields[2], err)
 	}
-	history, err := localSQL(cfg, fmt.Sprintf("SELECT pg_read_file('pg_wal/%s.history')", timeline))
+	history, err := pg.LocalQuery(cfg.PostgresPort, fmt.Sprintf("SELECT pg_read_file('pg_wal/%s.history')", timeline))
 	if err != nil {
 		return false, err
 	}
@@ -106,7 +94,7 @@ func switchOutOfTimelineStart(cfg *config.Config) (inRecovery bool, err error) {
 	if !timelineStillInFirstSegment(uint64(insert), began, segmentSize) {
 		return false, nil
 	}
-	if _, err := localSQL(cfg, "SELECT pg_switch_wal()"); err != nil {
+	if _, err := pg.LocalQuery(cfg.PostgresPort, "SELECT pg_switch_wal()"); err != nil {
 		return false, err
 	}
 	pkglog.Infof("timeline %s began at %X/%X in the segment it is writing; switched to a new WAL segment",

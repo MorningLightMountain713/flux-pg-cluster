@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // passwordEncryption is how PostgreSQL stores a password. A role whose password
@@ -33,7 +34,7 @@ func defaultPasswordProblem(cfg *config.Config) error {
 // still has the password it was created with, stored as md5, gets the same one
 // stored as SCRAM; any other password of it is the customer's.
 func postgresCredentialSQL(cfg *config.Config) string {
-	superuser, replication := sqlLiteral(cfg.PostgresSuperuserPassword), sqlLiteral(cfg.PostgresReplicationPassword)
+	superuser, replication := pg.Literal(cfg.PostgresSuperuserPassword), pg.Literal(cfg.PostgresReplicationPassword)
 	return fmt.Sprintf(`
 SET password_encryption = '%[1]s';
 DO $do$

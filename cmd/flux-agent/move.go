@@ -3,12 +3,12 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
 // moveSourceMajorFile records the source's PostgreSQL major for a moving
@@ -30,16 +30,8 @@ func sourceConnString(cfg *config.Config, src config.MoveSource, host string) st
 
 // sourceSQL runs query on a source member and returns its unaligned output.
 func sourceSQL(cfg *config.Config, src config.MoveSource, host, query string) (string, error) {
-	cmd := exec.Command("psql", "-X", "-At", "-v", "ON_ERROR_STOP=1", "-d", sourceConnString(cfg, src, host), "-c", query)
-	cmd.Env = append(os.Environ(), peerSQLEnv(cfg)...)
-	out, err := cmd.Output()
-	if err != nil {
-		if exit, ok := err.(*exec.ExitError); ok && len(exit.Stderr) > 0 {
-			return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(strings.SplitN(string(exit.Stderr), "\n", 2)[0]))
-		}
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	out, err := pg.RemoteQuery(sourceConnString(cfg, src, host), peerSQLEnv(cfg), query)
+	return strings.TrimSpace(out), err
 }
 
 // majorFromVersionNum is the major of a server_version_num (150012 -> "15").
