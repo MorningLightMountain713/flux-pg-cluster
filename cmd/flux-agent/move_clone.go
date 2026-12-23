@@ -16,6 +16,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 // moveCopyHeadroom is the space a copy needs beyond the source's databases:
@@ -215,7 +216,7 @@ func baseBackupInto(major, dataDir, connstring string) error {
 	if err := os.RemoveAll(staging); err != nil {
 		return fmt.Errorf("remove a stale copy: %w", err)
 	}
-	cmd := exec.Command(filepath.Join(postgresRoot, major, "bin", "pg_basebackup"),
+	cmd := exec.Command(filepath.Join(paths.PostgresRoot, major, "bin", "pg_basebackup"),
 		"-D", staging, "-X", "stream", "--checkpoint=fast", "--no-password", "-d", connstring)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {

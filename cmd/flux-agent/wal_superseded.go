@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
@@ -89,7 +90,7 @@ func walSegmentSize(path string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	control, err := pg.ReadControl(filepath.Join(postgresRoot, strings.TrimSpace(string(major)), "bin"), dataDir)
+	control, err := pg.ReadControl(filepath.Join(paths.PostgresRoot, strings.TrimSpace(string(major)), "bin"), dataDir)
 	if err != nil {
 		return 0, err
 	}

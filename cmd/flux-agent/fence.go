@@ -12,15 +12,13 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fence"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
-
-// fenceSocket is where Patroni's fence watchdog driver reaches the fence.
-const fenceSocket = "/run/flux-fence/fence.sock"
 
 // runFence serves the fence: PostgreSQL in this container is stopped when
 // Patroni, while it holds the fence armed, stops renewing its deadline.
 func runFence() {
-	l, err := listenOwnerOnly(fenceSocket, "postgres")
+	l, err := listenOwnerOnly(paths.FenceSocket, "postgres")
 	if err != nil {
 		pkglog.Fatalf("fence: %v", err)
 	}
@@ -29,7 +27,7 @@ func runFence() {
 			func(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) },
 			func() { time.Sleep(20 * time.Millisecond) })
 	}
-	pkglog.Infof("fence: listening on %s", fenceSocket)
+	pkglog.Infof("fence: listening on %s", paths.FenceSocket)
 	f := fence.New(stop)
 	go f.WatchPauses(nil)
 	if err := f.Serve(l); err != nil {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 // runProxy starts a TCP proxy listener that forwards every connection to the
@@ -205,10 +206,10 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 
 var (
 	// peerCAFile holds the CAs whose certificate a primary may show the proxy.
-	peerCAFile = peerCABundle
+	peerCAFile = paths.PeerCABundle
 	// proxyCertFile and proxyKeyFile are what the proxy shows a primary.
-	proxyCertFile = clusterCertDir + "/postgres/client.crt"
-	proxyKeyFile  = clusterCertDir + "/postgres/client.key"
+	proxyCertFile = paths.ClusterCerts + "/postgres/client.crt"
+	proxyKeyFile  = paths.ClusterCerts + "/postgres/client.key"
 )
 
 // writeCurrentIdentityResponse reloads the configuration snapshot used for

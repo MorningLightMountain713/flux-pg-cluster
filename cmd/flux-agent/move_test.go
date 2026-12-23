@@ -7,10 +7,11 @@ import (
 	"testing"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 func TestAMemberWithoutDataRunsTheSourcesMajor(t *testing.T) {
-	moveSourceMajorFile = filepath.Join(t.TempDir(), "source-major")
+	paths.MoveSourceMajor = filepath.Join(t.TempDir(), "source-major")
 	if got := dataMajorOrMoveSource("", false); got != "" {
 		t.Fatalf("no data and no move: %q", got)
 	}
@@ -23,7 +24,7 @@ func TestAMemberWithoutDataRunsTheSourcesMajor(t *testing.T) {
 	if got := dataMajorOrMoveSource("18", true); got != "18" {
 		t.Fatalf("data present: %q, want its own 18", got)
 	}
-	_ = os.Remove(moveSourceMajorFile)
+	_ = os.Remove(paths.MoveSourceMajor)
 }
 
 func TestTheSourcesMajorIsReadFromItsVersionNumber(t *testing.T) {
@@ -42,7 +43,7 @@ func TestTheSourcesMajorIsReadFromItsVersionNumber(t *testing.T) {
 func TestTheSourceIsReachedOnItsPortTrustingItsCA(t *testing.T) {
 	cfg := &config.Config{SSLEnabled: true}
 	conn := sourceConnString(cfg, config.MoveSource{App: "source", PGPort: 31000}, "192.0.2.1")
-	for _, want := range []string{"host=192.0.2.1 ", "port=31000 ", "sslmode=verify-ca", "sslrootcert=" + sourceCertDir + "/ca/ca.crt"} {
+	for _, want := range []string{"host=192.0.2.1 ", "port=31000 ", "sslmode=verify-ca", "sslrootcert=" + paths.SourceCerts + "/ca/ca.crt"} {
 		if !strings.Contains(conn, want) {
 			t.Errorf("conninfo %q lacks %q", conn, want)
 		}
@@ -50,7 +51,7 @@ func TestTheSourceIsReachedOnItsPortTrustingItsCA(t *testing.T) {
 }
 
 func TestTheSourcesMembersAreAskedForWALOnlyWhileMoving(t *testing.T) {
-	moveSourceIPsFile = filepath.Join(t.TempDir(), "source-ips")
+	paths.MoveSourceIPs = filepath.Join(t.TempDir(), "source-ips")
 	if got := moveSourceIPs(); len(got) != 0 {
 		t.Fatalf("not moving: %v", got)
 	}

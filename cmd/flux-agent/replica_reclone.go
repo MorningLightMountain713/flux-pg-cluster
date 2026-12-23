@@ -10,6 +10,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -17,10 +18,6 @@ import (
 // running leader before it is cloned again: longer than a normal restart, catch-up
 // or rewind, short enough that the cluster does not run a member short for long.
 const stuckReplicaAfter = 15 * time.Minute
-
-// stuckSinceFile holds when this member was first seen replaying nothing, and
-// its replay position then.
-const stuckSinceFile = "/tmp/flux-replica-stuck-since"
 
 // replicaView is what decides whether a replica is stuck.
 type replicaView struct {
@@ -115,14 +112,14 @@ func reconcileStuckReplica(cfg *config.Config) {
 		}
 	}
 	var prev stuckState
-	if b, err := os.ReadFile(stuckSinceFile); err == nil {
+	if b, err := os.ReadFile(paths.ReplicaStuckSince); err == nil {
 		prev = parseStuckState(string(b))
 	}
 	stuck, st := replicaStuck(v, prev, time.Now())
 	if st.Since.IsZero() {
-		_ = os.Remove(stuckSinceFile)
+		_ = os.Remove(paths.ReplicaStuckSince)
 	} else {
-		_ = os.WriteFile(stuckSinceFile, []byte(formatStuckState(st)), 0o644)
+		_ = os.WriteFile(paths.ReplicaStuckSince, []byte(formatStuckState(st)), 0o644)
 	}
 	if !stuck {
 		return
@@ -134,5 +131,5 @@ func reconcileStuckReplica(cfg *config.Config) {
 		pkglog.Errorf("reinitialize: %v", err)
 		return
 	}
-	_ = os.Remove(stuckSinceFile)
+	_ = os.Remove(paths.ReplicaStuckSince)
 }

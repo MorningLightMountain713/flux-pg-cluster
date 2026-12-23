@@ -13,6 +13,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -23,10 +24,10 @@ func TestEmptyDCSRecoveryHintBypassesPeerDiscoveryAfterRevalidation(t *testing.T
 		t.Fatal(err)
 	}
 	calls := 0
-	state, hinted := consumeEmptyDCSRecoveryHint(cfg, "/var/lib/etcd", flagFile,
+	state, hinted := consumeEmptyDCSRecoveryHint(cfg, paths.EtcdData, flagFile,
 		func(gotCfg *config.Config, dataDir string) string {
 			calls++
-			if gotCfg != cfg || dataDir != "/var/lib/etcd" {
+			if gotCfg != cfg || dataDir != paths.EtcdData {
 				t.Fatalf("unexpected recovery decision inputs: cfg=%p dataDir=%s", gotCfg, dataDir)
 			}
 			return "new"
@@ -45,7 +46,7 @@ func TestRejectedEmptyDCSRecoveryHintIsOneShot(t *testing.T) {
 	if err := os.WriteFile(flagFile, []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state, hinted := consumeEmptyDCSRecoveryHint(cfg, "/var/lib/etcd", flagFile,
+	state, hinted := consumeEmptyDCSRecoveryHint(cfg, paths.EtcdData, flagFile,
 		func(*config.Config, string) string { return "" })
 	if !hinted || state != "" {
 		t.Fatalf("hinted=%v state=%q, want true/empty", hinted, state)

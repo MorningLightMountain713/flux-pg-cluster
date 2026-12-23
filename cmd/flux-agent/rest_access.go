@@ -10,6 +10,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -26,9 +27,6 @@ import (
 // lists as running count: a member that is down makes no calls, and a member
 // running without the advert runs an older image.
 
-// restClientCertFile marks that this member requires client certificates.
-const restClientCertFile = "/tmp/flux-rest-client-cert"
-
 type restAccess struct {
 	Allowlist      string // YAML flow sequence
 	IncludeMembers string // allowlist_include_members
@@ -42,7 +40,7 @@ func patroniRESTAccess(clientCert bool, etcdHosts string) restAccess {
 	return restAccess{Allowlist: patroniAPIAllowlist(etcdHosts), IncludeMembers: "true", VerifyClient: "none"}
 }
 
-func restClientCertEnforced() bool { return files.Exists(restClientCertFile) }
+func restClientCertEnforced() bool { return files.Exists(paths.RESTClientCert) }
 
 // patroniCtlSection makes Patroni present the member certificate on its own
 // REST API calls to the other members.
@@ -69,22 +67,22 @@ func reconcileRESTAccess(cfg *config.Config, ec *etcdmgr.Client) {
 	if !known {
 		return
 	}
-	if _, err := os.Stat("/etc/patroni/patroni.yml"); err != nil {
+	if _, err := os.Stat(paths.PatroniConfig); err != nil {
 		return
 	}
-	if want == restClientCertEnforced() && patroniYAMLHasAccess("/etc/patroni/patroni.yml", patroniRESTAccess(want, cfg.EtcdHosts)) {
+	if want == restClientCertEnforced() && patroniYAMLHasAccess(paths.PatroniConfig, patroniRESTAccess(want, cfg.EtcdHosts)) {
 		return
 	}
 	if want {
-		if err := os.WriteFile(restClientCertFile, nil, 0o644); err != nil {
+		if err := os.WriteFile(paths.RESTClientCert, nil, 0o644); err != nil {
 			return
 		}
 		pkglog.Infof("every member presents its certificate: Patroni's REST API write endpoints now require one")
 	} else {
-		_ = os.Remove(restClientCertFile)
+		_ = os.Remove(paths.RESTClientCert)
 		pkglog.Infof("a member does not present a certificate: Patroni's REST API write endpoints answer the members' addresses")
 	}
-	updatePatroniYAMLMembers("/etc/patroni/patroni.yml", cfg.PatroniEtcdHosts, patroniRESTAccess(want, cfg.EtcdHosts))
+	updatePatroniYAMLMembers(paths.PatroniConfig, cfg.PatroniEtcdHosts, patroniRESTAccess(want, cfg.EtcdHosts))
 }
 
 // patroniYAMLHasAccess reports whether path already carries access.

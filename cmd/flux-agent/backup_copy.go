@@ -14,6 +14,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
@@ -117,8 +118,8 @@ func peerConnString(cfg *config.Config, peer string) string {
 		"tcp_user_timeout=5000 keepalives=1 keepalives_idle=10 keepalives_interval=5 keepalives_count=2",
 		peer, cfg.HostPostgresPort)
 	if cfg.SSLEnabled {
-		conn += " sslmode=verify-ca sslrootcert=" + clusterCertDir + "/ca/ca.crt sslcert=" + clusterCertDir +
-			"/postgres/client.crt sslkey=" + clusterCertDir + "/postgres/client.key"
+		conn += " sslmode=verify-ca sslrootcert=" + paths.ClusterCerts + "/ca/ca.crt sslcert=" + paths.ClusterCerts +
+			"/postgres/client.crt sslkey=" + paths.ClusterCerts + "/postgres/client.key"
 	}
 	return conn
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 func prefixes(values ...string) []netip.Prefix {
@@ -210,19 +211,19 @@ func TestAnOutsideLoginIsLoggedOnceAnHourAndForgottenAfterAMonth(t *testing.T) {
 }
 
 func TestAMovedClusterKeepsTheCertificateItsSourceShows(t *testing.T) {
-	old := sourceCertDir
-	defer func() { sourceCertDir = old }()
-	sourceCertDir = t.TempDir()
+	old := paths.SourceCerts
+	defer func() { paths.SourceCerts = old }()
+	paths.SourceCerts = t.TempDir()
 	if got := peerCAs(&config.Config{}); len(got) != 1 {
 		t.Fatalf("%v", got)
 	}
-	if err := os.MkdirAll(filepath.Join(sourceCertDir, "ca"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(paths.SourceCerts, "ca"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sourceCertDir, "ca", "ca.crt"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(paths.SourceCerts, "ca", "ca.crt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := peerCAs(&config.Config{}); len(got) != 2 || got[1] != sourceCertDir+"/ca/ca.crt" {
+	if got := peerCAs(&config.Config{}); len(got) != 2 || got[1] != paths.SourceCerts+"/ca/ca.crt" {
 		t.Fatalf("with MOVE_FROM gone its CA is still needed: %v", got)
 	}
 }

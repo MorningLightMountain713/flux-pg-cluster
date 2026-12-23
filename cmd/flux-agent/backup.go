@@ -17,6 +17,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -66,7 +67,7 @@ func runBackup(args []string) {
 		pkglog.Warnf("could not load %s: %v — continuing with env-derived values", config.ClusterEnvFile, err)
 	}
 
-	dir := envStrOr("BACKUP_DIR", "/var/lib/postgresql/backups")
+	dir := envStrOr("BACKUP_DIR", paths.Backups)
 	interval := envIntOr("BACKUP_INTERVAL_SECONDS", 86400)
 	if interval < 60 {
 		pkglog.Warnf("BACKUP_INTERVAL_SECONDS too low (%d) — clamping to 60", interval)
@@ -236,7 +237,7 @@ func writeDump(cfg *config.Config, pgDumpAll, tmpPath string) error {
 	gz := gzip.NewWriter(f)
 
 	args := []string{
-		"-h", "/var/run/postgresql",
+		"-h", paths.PostgresSockets,
 		"-p", strconv.Itoa(cfg.PostgresPort),
 		"-U", "postgres",
 		"--clean", "--if-exists",

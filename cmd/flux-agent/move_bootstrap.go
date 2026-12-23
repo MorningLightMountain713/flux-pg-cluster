@@ -12,6 +12,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 // moveCloneLeaseTTL is how long the copier's lease outlives its last renewal.
@@ -153,14 +154,14 @@ func reconcileMovedTo(cfg *config.Config, ec *etcdmgr.Client) {
 		return
 	}
 	if cfg.SSLEnabled {
-		if !files.Exists(targetCertDir + "/ca/ca.crt") {
-			if err := runCertsScript("/app/generate-certs.sh", cfg, to.App, targetCertDir); err != nil {
+		if !files.Exists(paths.TargetCerts + "/ca/ca.crt") {
+			if err := runCertsScript(paths.CertsScript, cfg, to.App, paths.TargetCerts); err != nil {
 				pkglog.Warnf("certificates of %s, which this cluster moved to: %v", to.App, err)
 				return
 			}
 			pkglog.Infof("certificates of %s, which this cluster moved to, derived", to.App)
 		}
-		if _, err := refreshPeerCABundle(peerCABundle, peerCAs(cfg)); err != nil {
+		if _, err := refreshPeerCABundle(paths.PeerCABundle, peerCAs(cfg)); err != nil {
 			pkglog.Warnf("peer CA bundle: %v", err)
 		}
 	}

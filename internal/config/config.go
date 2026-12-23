@@ -9,9 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
-const ClusterEnvFile = "/etc/cluster_env"
+const ClusterEnvFile = paths.ClusterEnv
 
 // The passwords of a spec that sets none. They are published with the image.
 const (

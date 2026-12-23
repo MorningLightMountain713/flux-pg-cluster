@@ -11,6 +11,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fence"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -269,7 +270,7 @@ func (w *proxyWatch) stopIfReplaced(ctx context.Context, now time.Time) {
 		return
 	}
 	timeline := w.view.answers[by].info.Timeline
-	if err := fence.Stop(fenceSocket); err != nil {
+	if err := fence.Stop(paths.FenceSocket); err != nil {
 		pkglog.Warnf("proxy: %s replaced this primary on timeline %d; stopping PostgreSQL: %v", by, timeline, err)
 		return
 	}

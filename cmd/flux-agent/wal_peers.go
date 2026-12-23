@@ -17,14 +17,13 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 // wal-peers keeps one psql session per peer open, so a restore_command lookup
 // costs a peer one round trip instead of a connection (TCP, TLS and
 // authentication: about six over the members' links). wal-restore asks it over
-// walPeersSocket and asks the peers itself when it does not answer.
-
-const walPeersSocket = "/run/flux-wal/wal.sock"
+// paths.WALPeersSocket and asks the peers itself when it does not answer.
 
 // walPeersLookupTimeout bounds one lookup, every peer included.
 const walPeersLookupTimeout = 60 * time.Second
@@ -273,7 +272,7 @@ func runWALPeers() {
 	if err := config.LoadClusterEnv(cfg); err != nil {
 		pkglog.Fatalf("wal-peers: cannot load %s: %v", config.ClusterEnvFile, err)
 	}
-	l, err := listenOwnerOnly(walPeersSocket, "postgres")
+	l, err := listenOwnerOnly(paths.WALPeersSocket, "postgres")
 	if err != nil {
 		pkglog.Fatalf("wal-peers: %v", err)
 	}
@@ -290,7 +289,7 @@ func runWALPeers() {
 		c := current()
 		return startPsqlSession("psql", peerConnString(c, peer), peerSQLEnv(c))
 	})
-	pkglog.Infof("wal-peers: listening on %s", walPeersSocket)
+	pkglog.Infof("wal-peers: listening on %s", paths.WALPeersSocket)
 	if err := serveWALPeers(l, w, func() []string { return restorePeers(current()) }); err != nil {
 		pkglog.Fatalf("wal-peers: %v", err)
 	}

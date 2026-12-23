@@ -24,6 +24,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -74,13 +75,13 @@ type recoveryAuthority struct {
 func localNodeIdentity(cfg *config.Config) nodeIdentity {
 	identity := nodeIdentity{
 		BootstrapProtocol:  1,
-		BootstrapEtcdEmpty: etcdDataDirectoryIsFresh("/var/lib/etcd"),
+		BootstrapEtcdEmpty: etcdDataDirectoryIsFresh(paths.EtcdData),
 		AppName:            cfg.AppName,
 		PatroniScope:       cfg.PatroniScope,
 		NodeName:           cfg.MyName,
-		PGDataEmpty:        directoryIsEmpty(postgresMount),
-		EtcdDataEmpty:      etcdRecoveryDataEmpty("/var/lib/etcd"),
-		EtcdVoters:         readVoterRecord(voterRecordFile),
+		PGDataEmpty:        directoryIsEmpty(paths.PostgresMount),
+		EtcdDataEmpty:      etcdRecoveryDataEmpty(paths.EtcdData),
+		EtcdVoters:         readVoterRecord(paths.EtcdVoters),
 		MembershipView:     membershipNames(cfg.EtcdInitialCluster),
 		FormerMembers:      formerMembers(pgDataDir()),
 	}
@@ -94,7 +95,7 @@ func localNodeIdentity(cfg *config.Config) nodeIdentity {
 	// A legacy empty-state reply did not check remembered replacement identity.
 	// Only the versioned, signed reply can positively authorize new creation.
 	remembered := *cfg
-	if err := restoreReplacementIdentity(&remembered, replacementIdentityFile); err != nil {
+	if err := restoreReplacementIdentity(&remembered, paths.ReplacementIdentity); err != nil {
 		identity.IdentityError = err.Error()
 	}
 	identity.RememberedSystemID = remembered.ExpectedSystemID
@@ -605,7 +606,7 @@ func confirmFreshClusterWithPeers(cfg *config.Config, pinnedSource string) bool 
 			return false
 		}
 		local := localNodeIdentity(cfg)
-		if !local.PGDataEmpty || local.PostgresListening || !etcdDataDirectoryIsFresh("/var/lib/etcd") ||
+		if !local.PGDataEmpty || local.PostgresListening || !etcdDataDirectoryIsFresh(paths.EtcdData) ||
 			local.IdentityError != "" || local.RememberedSystemID != "" && local.RememberedSystemID != pinnedSource {
 			pkglog.Errorf("AUTOMATIC BOOTSTRAP BLOCKED: local data or database identity survives")
 			return false

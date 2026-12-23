@@ -16,6 +16,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 // runEtcdStart preserves durable Raft state, joins only the pinned database's
@@ -24,7 +25,7 @@ import (
 // one seed database. No existing PostgreSQL data is deleted or reinitialized.
 func runEtcdStart(args []string) {
 	fs := flag.NewFlagSet("etcd-start", flag.ExitOnError)
-	dataDir := fs.String("data-dir", "/var/lib/etcd", "etcd data directory")
+	dataDir := fs.String("data-dir", paths.EtcdData, "etcd data directory")
 	forceNewClusterFlagFile := fs.String("fnf-flag", "/tmp/force-new-cluster", "force-new-cluster flag file")
 	clusterToken := fs.String("cluster-token", "postgres-cluster-token", "etcd cluster token")
 	_ = fs.Parse(args)
@@ -336,7 +337,7 @@ func extractHostFromURL(u string) string {
 // ETCD_INITIAL_CLUSTER string derived from actual registered members (needed
 // to satisfy etcd v3.3's "member count is unequal" check).
 func tryJoinExisting(cfg *config.Config, sslOpts, otherIPs []string, forceRejoin bool, maxRetries int) (string, string, error) {
-	return tryJoinExistingWithLoader(cfg, sslOpts, otherIPs, forceRejoin || !etcdHasLocalState("/var/lib/etcd"), maxRetries, config.LoadClusterEnv)
+	return tryJoinExistingWithLoader(cfg, sslOpts, otherIPs, forceRejoin || !etcdHasLocalState(paths.EtcdData), maxRetries, config.LoadClusterEnv)
 }
 
 func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, forceRejoin bool, maxRetries int,
@@ -508,7 +509,7 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 	pgDataEmpty := !files.Exists(filepath.Join(pgDataDir(), "global", "pg_control"))
 	if src, moving, _ := cfg.MoveSource(); moving && pgDataEmpty {
 		// Patroni's standby bootstrap copies the source; etcd forms empty.
-		if reason := moveBootstrapBlocked(cfg, postgresMount, dataDir); reason != "" {
+		if reason := moveBootstrapBlocked(cfg, paths.PostgresMount, dataDir); reason != "" {
 			pkglog.Errorf("move bootstrap blocked: %s", reason)
 			return ""
 		}
@@ -526,7 +527,7 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 		return "new"
 	}
 	if pgDataEmpty && (cfg.AutoBootstrapIfFresh || cfg.AllowNewClusterBootstrap) {
-		if cfg.ExpectedSystemID != "" || !directoryIsEmpty(postgresMount) ||
+		if cfg.ExpectedSystemID != "" || !directoryIsEmpty(paths.PostgresMount) ||
 			!etcdDataDirectoryIsFresh(dataDir) ||
 			cfg.MyName != bootstrapCandidate(cfg.EtcdInitialCluster) ||
 			cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "" {
@@ -550,7 +551,7 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 		pkglog.Warnf("AUTOMATIC DATABASE CREATION: every declared instance confirmed empty data; external backups are operator-managed")
 		newDir, err := newClusterDataDir()
 		if err == nil {
-			err = initializePostgresCluster(cfg, postgresMount, newDir)
+			err = initializePostgresCluster(cfg, paths.PostgresMount, newDir)
 		}
 		if err != nil {
 			pkglog.Errorf("automatic database creation failed; preserving all files: %v", err)

@@ -9,10 +9,8 @@ import (
 	"sync"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
-
-// postgresMount is where the deployment mounts PostgreSQL's volume.
-const postgresMount = "/var/lib/postgresql/data"
 
 // activeDataFile names, inside the mount, the data directory that runs when the
 // mount holds more than one (during and after a major upgrade).
@@ -101,7 +99,7 @@ func (f *dataDirFinder) current() (string, error) {
 	return dir, nil
 }
 
-var memberDataDir = dataDirFinder{mount: postgresMount}
+var memberDataDir = dataDirFinder{mount: paths.PostgresMount}
 
 // pgDataDir is this member's PostgreSQL data directory. init refuses to start a
 // member whose mount cannot be read this way.
@@ -117,7 +115,7 @@ func pgDataDir() string {
 // located data directory, or for an empty volume mount/pg<major> at the
 // planned major. Creation, cloning and Patroni's data_dir use it.
 func newClusterDataDir() (string, error) {
-	dir, found, err := locateDataDir(postgresMount)
+	dir, found, err := locateDataDir(paths.PostgresMount)
 	if err != nil || found {
 		return dir, err
 	}
@@ -125,5 +123,5 @@ func newClusterDataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return newDataDir(postgresMount, plan.Run), nil
+	return newDataDir(paths.PostgresMount, plan.Run), nil
 }

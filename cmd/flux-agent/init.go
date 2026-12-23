@@ -20,6 +20,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 // runInit performs the one-shot cluster initialization that entrypoint.sh used
@@ -27,27 +28,27 @@ import (
 // from template, generate SSL certificates, write /etc/cluster_env.
 func runInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
-	templatePath := fs.String("template", "/app/patroni.yml.tpl", "Patroni config template")
-	outPath := fs.String("out", "/etc/patroni/patroni.yml", "Patroni config output path")
-	certsScript := fs.String("certs-script", "/app/generate-certs.sh", "shell script for cert generation")
+	templatePath := fs.String("template", paths.PatroniTemplate, "Patroni config template")
+	outPath := fs.String("out", paths.PatroniConfig, "Patroni config output path")
+	certsScript := fs.String("certs-script", paths.CertsScript, "shell script for cert generation")
 	_ = fs.Parse(args)
 
 	pkglog.Section("FLUX PG CLUSTER — DYNAMIC PATRONI CLUSTER (Go agent)")
 	// init runs as the container starts, before supervise starts PostgreSQL.
-	if err := removeStaleSocketLocks(postgresSocketDir); err != nil {
+	if err := removeStaleSocketLocks(paths.PostgresSockets); err != nil {
 		pkglog.Fatalf("remove the previous container's socket locks: %v", err)
 	}
-	if layoutMoveInProgress(postgresMount) {
-		dest, err := moveRootCluster(postgresMount, "")
+	if layoutMoveInProgress(paths.PostgresMount) {
+		dest, err := moveRootCluster(paths.PostgresMount, "")
 		if err != nil {
 			pkglog.Fatalf("finish moving the cluster into the versioned layout: %v", err)
 		}
 		pkglog.Infof("finished moving the cluster into %s", dest)
 	}
-	if _, _, err := locateDataDir(postgresMount); err != nil {
+	if _, _, err := locateDataDir(paths.PostgresMount); err != nil {
 		pkglog.Fatalf("PostgreSQL data directory: %v", err)
 	}
-	versionFile := "/app/VERSION"
+	versionFile := paths.ImageVersion
 	if data, err := os.ReadFile(versionFile); err == nil {
 		pkglog.Infof("version: %s", strings.TrimSpace(string(data)))
 	}
@@ -103,7 +104,7 @@ func runInit(args []string) {
 		pkglog.Warnf("No cluster IPs from API, using MY_IP only")
 		ips = []string{myIP}
 	}
-	if err := restoreReplacementIdentity(cfg, replacementIdentityFile); err != nil {
+	if err := restoreReplacementIdentity(cfg, paths.ReplacementIdentity); err != nil {
 		pkglog.Fatalf("replacement identity: %v", err)
 	}
 	if err := dropReturnedMembers(pgDataDir(), ips); err != nil {
@@ -143,25 +144,25 @@ func runInit(args []string) {
 		if cfg.SSLPassphrase == "" {
 			pkglog.Fatalf("SSL_ENABLED=true but SSL_PASSPHRASE is empty")
 		}
-		if err := runCertsScript(*certsScript, cfg, cfg.AppName, clusterCertDir); err != nil {
+		if err := runCertsScript(*certsScript, cfg, cfg.AppName, paths.ClusterCerts); err != nil {
 			pkglog.Fatalf("certificate generation failed: %v", err)
 		}
 		pkglog.Infof("certificate generation complete")
 		if src, moving, err := cfg.MoveSource(); err != nil {
 			pkglog.Fatalf("move: %v", err)
 		} else if moving {
-			if err := runCertsScript(*certsScript, cfg, src.App, sourceCertDir); err != nil {
+			if err := runCertsScript(*certsScript, cfg, src.App, paths.SourceCerts); err != nil {
 				pkglog.Fatalf("certificates of the move's source %s: %v", src.App, err)
 			}
 			pkglog.Infof("certificates of the move's source %s derived", src.App)
 		} else if h, err := readHistory(pgDataDir()); err == nil && h.MovedFrom != "" && h.MovedFrom != cfg.AppName {
 			// The app this cluster came from follows it as the way back, and a
 			// member not yet restarted without MOVE_FROM still shows its certificate.
-			if err := runCertsScript(*certsScript, cfg, h.MovedFrom, sourceCertDir); err != nil {
+			if err := runCertsScript(*certsScript, cfg, h.MovedFrom, paths.SourceCerts); err != nil {
 				pkglog.Warnf("certificates of %s, which this cluster moved from: %v", h.MovedFrom, err)
 			}
 		}
-		if err := writePeerCABundle(peerCABundle, peerCAs(cfg)...); err != nil {
+		if err := writePeerCABundle(paths.PeerCABundle, peerCAs(cfg)...); err != nil {
 			pkglog.Fatalf("peer CA bundle: %v", err)
 		}
 	}
@@ -176,7 +177,7 @@ func runInit(args []string) {
 		if err := recordMoveSourceIPs(ips); err != nil {
 			pkglog.Warnf("record the source's members for WAL restores: %v", err)
 		}
-		if _, found, err := locateDataDir(postgresMount); err == nil && !found {
+		if _, found, err := locateDataDir(paths.PostgresMount); err == nil && !found {
 			major, err := sourceMajor(cfg, src)
 			if err != nil {
 				pkglog.Fatalf("the move's source major: %v", err)
@@ -193,7 +194,7 @@ func runInit(args []string) {
 	if err != nil {
 		pkglog.Fatalf("choose PostgreSQL major: %v", err)
 	}
-	pgBinDir := filepath.Join(postgresRoot, plan.Run, "bin")
+	pgBinDir := filepath.Join(paths.PostgresRoot, plan.Run, "bin")
 	dataDir, err := newClusterDataDir()
 	if err != nil {
 		pkglog.Fatalf("PostgreSQL data directory: %v", err)
@@ -211,14 +212,14 @@ func runInit(args []string) {
 	pkglog.Infof("patroni.yml written to %s", *outPath)
 
 	// Postgres data directory permissions
-	if err := os.MkdirAll(postgresMount, 0o700); err != nil {
+	if err := os.MkdirAll(paths.PostgresMount, 0o700); err != nil {
 		pkglog.Errorf("mkdir postgres data: %v", err)
 	}
-	_ = exec.Command("chown", "-R", "postgres:postgres", postgresMount).Run()
-	_ = exec.Command("chmod", "700", postgresMount).Run()
+	_ = exec.Command("chown", "-R", "postgres:postgres", paths.PostgresMount).Run()
+	_ = exec.Command("chmod", "700", paths.PostgresMount).Run()
 
 	// etcd data directory
-	if err := os.MkdirAll("/var/lib/etcd", 0o700); err != nil {
+	if err := os.MkdirAll(paths.EtcdData, 0o700); err != nil {
 		pkglog.Errorf("mkdir etcd data: %v", err)
 	}
 
@@ -445,30 +446,15 @@ func patroniEtcdHosts(cfg *config.Config, ips []string) string {
 	return strings.Join(hosts, ",")
 }
 
-const (
-	clusterCertDir = "/etc/ssl/cluster"
-	// targetCertDir holds the CA and client certificates of the app this
-	// cluster moved to, which it follows after the cutover.
-	targetCertDir = "/etc/ssl/target"
-	// peerCABundle is what a member's outgoing PostgreSQL connections trust:
-	// its own cluster's CA, the source's while it moves, the target's once it
-	// moved away. Its servers know the certificate a login shows by it.
-	peerCABundle = "/etc/ssl/peers/ca-bundle.crt"
-)
-
-// sourceCertDir holds a move's source's CA and client certificates, from
-// the passphrase the two apps share and the source's name.
-var sourceCertDir = "/etc/ssl/source"
-
 // peerCAs are the CAs a member's outgoing connections trust: its own
 // cluster's, the source's while it moves, the target's once it moved away.
 func peerCAs(cfg *config.Config) []string {
-	cas := []string{clusterCertDir + "/ca/ca.crt"}
-	if files.Exists(sourceCertDir + "/ca/ca.crt") {
-		cas = append(cas, sourceCertDir+"/ca/ca.crt")
+	cas := []string{paths.ClusterCerts + "/ca/ca.crt"}
+	if files.Exists(paths.SourceCerts + "/ca/ca.crt") {
+		cas = append(cas, paths.SourceCerts+"/ca/ca.crt")
 	}
-	if files.Exists(targetCertDir + "/ca/ca.crt") {
-		cas = append(cas, targetCertDir+"/ca/ca.crt")
+	if files.Exists(paths.TargetCerts + "/ca/ca.crt") {
+		cas = append(cas, paths.TargetCerts+"/ca/ca.crt")
 	}
 	return cas
 }
@@ -478,9 +464,9 @@ func peerCAs(cfg *config.Config) []string {
 // certificate it cannot verify. The source knows its own CA alone, and this
 // cluster knows both (peerCAs), so a moving member shows the source's.
 func memberClientCert(cfg *config.Config) (cert, key string) {
-	dir := clusterCertDir
+	dir := paths.ClusterCerts
 	if _, moving, _ := cfg.MoveSource(); moving {
-		dir = sourceCertDir
+		dir = paths.SourceCerts
 	}
 	return dir + "/postgres/client.crt", dir + "/postgres/client.key"
 }
@@ -531,7 +517,7 @@ func runCertsScript(script string, cfg *config.Config, appName, certDir string) 
 // each old timeline's last segment to .partial at a promotion, leaving a
 // replica nothing to read it from. Elsewhere the cluster's archive_mode applies.
 func localArchiveMode(dataDir string) string {
-	if filepath.Clean(dataDir) == postgresMount {
+	if filepath.Clean(dataDir) == paths.PostgresMount {
 		return "    archive_mode: 'off'\n"
 	}
 	return ""
@@ -583,7 +569,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 	clientSSL := "      sslmode: prefer"
 	if cfg.SSLEnabled {
 		cert, key := memberClientCert(cfg)
-		clientSSL = "      sslmode: verify-ca\n      sslrootcert: " + peerCABundle + "\n      sslcert: " + cert + "\n      sslkey: " + key
+		clientSSL = "      sslmode: verify-ca\n      sslrootcert: " + paths.PeerCABundle + "\n      sslcert: " + cert + "\n      sslkey: " + key
 	}
 	access := patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts)
 	standby, moveMethod, err := moveBootstrap(cfg)

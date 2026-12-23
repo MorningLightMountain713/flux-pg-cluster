@@ -18,6 +18,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
@@ -69,7 +70,7 @@ func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client) bool {
 }
 
 func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) {
-	v, err := encodeEtcdJSON(memberAdvert{Version: version, Majors: availablePostgresMajors(postgresRoot),
+	v, err := encodeEtcdJSON(memberAdvert{Version: version, Majors: availablePostgresMajors(paths.PostgresRoot),
 		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.SSLEnabled, PGClientCert: cfg.SSLEnabled,
 		LayoutConvert: true, RootLayout: rootLayout(), Links: memberLinks.roundTrips(),
 		ClusterSettings: clusterSettings(cfg)})
@@ -87,7 +88,7 @@ func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPl
 // that stops leaves Patroni's member list before its advert expires, so a
 // member listed as running without an advert runs an image that writes none.
 func advertTTL(cfg *config.Config) int {
-	return promiseSeconds(cfg, pgDataDir(), ttlRecordFile) + 3*cfg.UpdateIntervalSeconds + 10
+	return promiseSeconds(cfg, pgDataDir(), paths.PatroniTTL) + 3*cfg.UpdateIntervalSeconds + 10
 }
 
 func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) (upgradeView, string, error) {
@@ -126,7 +127,7 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 	}
 	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
 	defer pc.Close()
-	v.FailoverHeld = !proc.Running(proc.Patroni) || files.Exists(patroniHeldFile)
+	v.FailoverHeld = !proc.Running(proc.Patroni) || files.Exists(paths.PatroniHeld)
 	if info, err := pc.GetInfo(ctx, "127.0.0.1"); err == nil {
 		v.Primary = info.State == "running" && (info.Role == "primary" || info.Role == "master")
 		v.FailoverHeld = v.FailoverHeld || info.Pause
@@ -193,7 +194,7 @@ func runUpgradeAction(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw
 			if err != nil {
 				return err
 			}
-			if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, filepath.Join(postgresRoot, plan.Run, "bin"), dir); err != nil {
+			if err := renderPatroniConfig(paths.PatroniTemplate, paths.PatroniConfig, cfg, filepath.Join(paths.PostgresRoot, plan.Run, "bin"), dir); err != nil {
 				return err
 			}
 			proc.Start(proc.Patroni)
@@ -211,7 +212,7 @@ func beginUpgrade(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw str
 	if err != nil {
 		return fmt.Errorf("read template1 locale: %v: %s", err, row)
 	}
-	control, err := pg.ReadControl(filepath.Join(postgresRoot, from, "bin"), pgDataDir())
+	control, err := pg.ReadControl(filepath.Join(paths.PostgresRoot, from, "bin"), pgDataDir())
 	if err != nil {
 		return err
 	}
@@ -260,9 +261,9 @@ func createRecord(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw str
 // scratch cluster of the new major, and returns why the upgrade is refused,
 // or "". A refusal found here costs no outage.
 func liveUpgradeCheck(cfg *config.Config, r upgradeRecord) string {
-	oldBin := filepath.Join(postgresRoot, r.From, "bin")
-	newBin := filepath.Join(postgresRoot, r.To, "bin")
-	dir := "/tmp/flux-pg-upgrade-check"
+	oldBin := filepath.Join(paths.PostgresRoot, r.From, "bin")
+	newBin := filepath.Join(paths.PostgresRoot, r.To, "bin")
+	dir := paths.UpgradeCheck
 	defer os.RemoveAll(dir)
 	if err := os.RemoveAll(dir); err != nil {
 		return "pg_upgrade --check: " + err.Error()
@@ -276,7 +277,7 @@ func liveUpgradeCheck(cfg *config.Config, r upgradeRecord) string {
 	if out, err := runAsPostgres(upgradeInitdbArgs(r.To, newBin, dir, r.Locale)); err != nil {
 		return fmt.Sprintf("pg_upgrade --check: initdb: %v: %s", err, tail(out))
 	}
-	args := pgUpgradeLiveCheckArgs(oldBin, newBin, pgDataDir(), dir, "/var/run/postgresql", cfg.PostgresPort)
+	args := pgUpgradeLiveCheckArgs(oldBin, newBin, pgDataDir(), dir, paths.PostgresSockets, cfg.PostgresPort)
 	if out, err := runAsPostgres(args); err != nil {
 		return fmt.Sprintf("pg_upgrade --check (live): %v: %s", err, tail(out))
 	}
@@ -292,7 +293,7 @@ func sealLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw strin
 	if err := stopPatroni(); err != nil {
 		return err
 	}
-	control, err := pg.ReadControl(filepath.Join(postgresRoot, r.From, "bin"), pgDataDir())
+	control, err := pg.ReadControl(filepath.Join(paths.PostgresRoot, r.From, "bin"), pgDataDir())
 	if err != nil {
 		return err
 	}
@@ -319,7 +320,7 @@ func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecor
 		}
 		at = strings.TrimSpace(string(out))
 	} else {
-		control, err := pg.ReadControl(filepath.Join(postgresRoot, r.From, "bin"), pgDataDir())
+		control, err := pg.ReadControl(filepath.Join(paths.PostgresRoot, r.From, "bin"), pgDataDir())
 		if err != nil {
 			return err
 		}
@@ -423,19 +424,19 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	if err := stopPatroni(); err != nil {
 		return err
 	}
-	oldDir := newDataDir(postgresMount, r.From)
+	oldDir := newDataDir(paths.PostgresMount, r.From)
 	// The old directory stays the active one until the new major is linked,
 	// so a restart part way finds its data while both directories exist.
-	if err := files.WriteAtomic(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(oldDir)+"\n")); err != nil {
+	if err := files.WriteAtomic(filepath.Join(paths.PostgresMount, activeDataFile), []byte(filepath.Base(oldDir)+"\n")); err != nil {
 		return err
 	}
-	newDir := newDataDir(postgresMount, r.To)
-	oldBin := filepath.Join(postgresRoot, r.From, "bin")
-	newBin := filepath.Join(postgresRoot, r.To, "bin")
+	newDir := newDataDir(paths.PostgresMount, r.To)
+	oldBin := filepath.Join(paths.PostgresRoot, r.From, "bin")
+	newBin := filepath.Join(paths.PostgresRoot, r.To, "bin")
 	if err := os.RemoveAll(newDir); err != nil { // a previous attempt that never linked
 		return err
 	}
-	socketDir := "/tmp/flux-pg-upgrade"
+	socketDir := paths.UpgradeSockets
 	for _, d := range []string{newDir, socketDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
@@ -477,7 +478,7 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	if err := carryAgentState(cfg, oldDir, newDir, r.FromSystemID, newSID); err != nil {
 		return setStep(cfg, ec, raw, r2, stepFailed, "carry the agent's state: "+err.Error())
 	}
-	if err := files.WriteAtomic(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(newDir)+"\n")); err != nil {
+	if err := files.WriteAtomic(filepath.Join(paths.PostgresMount, activeDataFile), []byte(filepath.Base(newDir)+"\n")); err != nil {
 		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
 	}
 	r2.ToSystemID = newSID
@@ -488,13 +489,13 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 // refreshes planner statistics and lets the replicas reclone.
 func startNewMajor(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
 	r := *v.Record
-	newDir := newDataDir(postgresMount, r.To)
-	newBin := filepath.Join(postgresRoot, r.To, "bin")
+	newDir := newDataDir(paths.PostgresMount, r.To)
+	newBin := filepath.Join(paths.PostgresRoot, r.To, "bin")
 	if !proc.Running(proc.Patroni) {
 		if err := clearPatroniIdentity(cfg, ec); err != nil {
 			return fmt.Errorf("clear Patroni's state for the old identity: %w", err)
 		}
-		if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, newBin, newDir); err != nil {
+		if err := renderPatroniConfig(paths.PatroniTemplate, paths.PatroniConfig, cfg, newBin, newDir); err != nil {
 			return err
 		}
 		proc.Start(proc.Patroni)
@@ -504,7 +505,7 @@ func startNewMajor(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 		return nil // still starting
 	}
 	if out, err := runAsPostgres([]string{filepath.Join(newBin, "vacuumdb"), "--all", "--analyze-in-stages",
-		"-h", "/var/run/postgresql", "-p", fmt.Sprint(cfg.PostgresPort)}); err != nil {
+		"-h", paths.PostgresSockets, "-p", fmt.Sprint(cfg.PostgresPort)}); err != nil {
 		pkglog.Warnf("refresh planner statistics: %v: %s", err, tail(out))
 	}
 	proc.Restart(proc.Proxy, proc.Backup)
@@ -536,14 +537,14 @@ func recloneSelf(cfg *config.Config, ec *etcdmgr.Client, v upgradeView) error {
 	if err := stopPatroni(); err != nil {
 		return err
 	}
-	if err := dropOldData(postgresMount); err != nil {
+	if err := dropOldData(paths.PostgresMount); err != nil {
 		return err
 	}
-	if err := saveReplacementIdentity(cfg, postgresMount, replacementIdentityFile, r.ToSystemID, candidateIPs(cfg), []string{r.FromSystemID}); err != nil {
+	if err := saveReplacementIdentity(cfg, paths.PostgresMount, paths.ReplacementIdentity, r.ToSystemID, candidateIPs(cfg), []string{r.FromSystemID}); err != nil {
 		return err
 	}
-	newDir := newDataDir(postgresMount, r.To)
-	if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, filepath.Join(postgresRoot, r.To, "bin"), newDir); err != nil {
+	newDir := newDataDir(paths.PostgresMount, r.To)
+	if err := renderPatroniConfig(paths.PatroniTemplate, paths.PatroniConfig, cfg, filepath.Join(paths.PostgresRoot, r.To, "bin"), newDir); err != nil {
 		return err
 	}
 	proc.Start(proc.Patroni)
@@ -554,7 +555,7 @@ func recloneSelf(cfg *config.Config, ec *etcdmgr.Client, v upgradeView) error {
 // left as a second name for the new files, and records the upgrade done.
 func finishUpgrade(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw string) error {
 	r := *v.Record
-	old := newDataDir(postgresMount, r.From)
+	old := newDataDir(paths.PostgresMount, r.From)
 	if old != pgDataDir() {
 		if err := os.RemoveAll(old); err != nil {
 			return err
@@ -663,7 +664,7 @@ func stopPatroni() error {
 		if err != nil {
 			return err
 		}
-		pgCtl := filepath.Join(postgresRoot, strings.TrimSpace(string(major)), "bin", "pg_ctl")
+		pgCtl := filepath.Join(paths.PostgresRoot, strings.TrimSpace(string(major)), "bin", "pg_ctl")
 		if out, err := runAsPostgres([]string{pgCtl, "stop", "-D", dir, "-m", "fast", "-w", "-t", "120"}); err != nil {
 			return fmt.Errorf("pg_ctl stop: %v: %s", err, tail(out))
 		}
@@ -692,10 +693,10 @@ func runAsPostgres(args []string) ([]byte, error) {
 }
 
 func preUpgradeDump(cfg *config.Config, from, to string) (string, error) {
-	dir := envStrOr("BACKUP_DIR", "/var/lib/postgresql/backups")
+	dir := envStrOr("BACKUP_DIR", paths.Backups)
 	path := filepath.Join(dir, fmt.Sprintf("pre-upgrade-%s-to-%s-%s.sql.gz", from, to, time.Now().UTC().Format("20060102T150405Z")))
 	tmp := path + ".partial"
-	if err := writeDump(cfg, filepath.Join(postgresRoot, from, "bin", "pg_dumpall"), tmp); err != nil {
+	if err := writeDump(cfg, filepath.Join(paths.PostgresRoot, from, "bin", "pg_dumpall"), tmp); err != nil {
 		_ = os.Remove(tmp)
 		return "", err
 	}

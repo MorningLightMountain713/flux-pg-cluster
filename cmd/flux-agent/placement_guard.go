@@ -22,6 +22,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 const (
@@ -29,7 +30,6 @@ const (
 	placementLease         = 45 * time.Second
 	placementPoll          = 3 * time.Second
 	placementRecoveryDelay = placementLease + 2*placementPoll
-	placementViewFile      = "/run/flux-pg-placement.json"
 )
 
 func placementArmedFile() string { return filepath.Join(pgDataDir(), ".flux-agent", "placement-guard") }
@@ -58,7 +58,7 @@ func placementUptime() (time.Duration, error) {
 
 func readPlacementView() (placementView, bool) {
 	var view placementView
-	data, err := os.ReadFile(placementViewFile)
+	data, err := os.ReadFile(paths.PlacementView)
 	if err != nil || json.Unmarshal(data, &view) != nil {
 		return view, false
 	}
@@ -93,7 +93,7 @@ func placementMarkerExists(path string) bool {
 // processes in its PID namespace, including direct PostgreSQL sessions and
 // detached postmasters. Supervisor alone cannot fence detached children.
 func runSupervise() {
-	_ = os.Remove(placementViewFile)
+	_ = os.Remove(paths.PlacementView)
 	armed := placementMarkerExists(placementArmedFile())
 	enabled, _ := strconv.ParseBool(os.Getenv("FLUX_PLACEMENT_RECOVERY"))
 	if !enabled && !armed && !placementMarkerExists(placementRetiredFile()) {
@@ -182,7 +182,7 @@ func runSupervise() {
 			}
 			if !current.complete {
 				view = placementView{}
-				_ = os.Remove(placementViewFile)
+				_ = os.Remove(paths.PlacementView)
 				break
 			}
 			if !slices.Equal(view.IPs, current.ips) {
@@ -205,10 +205,10 @@ func runSupervise() {
 			view.Armed = armed
 			data, err := json.Marshal(view)
 			if err == nil {
-				err = files.WriteAtomic(placementViewFile, data)
+				err = files.WriteAtomic(paths.PlacementView, data)
 			}
 			if err != nil {
-				_ = os.Remove(placementViewFile)
+				_ = os.Remove(paths.PlacementView)
 				pkglog.Warnf("could not publish placement view: %v", err)
 			}
 		case <-watch.C:

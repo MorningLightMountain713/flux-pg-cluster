@@ -14,6 +14,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 // The settings a cluster has one value of live in Patroni's configuration in
@@ -118,9 +119,6 @@ func clusterTTL(dataDir string) int {
 	return int(dynamic.TTL)
 }
 
-// ttlRecordFile keeps the longest ttl this member may still be bound by.
-const ttlRecordFile = "/var/lib/etcd/.flux-patroni-ttl.json"
-
 // ttlRecordHold is how long a lowered ttl's predecessor still counts: while the
 // change spreads, a primary that has not read it asks for promises of the old one.
 const ttlRecordHold = time.Hour
@@ -173,7 +171,7 @@ func promiseSeconds(cfg *config.Config, dataDir, record string) int {
 func cmdPromiseSeconds() {
 	cfg := config.FromEnv()
 	_ = config.LoadClusterEnv(cfg)
-	fmt.Println(promiseSeconds(cfg, pgDataDir(), ttlRecordFile))
+	fmt.Println(promiseSeconds(cfg, pgDataDir(), paths.PatroniTTL))
 }
 
 // timersProblem says why Patroni could not run with the spec's timers, or "".

@@ -8,12 +8,9 @@ import (
 	"strings"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
-
-// moveSourceMajorFile records the source's PostgreSQL major for a moving
-// member whose volume holds no data yet: the copy must run that major.
-var moveSourceMajorFile = "/etc/flux-move/source-major"
 
 // sourceConnString reaches a source member's PostgreSQL as the superuser
 // (the two apps share the password), trusting the source's CA.
@@ -22,8 +19,8 @@ func sourceConnString(cfg *config.Config, src config.MoveSource, host string) st
 		"tcp_user_timeout=10000 keepalives=1 keepalives_idle=10 keepalives_interval=5 keepalives_count=3",
 		host, src.PGPort)
 	if cfg.SSLEnabled {
-		conn += " sslmode=verify-ca sslrootcert=" + sourceCertDir + "/ca/ca.crt sslcert=" + sourceCertDir +
-			"/postgres/client.crt sslkey=" + sourceCertDir + "/postgres/client.key"
+		conn += " sslmode=verify-ca sslrootcert=" + paths.SourceCerts + "/ca/ca.crt sslcert=" + paths.SourceCerts +
+			"/postgres/client.crt sslkey=" + paths.SourceCerts + "/postgres/client.key"
 	}
 	return conn
 }
@@ -58,10 +55,10 @@ func sourceMajor(cfg *config.Config, src config.MoveSource) (string, error) {
 
 // recordMoveSourceMajor writes major for currentPostgresPlan.
 func recordMoveSourceMajor(major string) error {
-	if err := os.MkdirAll(filepath.Dir(moveSourceMajorFile), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(paths.MoveSourceMajor), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(moveSourceMajorFile, []byte(major+"\n"), 0o644)
+	return os.WriteFile(paths.MoveSourceMajor, []byte(major+"\n"), 0o644)
 }
 
 // dataMajorOrMoveSource is the major of the data this member runs: its own
@@ -70,39 +67,35 @@ func dataMajorOrMoveSource(dataMajor string, found bool) string {
 	if found {
 		return dataMajor
 	}
-	b, err := os.ReadFile(moveSourceMajorFile)
+	b, err := os.ReadFile(paths.MoveSourceMajor)
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
 }
 
-// moveSourceIPsFile lists the source's members for restore_command while this
-// cluster follows its source; absent otherwise.
-var moveSourceIPsFile = "/etc/flux-move/source-ips"
-
 // recordMoveSourceIPs writes the source's members, or removes the list when
 // ips is empty (the move is done).
 func recordMoveSourceIPs(ips []string) error {
 	if len(ips) == 0 {
-		if err := os.Remove(moveSourceIPsFile); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(paths.MoveSourceIPs); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(moveSourceIPsFile), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(paths.MoveSourceIPs), 0o755); err != nil {
 		return err
 	}
-	tmp := moveSourceIPsFile + ".next"
+	tmp := paths.MoveSourceIPs + ".next"
 	if err := os.WriteFile(tmp, []byte(strings.Join(unionIPs(ips), "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, moveSourceIPsFile)
+	return os.Rename(tmp, paths.MoveSourceIPs)
 }
 
 // moveSourceIPs are the source's members restore_command asks, if any.
 func moveSourceIPs() []string {
-	b, err := os.ReadFile(moveSourceIPsFile)
+	b, err := os.ReadFile(paths.MoveSourceIPs)
 	if err != nil {
 		return nil
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
@@ -33,7 +34,7 @@ const layoutLeaseStale = 30 * time.Minute
 
 // rootLayout reports whether this member's cluster is at the volume's root.
 func rootLayout() bool {
-	return pgDataDir() == postgresMount && files.Exists(filepath.Join(postgresMount, "PG_VERSION"))
+	return pgDataDir() == paths.PostgresMount && files.Exists(filepath.Join(paths.PostgresMount, "PG_VERSION"))
 }
 
 type layoutAction string
@@ -214,21 +215,21 @@ func reconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 // moves the root cluster into pg<major>/, renders Patroni's configuration for
 // it and starts Patroni again.
 func convertToVersionedLayout(cfg *config.Config) error {
-	major, err := dataPostgresMajor(postgresMount)
+	major, err := dataPostgresMajor(paths.PostgresMount)
 	if err != nil {
 		return err
 	}
 	if err := stopPatroni(); err != nil {
 		return err
 	}
-	dir, err := moveRootCluster(postgresMount, major)
+	dir, err := moveRootCluster(paths.PostgresMount, major)
 	if err != nil {
 		proc.Start(proc.Patroni)
 		return err
 	}
 	pkglog.Infof("layout: moved PostgreSQL %s into %s", major, dir)
-	if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg,
-		filepath.Join(postgresRoot, major, "bin"), dir); err != nil {
+	if err := renderPatroniConfig(paths.PatroniTemplate, paths.PatroniConfig, cfg,
+		filepath.Join(paths.PostgresRoot, major, "bin"), dir); err != nil {
 		return err
 	}
 	proc.Start(proc.Patroni)

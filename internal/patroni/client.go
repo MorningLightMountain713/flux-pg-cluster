@@ -12,14 +12,16 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 // The member certificate, issued by the cluster's CA, presented to Patroni's
 // REST API: the write endpoints accept only a client holding one once the
 // cluster enforces it.
 var (
-	ClientCertFile = "/etc/ssl/cluster/patroni/server.crt"
-	ClientKeyFile  = "/etc/ssl/cluster/patroni/server.key"
+	ClientCertFile = paths.PatroniServerCrt
+	ClientKeyFile  = paths.PatroniServerKey
 )
 
 type Client struct {

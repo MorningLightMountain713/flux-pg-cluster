@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 func TestUpgradeInitdbArgsMatchTheOldCluster(t *testing.T) {
@@ -69,7 +71,7 @@ func TestPgUpgradeStartsTheOldServerWithItsOwnAccessFiles(t *testing.T) {
 }
 
 func TestTheLiveCheckReachesTheRunningServerAndLinksNothing(t *testing.T) {
-	args := pgUpgradeLiveCheckArgs("/o/bin", "/n/bin", "/data/pg15", "/tmp/check", "/var/run/postgresql", 5432)
+	args := pgUpgradeLiveCheckArgs("/o/bin", "/n/bin", "/data/pg15", "/tmp/check", paths.PostgresSockets, 5432)
 	for _, want := range []string{"--check", "--old-port=5432", "--socketdir=/var/run/postgresql", "--new-datadir=/tmp/check"} {
 		if !slices.Contains(args, want) {
 			t.Fatalf("missing %s: %v", want, args)

@@ -7,10 +7,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-)
 
-// postgresRoot holds one directory per PostgreSQL major the image carries.
-const postgresRoot = "/usr/lib/postgresql"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
+)
 
 // postgresMajorPlan says which PostgreSQL major runs on this member, and the
 // major the cluster is asked to upgrade to, if any.
@@ -33,7 +32,7 @@ func planPostgresMajor(dataMajor, requested, imageDefault, oldestNew string, ava
 		carried[major] = true
 	}
 	if len(carried) == 0 {
-		return postgresMajorPlan{}, fmt.Errorf("no PostgreSQL major under %s", postgresRoot)
+		return postgresMajorPlan{}, fmt.Errorf("no PostgreSQL major under %s", paths.PostgresRoot)
 	}
 	need := func(major, why string) error {
 		if !carried[major] {
@@ -104,7 +103,7 @@ func dataPostgresMajor(dataDir string) (string, error) {
 // OLDEST_NEW_CLUSTER_MAJOR.
 func currentPostgresPlan() (postgresMajorPlan, error) {
 	dataMajor := ""
-	dir, found, err := locateDataDir(postgresMount)
+	dir, found, err := locateDataDir(paths.PostgresMount)
 	if err != nil {
 		return postgresMajorPlan{}, err
 	}
@@ -118,7 +117,7 @@ func currentPostgresPlan() (postgresMajorPlan, error) {
 		strings.TrimSpace(os.Getenv("POSTGRES_MAJOR")),
 		strings.TrimSpace(os.Getenv("DEFAULT_POSTGRES_MAJOR")),
 		strings.TrimSpace(os.Getenv("OLDEST_NEW_CLUSTER_MAJOR")),
-		availablePostgresMajors(postgresRoot),
+		availablePostgresMajors(paths.PostgresRoot),
 	)
 }
 
@@ -129,7 +128,7 @@ func discoverPostgresBinDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(postgresRoot, plan.Run, "bin"), nil
+	return filepath.Join(paths.PostgresRoot, plan.Run, "bin"), nil
 }
 
 func majorNumber(major string) int {

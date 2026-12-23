@@ -15,6 +15,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
 
@@ -33,8 +34,8 @@ func sourceEtcdSSLOpts(cfg *config.Config) []string {
 	if !cfg.SSLEnabled {
 		return nil
 	}
-	return []string{"--cert=" + sourceCertDir + "/etcd/client.crt", "--key=" + sourceCertDir + "/etcd/client.key",
-		"--cacert=" + sourceCertDir + "/ca/ca.crt"}
+	return []string{"--cert=" + paths.SourceCerts + "/etcd/client.crt", "--key=" + paths.SourceCerts + "/etcd/client.key",
+		"--cacert=" + paths.SourceCerts + "/ca/ca.crt"}
 }
 
 // moveCutover holds what one cutover run works with.

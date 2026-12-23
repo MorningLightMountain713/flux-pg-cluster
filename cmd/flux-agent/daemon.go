@@ -22,6 +22,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
@@ -161,7 +162,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		primaryHold = placementHold{}
 	} else {
 		_ = os.WriteFile(noQuorumFile, []byte("0"), 0o644)
-		recordClusterTTL(ttlRecordFile, pgDataDir(), time.Now())
+		recordClusterTTL(paths.PatroniTTL, pgDataDir(), time.Now())
 		sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
 		specs, err := memberSpecs(sctx, cfg, ec)
 		scancel()
@@ -181,7 +182,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		reconcileLayout(cfg, ec, stable)
 		reconcilePostgresCredentials(cfg)
 		reconcilePrimaryPlacement(cfg, ec, stable)
-		if err := reconcilePatroniDCSEpoch(cfg, ec, patroniDCSIdentityFile, func() error {
+		if err := reconcilePatroniDCSEpoch(cfg, ec, paths.PatroniDCSIdentity, func() error {
 			pkglog.Warnf("verified control-plane identity changed — restarting Patroni to reset its cached Raft term")
 			return proc.Restart(proc.Patroni)
 		}); err != nil {
@@ -340,8 +341,8 @@ func etcdClientTLS(cfg *config.Config) *tls.Config {
 		// etcd has --client-cert-auth; we must present a client certificate or
 		// the TLS handshake will be rejected (making the process look "down").
 		if cert, err := tls.LoadX509KeyPair(
-			"/etc/ssl/cluster/etcd/client.crt",
-			"/etc/ssl/cluster/etcd/client.key",
+			paths.EtcdClientCert,
+			paths.EtcdClientKey,
 		); err == nil {
 			tlsCfg.Certificates = []tls.Certificate{cert}
 		}
@@ -586,14 +587,12 @@ func reconcilePatroniDCSConfig(cfg *config.Config, ec patroniConfigStore, specs 
 	}
 }
 
-const postgresCredentialsMarker = "/tmp/postgres-credentials-reconciled"
-
 // reconcilePostgresCredentials runs once per container lifetime, and only on
 // the writable primary. Roles are database state and therefore come from the
 // backup; environment secrets are deployment state. Re-applying them after a
 // restore lets replicas clone without operator SQL.
 func reconcilePostgresCredentials(cfg *config.Config) {
-	if files.Exists(postgresCredentialsMarker) || !files.DirExists(filepath.Join(pgDataDir(), "global")) {
+	if files.Exists(paths.CredentialsReconciled) || !files.DirExists(filepath.Join(pgDataDir(), "global")) {
 		return
 	}
 	out, err := pg.LocalBatch(cfg.PostgresPort, "SELECT CASE WHEN pg_is_in_recovery() THEN 'replica' ELSE 'primary' END;\n")
@@ -617,7 +616,7 @@ func reconcilePostgresCredentials(cfg *config.Config) {
 			return
 		}
 	}
-	if err := os.WriteFile(postgresCredentialsMarker, []byte("ok\n"), 0o600); err != nil {
+	if err := os.WriteFile(paths.CredentialsReconciled, []byte("ok\n"), 0o600); err != nil {
 		pkglog.Warnf("write PostgreSQL credential reconciliation marker: %v", err)
 	}
 	pkglog.Infof("reconciled postgres and replicator roles from configured credentials")
@@ -809,11 +808,10 @@ func handleEtcdUnreachable(cfg *config.Config, sslOpts, desiredIPs []string, des
 	}
 }
 
-const etcdRestartMarkerFile = "/tmp/etcd-last-restart"
 const etcdRestartCooldownSecs = 90
 
 func etcdRestartCooldownExpired() bool {
-	data, err := os.ReadFile(etcdRestartMarkerFile)
+	data, err := os.ReadFile(paths.EtcdLastRestart)
 	if err != nil {
 		return true
 	}
@@ -825,7 +823,7 @@ func etcdRestartCooldownExpired() bool {
 }
 
 func markEtcdRestart() {
-	_ = os.WriteFile(etcdRestartMarkerFile, []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o644)
+	_ = os.WriteFile(paths.EtcdLastRestart, []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o644)
 }
 
 // updateClusterEnv keeps /etc/cluster_env and patroni.yml in sync with the
@@ -834,7 +832,7 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 	previousIdentity := cfg.ExpectedSystemID
 	// Another process may have authenticated an empty replacement since this
 	// daemon started. Never overwrite its learned identity with our old snapshot.
-	if err := restoreReplacementIdentity(cfg, replacementIdentityFile); err != nil {
+	if err := restoreReplacementIdentity(cfg, paths.ReplacementIdentity); err != nil {
 		return err
 	}
 	ips, err := discoveryIPsAt(cfg, pgDataDir(), desiredIPs)
@@ -850,7 +848,7 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 	if err := cfg.WriteClusterEnv(); err != nil {
 		return err
 	}
-	updatePatroniYAMLMembers("/etc/patroni/patroni.yml", cfg.PatroniEtcdHosts,
+	updatePatroniYAMLMembers(paths.PatroniConfig, cfg.PatroniEtcdHosts,
 		patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), newHosts))
 	return nil
 }
@@ -861,7 +859,7 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 func recordVoters(cfg *config.Config, members []etcdmgr.Member) {
 	ips := voterIPs(members)
 	voters, hosts := strings.Join(ips, ","), patroniEtcdHosts(cfg, ips)
-	writeVoterRecord(voterRecordFile, ips)
+	writeVoterRecord(paths.EtcdVoters, ips)
 	if voters == cfg.EtcdVoters && hosts == cfg.PatroniEtcdHosts {
 		return
 	}
@@ -872,7 +870,7 @@ func recordVoters(cfg *config.Config, members []etcdmgr.Member) {
 		pkglog.Warnf("present members: %v", err)
 	}
 	if reload {
-		updatePatroniYAMLMembers("/etc/patroni/patroni.yml", hosts,
+		updatePatroniYAMLMembers(paths.PatroniConfig, hosts,
 			patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts))
 	}
 }

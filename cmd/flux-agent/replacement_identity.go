@@ -21,10 +21,9 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
-
-const replacementIdentityFile = "/var/lib/etcd/.flux-pg-identity.json"
 
 var errUnknownIdentity = errors.New("no known PostgreSQL cluster identity")
 var errConflictingReplacement = errors.New("conflicting replacement identity evidence")
@@ -152,7 +151,7 @@ func runningReplacementDatabase(info *patroni.NodeInfo, id string) bool {
 // may authenticate their live database; the ordinary curl-k polling client is
 // deliberately not used as positive trust evidence here.
 func legacyReplacementInfo(ctx context.Context, cfg *config.Config, ip string) (*patroni.NodeInfo, error) {
-	return legacyReplacementInfoAt(ctx, cfg, ip, "/etc/ssl/cluster/ca/ca.crt")
+	return legacyReplacementInfoAt(ctx, cfg, ip, paths.ClusterCA)
 }
 
 func legacyReplacementInfoAt(ctx context.Context, cfg *config.Config, ip, caPath string) (*patroni.NodeInfo, error) {
@@ -276,7 +275,7 @@ func gatherReplacementProofs(ctx context.Context, seed string, others []string,
 }
 
 func learnReplacementIdentity(ctx context.Context, cfg *config.Config, seed *etcdmgr.Client) (string, error) {
-	if cfg.PostgresReplicationPassword == "" || !directoryIsEmpty(postgresMount) {
+	if cfg.PostgresReplicationPassword == "" || !directoryIsEmpty(paths.PostgresMount) {
 		return "", errors.New("identity learning requires cluster credentials and empty PGDATA")
 	}
 	u, err := url.Parse(seed.Endpoint)
@@ -306,7 +305,7 @@ func learnReplacementIdentity(ctx context.Context, cfg *config.Config, seed *etc
 	if err != nil || current != p {
 		return "", errors.New("replacement authority changed during verification")
 	}
-	if err := saveReplacementIdentity(cfg, postgresMount, replacementIdentityFile, p.SystemID, ips, nil); err != nil {
+	if err := saveReplacementIdentity(cfg, paths.PostgresMount, paths.ReplacementIdentity, p.SystemID, ips, nil); err != nil {
 		return "", err
 	}
 	// Patroni starts as postgres and cannot traverse etcd's private directory.

@@ -16,6 +16,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 const testSystemID = "7658016226426196166"
@@ -150,7 +151,7 @@ func TestEtcdStatePreservesWALWithoutSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadataOnly := t.TempDir()
-	if err := os.WriteFile(filepath.Join(metadataOnly, filepath.Base(placementCohortFile)), []byte("{}"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(metadataOnly, filepath.Base(paths.PlacementCohort)), []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if etcdDataDirectoryIsFresh(metadataOnly) || !etcdRecoveryDataEmpty(metadataOnly) {

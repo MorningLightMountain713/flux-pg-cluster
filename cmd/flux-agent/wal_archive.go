@@ -18,6 +18,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -26,7 +27,7 @@ import (
 // database system (wal-archive/<system identifier>/): WAL and timeline
 // histories of one system are never restored into another, such as the
 // cluster a major upgrade creates.
-var walArchiveDir = filepath.Join(postgresMount, "wal-archive")
+var walArchiveDir = filepath.Join(paths.PostgresMount, "wal-archive")
 
 // walSystemID is the system identifier of the data directory a WAL path
 // belongs to. PostgreSQL passes archive_command and restore_command a path
@@ -64,7 +65,7 @@ func runWALArchive(args []string) {
 		pkglog.Errorf("wal-archive: want <path> <WAL file name>, got %q", args)
 		os.Exit(2)
 	}
-	if pgDataDir() == postgresMount {
+	if pgDataDir() == paths.PostgresMount {
 		return // data at the volume's root: the archive would sit inside it
 	}
 	maxBytes := envInt64Or("WAL_ARCHIVE_MAX_BYTES", 2<<30)
@@ -257,7 +258,7 @@ func runWALRestore(args []string) {
 			pkglog.Warnf("wal-restore %s from this member's archive: %v", name, err)
 			os.Exit(1)
 		}
-		clearRestoreMiss(restoreMissFile)
+		clearRestoreMiss(paths.WALRestoreMiss)
 		return
 	}
 	cfg := config.FromEnv()
@@ -265,7 +266,7 @@ func runWALRestore(args []string) {
 		pkglog.Warnf("wal-restore %s: cluster configuration: %v", name, err)
 		os.Exit(1)
 	}
-	data, peer, answers, served := askWALPeers(walPeersSocket, system, name, walPeersLookupTimeout+5*time.Second)
+	data, peer, answers, served := askWALPeers(paths.WALPeersSocket, system, name, walPeersLookupTimeout+5*time.Second)
 	if !served {
 		data, peer, answers = restoreFromPeers(restorePeers(cfg), func(peer string) ([]byte, error) {
 			return fetchPeerWAL(cfg, peer, system, name)
@@ -293,10 +294,10 @@ func runWALRestore(args []string) {
 			os.Exit(1)
 		}
 		pkglog.Infof("wal-restore %s from %s's archive", name, peer)
-		clearRestoreMiss(restoreMissFile)
+		clearRestoreMiss(paths.WALRestoreMiss)
 		return
 	}
-	if firstRestoreMiss(restoreMissFile, name) {
+	if firstRestoreMiss(paths.WALRestoreMiss, name) {
 		pkglog.Infof("%s", restoreMissMessage(name, answers))
 	}
 	os.Exit(1)
@@ -333,10 +334,6 @@ func restoreFromPeers(peers []string, fetch func(peer string) ([]byte, error)) (
 	}
 	return nil, "", answers
 }
-
-// restoreMissFile names the last file no archive held. PostgreSQL asks for
-// the segment it waits on every few seconds; a miss is logged once per file.
-const restoreMissFile = "/tmp/flux-wal-restore-miss"
 
 // firstRestoreMiss records name as missed and reports whether it was not
 // already the last miss.

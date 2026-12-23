@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 // Five members, .10 to .14; .12 to .14 are lost and .20 to .22 replace them.
@@ -95,7 +96,7 @@ func TestSurvivorsThatAreAMajorityRebuildNothing(t *testing.T) {
 
 func TestThisMembersOwnRecordsAreNoEtcdState(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{ttlRecordFile, voterRecordFile} {
+	for _, name := range []string{paths.PatroniTTL, paths.EtcdVoters} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.Base(name)), []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +110,7 @@ func TestThisMembersOwnRecordsAreNoEtcdState(t *testing.T) {
 	if err := archiveEtcdData(dir); err != nil {
 		t.Fatal(err)
 	}
-	if !files.Exists(filepath.Join(dir, filepath.Base(ttlRecordFile))) {
+	if !files.Exists(filepath.Join(dir, filepath.Base(paths.PatroniTTL))) {
 		t.Fatal("the longest promise was archived with etcd's state")
 	}
 }

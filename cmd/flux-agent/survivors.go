@@ -22,11 +22,6 @@ import (
 // rebuilds etcd as a single member, and the others leave their old etcd state
 // for the rebuilt cluster and rejoin with their data.
 
-// voterRecordFile keeps etcd's voting members of when this member last saw its
-// write quorum. It is on the volume: a survivor is recreated when the operator
-// changes its spec.
-const voterRecordFile = "/var/lib/etcd/.flux-etcd-voters.json"
-
 func readVoterRecord(path string) []string {
 	var ips []string
 	if b, err := os.ReadFile(path); err != nil || json.Unmarshal(b, &ips) != nil {

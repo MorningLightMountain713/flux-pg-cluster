@@ -10,11 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
 // SocketDir holds the Unix socket of a member's PostgreSQL.
-const SocketDir = "/var/run/postgresql"
+const SocketDir = paths.PostgresSockets
 
 // StatementLimit bounds the agent's own statements, as a limit on the client:
 // PostgreSQL's statement_timeout does not end a commit's wait for a replica.

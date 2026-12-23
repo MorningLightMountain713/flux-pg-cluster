@@ -26,11 +26,10 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
-
-const patroniDCSIdentityFile = "/tmp/patroni-dcs-identity"
 
 func newDCSBootstrapToken(base string) (string, error) {
 	var nonce [16]byte
@@ -197,7 +196,7 @@ func expectedSystemIDAt(cfg *config.Config, dataDir string) (string, error) {
 func expectedSystemID(cfg *config.Config) (string, error) {
 	id, err := expectedSystemIDAt(cfg, pgDataDir())
 	if errors.Is(err, errUnknownIdentity) {
-		return learnedSystemID(cfg, pgDataDir(), replacementIdentityFile)
+		return learnedSystemID(cfg, pgDataDir(), paths.ReplacementIdentity)
 	}
 	return id, err
 }
@@ -361,7 +360,7 @@ func etcdRecoveryDataEmpty(dataDir string) bool {
 	}
 	for _, entry := range entries {
 		switch entry.Name() {
-		case ".etcd3_api", ".flux-pg-identity.json", filepath.Base(placementCohortFile), filepath.Base(ttlRecordFile), filepath.Base(voterRecordFile):
+		case ".etcd3_api", ".flux-pg-identity.json", filepath.Base(paths.PlacementCohort), filepath.Base(paths.PatroniTTL), filepath.Base(paths.EtcdVoters):
 			if !entry.Type().IsRegular() {
 				return false
 			}
@@ -387,7 +386,7 @@ func archiveEtcdData(dataDir string) error {
 	}
 	for _, entry := range entries {
 		switch entry.Name() {
-		case ".flux-etcd-archives", ".flux-pg-identity.json", filepath.Base(ttlRecordFile):
+		case ".flux-etcd-archives", ".flux-pg-identity.json", filepath.Base(paths.PatroniTTL):
 			continue // this member's own, not etcd's
 		}
 		if err := os.Rename(filepath.Join(dataDir, entry.Name()), filepath.Join(dest, entry.Name())); err != nil {
@@ -447,7 +446,7 @@ func runCreateCluster(args []string) {
 	if err != nil {
 		pkglog.Fatalf("cluster creation refused: %v", err)
 	}
-	if err := createCluster(cfg, postgresMount, dataDir, *confirm, *token); err != nil {
+	if err := createCluster(cfg, paths.PostgresMount, dataDir, *confirm, *token); err != nil {
 		pkglog.Fatalf("cluster creation refused: %v", err)
 	}
 	id, err := readPGSystemID(dataDir)
@@ -590,12 +589,8 @@ func runRefuseInitDB() {
 	pkglog.Fatalf("Patroni cannot run initdb; use the opt-in all-empty bootstrap policy, flux-agent create-cluster, or restore the pinned cluster")
 }
 
-// patroniHeldFile exists while patroni-start holds Patroni back: this member's
-// Patroni is not running and cannot take over.
-const patroniHeldFile = "/tmp/flux-patroni-held"
-
 func runPatroniStart() {
-	_ = os.Remove(patroniHeldFile)
+	_ = os.Remove(paths.PatroniHeld)
 	cfg := config.FromEnv()
 	if err := config.LoadClusterEnv(cfg); err != nil {
 		pkglog.Fatalf("load cluster environment: %v", err)
@@ -606,19 +601,19 @@ func runPatroniStart() {
 		}
 		if _, err := expectedSystemID(cfg); err != nil {
 			pkglog.Errorf("Patroni startup blocked: %v", err)
-			_ = os.WriteFile(patroniHeldFile, nil, 0o644)
+			_ = os.WriteFile(paths.PatroniHeld, nil, 0o644)
 			time.Sleep(10 * time.Second)
 			continue
 		}
 		if why := upgradeHoldsPatroni(cfg); why != "" {
 			pkglog.Infof("Patroni startup held: %s", why)
-			_ = os.WriteFile(patroniHeldFile, nil, 0o644)
+			_ = os.WriteFile(paths.PatroniHeld, nil, 0o644)
 			time.Sleep(10 * time.Second)
 			continue
 		}
 		break
 	}
-	_ = os.Remove(patroniHeldFile)
+	_ = os.Remove(paths.PatroniHeld)
 	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	id, err := ec.ClusterID(ctx)
@@ -626,7 +621,7 @@ func runPatroniStart() {
 	if err != nil {
 		pkglog.Fatalf("read Patroni control-plane identity: %v", err)
 	}
-	if err := os.WriteFile(patroniDCSIdentityFile, []byte(id+"\n"), 0600); err != nil {
+	if err := os.WriteFile(paths.PatroniDCSIdentity, []byte(id+"\n"), 0600); err != nil {
 		pkglog.Fatalf("record Patroni control-plane identity: %v", err)
 	}
 	// The others take a member seen running without an advert for an earlier
@@ -646,7 +641,7 @@ func runPatroniStart() {
 	}
 	// CPython resolves a bare argv[0] through PATH to locate its venv. Preserve
 	// the absolute interpreter name even when a legacy deployment supplies PATH.
-	if err := syscall.Exec("/opt/patroni/bin/python3", []string{"/opt/patroni/bin/python3", "-m", "patroni", "/etc/patroni/patroni.yml"}, os.Environ()); err != nil {
+	if err := syscall.Exec(paths.PatroniPython, []string{paths.PatroniPython, "-m", "patroni", paths.PatroniConfig}, os.Environ()); err != nil {
 		pkglog.Fatalf("start Patroni: %v", err)
 	}
 }

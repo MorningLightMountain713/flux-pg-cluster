@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// postgresSocketDir is PostgreSQL's unix_socket_directories (patroni.yml.tpl).
-const postgresSocketDir = "/var/run/postgresql"
-
 // removeStaleSocketLocks removes PostgreSQL's socket files and their lock
 // files from dir. It runs as the container starts, when no PostgreSQL runs in
 // it: the directory survives a container restart, process IDs start again from

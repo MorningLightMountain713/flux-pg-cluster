@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
 func TestTheSourcesCertificatesAreDerivedUnderItsNameAndDirectory(t *testing.T) {
@@ -17,11 +18,11 @@ func TestTheSourcesCertificatesAreDerivedUnderItsNameAndDirectory(t *testing.T) 
 		t.Fatal(err)
 	}
 	cfg := &config.Config{AppName: "target", SSLPassphrase: "shared"}
-	if err := runCertsScript(script, cfg, "source", sourceCertDir); err != nil {
+	if err := runCertsScript(script, cfg, "source", paths.SourceCerts); err != nil {
 		t.Fatal(err)
 	}
 	env, _ := os.ReadFile(envOut)
-	for _, want := range []string{"APP_NAME=source\n", "CERT_DIR=" + sourceCertDir + "\n", "SSL_PASSPHRASE=shared\n"} {
+	for _, want := range []string{"APP_NAME=source\n", "CERT_DIR=" + paths.SourceCerts + "\n", "SSL_PASSPHRASE=shared\n"} {
 		if !strings.Contains(string(env), want) {
 			t.Errorf("the script ran without %q", strings.TrimSpace(want))
 		}
@@ -60,16 +61,16 @@ func TestAMembersConnectionsTrustThePeerBundle(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, _ := os.ReadFile(out)
-		if strings.Count(string(b), "sslrootcert: "+peerCABundle) == 0 ||
+		if strings.Count(string(b), "sslrootcert: "+paths.PeerCABundle) == 0 ||
 			strings.Contains(string(b), "sslrootcert: /etc/ssl/cluster/ca/ca.crt") {
 			t.Errorf("moving %v: client connections must trust the peer bundle", moving)
 		}
-		if !strings.Contains(string(b), "ssl_ca_file: '"+peerCABundle+"'") {
+		if !strings.Contains(string(b), "ssl_ca_file: '"+paths.PeerCABundle+"'") {
 			t.Errorf("moving %v: the server must know the certificate every member shows", moving)
 		}
-		shown := clusterCertDir
+		shown := paths.ClusterCerts
 		if moving {
-			shown = sourceCertDir
+			shown = paths.SourceCerts
 		}
 		if strings.Count(string(b), "sslcert: "+shown+"/postgres/client.crt\n      sslkey: "+shown+"/postgres/client.key") != 2 {
 			t.Errorf("moving %v: replication and superuser connections must show %s's certificate", moving, shown)
@@ -139,7 +140,7 @@ func TestTheCertificateScriptAlwaysGetsTheMembers(t *testing.T) {
 	_ = os.WriteFile(script, []byte("#!/bin/sh\nenv > "+envOut+"\n"), 0o755)
 	// The agent's daemon loads no ClusterIPs: only init discovers them.
 	cfg := &config.Config{AppName: "source", MyIP: "10.0.0.1", EtcdHosts: "10.0.0.1:2379,10.0.0.2:2379"}
-	if err := runCertsScript(script, cfg, "pg-target", targetCertDir); err != nil {
+	if err := runCertsScript(script, cfg, "pg-target", paths.TargetCerts); err != nil {
 		t.Fatal(err)
 	}
 	env, _ := os.ReadFile(envOut)
