@@ -10,8 +10,10 @@ member that holds the row takes over once its Patroni runs, and the row is
 there.
 
 Patroni learns within a second that its promotion is done, and writes /sync
-in the cycle after: each replica carries a watcher that stops its Patroni the
-moment its PostgreSQL leaves recovery, which is inside that second.
+in the cycle after; it writes it too once it has waited long enough for a
+promotion that is slow. Each replica carries a watcher that stops its Patroni
+the moment its PostgreSQL has been told to promote or has left recovery, which
+is before either.
 """
 from __future__ import annotations
 
@@ -22,15 +24,22 @@ import pytest
 
 from tests.helpers.cluster import BASE_NODES
 from tests.helpers.faults import PATRONI_COMMAND_LINE
+from tests.helpers.layout import DATA_DIR
 from tests.helpers.measure import member_name, node_for_member
 from tests.helpers.waiting import wait_until
 from tests.scenarios.test_major_upgrade import _scope
 
 PSQL = "psql -X -h /var/run/postgresql -d postgres -Atc"
-# Stops Patroni as soon as this member's PostgreSQL is a primary. It runs as
-# root, which may signal Patroni, and asks PostgreSQL as the postgres user.
+# Stops Patroni as soon as this member's PostgreSQL is a primary or has been
+# told to become one. A promotion that waits on the stopped primary's address
+# takes longer than Patroni waits for it, and Patroni then writes /sync while
+# PostgreSQL is still in recovery: the promote file PostgreSQL has not yet
+# taken up shows that promotion early enough. It runs as root, which may
+# signal Patroni, and asks PostgreSQL as the postgres user.
 FREEZE_ON_PROMOTION = (
-    f"until [ \"$(runuser -u postgres -- {PSQL} 'SELECT pg_is_in_recovery()' 2>/dev/null)\" = f ]; do sleep 0.02; done; "
+    f"D=$({DATA_DIR}); "
+    f"until [ -e $D/promote ] || [ \"$(runuser -u postgres -- {PSQL} 'SELECT pg_is_in_recovery()' 2>/dev/null)\" = f ]; "
+    "do sleep 0.02; done; "
     f"kill -STOP $(pgrep -fx '{PATRONI_COMMAND_LINE}')"
 )
 
