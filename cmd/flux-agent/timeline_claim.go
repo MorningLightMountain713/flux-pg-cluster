@@ -12,6 +12,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 )
 
 // A promotion takes findNewestTimeLine(target) + 1, and findNewestTimeLine
@@ -34,10 +35,6 @@ type timelineStore interface {
 // maxTimelineClaims bounds how many IDs a promotion tries when other members
 // claim them first.
 const maxTimelineClaims = 16
-
-func timelineClaimPrefix(scope, systemID string) string {
-	return "/flux-pg/" + scope + "/timeline/" + systemID + "/"
-}
 
 // highestTimelineKnown is the highest timeline ID in the claims (keyed by
 // ID), Patroni's history (each row names the timeline switched from, so the
@@ -132,7 +129,7 @@ func syncPath(p string) error {
 // for the cluster, then claims the next one, moving past any claimed first.
 // It returns the ID claimed; an error refuses the promotion.
 func claimTimeline(st timelineStore, scope, systemID, member, walDir, archiveDir string) (uint32, error) {
-	prefix := timelineClaimPrefix(scope, systemID)
+	prefix := keys.Timelines(scope, systemID)
 	revisioned, err := st.GetPrefixRevisions(prefix)
 	if err != nil {
 		return 0, fmt.Errorf("read timeline claims: %w", err)
@@ -141,11 +138,11 @@ func claimTimeline(st timelineStore, scope, systemID, member, walDir, archiveDir
 	for k, v := range revisioned {
 		claims[k] = v.Value
 	}
-	history, err := st.Get("/patroni/" + scope + "/history")
+	history, err := st.Get(keys.PatroniHistory(scope))
 	if err != nil {
 		return 0, fmt.Errorf("read Patroni history: %w", err)
 	}
-	memberKeys, err := st.GetPrefix("/patroni/" + scope + "/members/")
+	memberKeys, err := st.GetPrefix(keys.PatroniMembers(scope))
 	if err != nil {
 		return 0, fmt.Errorf("read member keys: %w", err)
 	}
@@ -161,7 +158,7 @@ func claimTimeline(st timelineStore, scope, systemID, member, walDir, archiveDir
 			base, from, holder = uint32(t), v.ModRev, v.Value
 		}
 	}
-	events, err := st.KeyHistory("/patroni/"+scope+"/leader", from)
+	events, err := st.KeyHistory(keys.PatroniLeader(scope), from)
 	if err != nil {
 		return 0, fmt.Errorf("read the leader key's history: %w", err)
 	}

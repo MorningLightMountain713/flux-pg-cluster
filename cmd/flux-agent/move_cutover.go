@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 )
 
 // patroniConfigEdit is one edit of Patroni's config for updatePatroniConfig.
@@ -106,13 +108,11 @@ func moveStepReached(rec moveRecord, step string) bool {
 	return at >= want && want >= 0
 }
 
-func moveRecordKey(scope string) string { return "/flux-pg/" + scope + "/move" }
-
 // sourceScopeFromKeys finds the source's Patroni scope among its etcd keys.
-func sourceScopeFromKeys(keys map[string]string) (string, error) {
+func sourceScopeFromKeys(held map[string]string) (string, error) {
 	var scopes []string
-	for k := range keys {
-		rest, ok := strings.CutPrefix(k, "/patroni/")
+	for k := range held {
+		rest, ok := strings.CutPrefix(k, keys.PatroniRoot)
 		if !ok {
 			continue
 		}
@@ -160,8 +160,6 @@ type movedTo struct {
 	APIPort  int    `json:"api_port"`
 	EtcdPort int    `json:"etcd_port"`
 }
-
-func movedToKey(scope string) string { return "/flux-pg/" + scope + "/moved_to" }
 
 func movedToValue(app string, pg, api, etcd int) string {
 	b, _ := json.Marshal(movedTo{App: app, PGPort: pg, APIPort: api, EtcdPort: etcd})

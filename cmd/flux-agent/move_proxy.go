@@ -9,6 +9,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
@@ -45,7 +46,7 @@ const movedToLookupBudget = 6 * time.Second
 // away and runs no primary of its own, or "". Called with a majority of the
 // proxy's own members answering.
 func movedToPrimary(ctx context.Context, cfg *config.Config, id string) string {
-	raw, err := localEtcd(cfg).Get(ctx, movedToKey(cfg.PatroniScope))
+	raw, err := localEtcd(cfg).Get(ctx, keys.MovedTo(cfg.PatroniScope))
 	if err != nil {
 		pkglog.Warnf("proxy: read moved_to: %v", err)
 		return ""

@@ -12,6 +12,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
@@ -78,7 +79,7 @@ func memberSpecs(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (a
 			continue
 		}
 		voters = append(voters, m.Name)
-		raw, err := ec.Get(ctx, memberAdvertKey(cfg, m.Name))
+		raw, err := ec.Get(ctx, keys.Image(cfg.PatroniScope, m.Name))
 		if err != nil {
 			return specsUnknown, err
 		}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
@@ -60,11 +61,11 @@ func writeMoveRecord(st moveStore, scope string, rec moveRecord) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return st.Set(ctx, moveRecordKey(scope), string(b))
+	return st.Set(ctx, keys.Move(scope), string(b))
 }
 
 func readMoveRecord(ctx context.Context, st moveStore, scope string) (moveRecord, error) {
-	raw, err := st.Get(ctx, moveRecordKey(scope))
+	raw, err := st.Get(ctx, keys.Move(scope))
 	var rec moveRecord
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return rec, err
@@ -106,7 +107,7 @@ func unpin(st moveStore, cfg *config.Config, rec moveRecord) {
 func editConfig(st patroniConfigStore, scope string, edit func(string) (string, bool, error)) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err := updatePatroniConfig(ctx, st, "/patroni/"+scope+"/config", edit)
+	_, err := updatePatroniConfig(ctx, st, keys.PatroniConfig(scope), edit)
 	return err
 }
 
@@ -170,10 +171,10 @@ func runMoveCutover(args []string) {
 	for _, ip := range cfg.MoveFromIPs {
 		c := etcdmgr.New(fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, src.EtcdPort), sourceEtcdSSLOpts(cfg))
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		keys, err := c.GetPrefix(ctx, "/patroni/")
+		held, err := c.GetPrefix(ctx, keys.PatroniRoot)
 		cancel()
 		if err == nil {
-			if m.srcScope, err = sourceScopeFromKeys(keys); err != nil {
+			if m.srcScope, err = sourceScopeFromKeys(held); err != nil {
 				pkglog.Fatalf("%v", err)
 			}
 			m.source = c
@@ -228,7 +229,7 @@ func (m *moveCutover) run() error {
 	if !moveStepReached(rec, moveStepDemoted) {
 		targets, port, name := m.targets, m.cfg.HostPostgresPort, "flux-moved-"+m.src.App
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := m.source.Set(ctx, movedToKey(m.srcScope),
+		err := m.source.Set(ctx, keys.MovedTo(m.srcScope),
 			movedToValue(m.cfg.AppName, m.cfg.HostPostgresPort, m.cfg.HostPatroniAPIPort, m.cfg.HostEtcdClientPort))
 		cancel()
 		if err != nil {
@@ -313,15 +314,15 @@ func (m *moveCutover) copyTimelineClaim(primary string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	claims, err := m.source.GetPrefix(ctx, timelineClaimPrefix(m.srcScope, sysid))
+	claims, err := m.source.GetPrefix(ctx, keys.Timelines(m.srcScope, sysid))
 	if err != nil {
 		return err
 	}
-	history, err := m.source.Get(ctx, "/patroni/"+m.srcScope+"/history")
+	history, err := m.source.Get(ctx, keys.PatroniHistory(m.srcScope))
 	if err != nil {
 		return err
 	}
-	memberKeys, err := m.source.GetPrefix(ctx, "/patroni/"+m.srcScope+"/members/")
+	memberKeys, err := m.source.GetPrefix(ctx, keys.PatroniMembers(m.srcScope))
 	if err != nil {
 		return err
 	}
@@ -333,7 +334,7 @@ func (m *moveCutover) copyTimelineClaim(primary string) error {
 	if t, err := strconv.ParseUint(strings.TrimSpace(current), 10, 32); err == nil && uint32(t) > highest {
 		highest = uint32(t)
 	}
-	key := timelineClaimPrefix(m.cfg.PatroniScope, sysid) + strconv.FormatUint(uint64(highest), 10)
+	key := keys.Timelines(m.cfg.PatroniScope, sysid) + strconv.FormatUint(uint64(highest), 10)
 	if err := m.local.CreateIfAbsent(ctx, key, "moved-from-"+m.src.App); err != nil && !errors.Is(err, etcdmgr.ErrExists) {
 		return err
 	}

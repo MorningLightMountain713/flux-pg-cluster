@@ -19,6 +19,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
@@ -138,7 +139,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 
 	// 3. Quorum probe (write-test)
 	qctx, qcancel := context.WithTimeout(context.Background(), 5*time.Second)
-	hasQuorum := ec.SetWithTTL(qctx, "/_cluster_mgmt/quorum_probe", "1", 1) == nil
+	hasQuorum := ec.SetWithTTL(qctx, keys.QuorumProbe, "1", 1) == nil
 	qcancel()
 	pkglog.Infof("etcd write-quorum: %v", hasQuorum)
 
@@ -438,7 +439,7 @@ func triggerForceNewCluster(cfg *config.Config, sslOpts []string, systemID, flag
 	}
 	// Preserve durable dynamic configuration but remove all ephemeral Patroni
 	// election/health state from the dead epoch.
-	prefix := fmt.Sprintf("/patroni/%s", cfg.PatroniScope)
+	prefix := keys.Patroni(cfg.PatroniScope)
 	pkglog.Infof("wiping stale Patroni DCS election state")
 	for _, key := range []string{"leader", "status", "failsafe", "failover", "sync"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -562,7 +563,7 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config, specs agreement)
 func reconcilePatroniDCSConfig(cfg *config.Config, ec patroniConfigStore, specs agreement) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	written, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+	written, err := updatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
 		if strings.TrimSpace(raw) == "" {
 			// Patroni writes /config from its bootstrap and dynamic settings; one
 			// built here would carry no PostgreSQL parameters, and Patroni would
@@ -645,7 +646,7 @@ func checkPatroniSystemID(cfg *config.Config, ec *etcdmgr.Client, _ []string, _ 
 		pkglog.Errorf("system-ID reconciliation blocked: %v", err)
 		return
 	}
-	key := fmt.Sprintf("/patroni/%s/initialize", cfg.PatroniScope)
+	key := keys.PatroniInitialize(cfg.PatroniScope)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	old, err := ec.Get(ctx, key)
 	cancel()
@@ -994,7 +995,7 @@ func applyDCSConfigThroughPeers(cfg *config.Config) {
 		if specs == specsAgree {
 			specs = specsUnknown // this member has not advertised its own: the others' reconcile decides
 		}
-		written, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+		written, err := updatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
 			if strings.TrimSpace(raw) == "" {
 				return "", false, nil // no cluster config yet: Patroni writes it at bootstrap
 			}

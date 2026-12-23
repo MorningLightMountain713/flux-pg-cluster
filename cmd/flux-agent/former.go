@@ -2,12 +2,12 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
@@ -94,7 +94,7 @@ func intersect(a, b []string) []string {
 // acknowledged write. The leader key does not prove one: it outlives its holder,
 // which may be back under its name with an empty volume.
 func holdsWhatThePrimaryDoes(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client, members []etcdmgr.Member, systemID string) bool {
-	leader, err := ec.Get(ctx, fmt.Sprintf("/patroni/%s/leader", cfg.PatroniScope))
+	leader, err := ec.Get(ctx, keys.PatroniLeader(cfg.PatroniScope))
 	if err != nil {
 		pkglog.Warnf("read the leader key: %v", err)
 		return false

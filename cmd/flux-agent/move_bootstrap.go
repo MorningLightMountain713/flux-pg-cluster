@@ -10,14 +10,12 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
 // moveCloneLeaseTTL is how long the copier's lease outlives its last renewal.
 const moveCloneLeaseTTL = 60
-
-func moveCloneLeaseKey(scope string) string    { return "/flux-pg/" + scope + "/move/clone" }
-func patroniInitializeKey(scope string) string { return "/patroni/" + scope + "/initialize" }
 
 // initObservation is one sighting of Patroni's initialize key and the copier's lease.
 type initObservation struct {
@@ -47,11 +45,11 @@ func reconcileMoveInitialize(cfg *config.Config, ec *etcdmgr.Client) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	init, err := ec.GetRevisioned(ctx, patroniInitializeKey(cfg.PatroniScope))
+	init, err := ec.GetRevisioned(ctx, keys.PatroniInitialize(cfg.PatroniScope))
 	if err != nil {
 		return
 	}
-	lease, err := ec.GetRevisioned(ctx, moveCloneLeaseKey(cfg.PatroniScope))
+	lease, err := ec.GetRevisioned(ctx, keys.MoveClone(cfg.PatroniScope))
 	if err != nil {
 		return
 	}
@@ -61,7 +59,7 @@ func reconcileMoveInitialize(cfg *config.Config, ec *etcdmgr.Client) {
 	if !initializeKeyStranded(prev, cur) {
 		return
 	}
-	err = ec.DeleteIfModRev(ctx, patroniInitializeKey(cfg.PatroniScope), cur.ModRev)
+	err = ec.DeleteIfModRev(ctx, keys.PatroniInitialize(cfg.PatroniScope), cur.ModRev)
 	switch {
 	case err == nil:
 		pkglog.Warnf("MOVE: the copy stopped with its copier; released Patroni's initialize key for another member to copy")
@@ -77,7 +75,7 @@ func holdMoveCloneLease(cfg *config.Config, stop <-chan struct{}) {
 	renew := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := ec.SetWithTTL(ctx, moveCloneLeaseKey(cfg.PatroniScope), cfg.MyName, moveCloneLeaseTTL); err != nil {
+		if err := ec.SetWithTTL(ctx, keys.MoveClone(cfg.PatroniScope), cfg.MyName, moveCloneLeaseTTL); err != nil {
 			pkglog.Warnf("renew the copy's lease: %v", err)
 		}
 	}
@@ -127,7 +125,7 @@ func reconcileMoveSourceHosts(cfg *config.Config, ec *etcdmgr.Client) {
 // after the config it edits: a cutover that starts in between has changed the
 // config by the time this writes, and the write is refused.
 func refreshSourceHosts(ctx context.Context, st moveStore, cfg *config.Config, ips []string) error {
-	_, err := updatePatroniConfig(ctx, st, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+	_, err := updatePatroniConfig(ctx, st, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
 		rec, err := readMoveRecord(ctx, st, cfg.PatroniScope)
 		if err != nil {
 			return "", false, err
@@ -143,7 +141,7 @@ func refreshSourceHosts(ctx context.Context, st moveStore, cfg *config.Config, i
 func reconcileMovedTo(cfg *config.Config, ec *etcdmgr.Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	raw, err := ec.Get(ctx, movedToKey(cfg.PatroniScope))
+	raw, err := ec.Get(ctx, keys.MovedTo(cfg.PatroniScope))
 	if err != nil {
 		return
 	}
@@ -170,7 +168,7 @@ func reconcileMovedTo(cfg *config.Config, ec *etcdmgr.Client) {
 	if err != nil || len(ips) == 0 {
 		return
 	}
-	if _, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+	if _, err := updatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
 		return withStandbyHosts(raw, ips)
 	}); err != nil {
 		pkglog.Warnf("follow %s's members: %v", to.App, err)

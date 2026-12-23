@@ -23,6 +23,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
@@ -321,14 +322,14 @@ func validatePeerCluster(ctx context.Context, cfg *config.Config, ec *etcdmgr.Cl
 	if err != nil {
 		return err
 	}
-	got, err := ec.Get(ctx, fmt.Sprintf("/patroni/%s/initialize", cfg.PatroniScope))
+	got, err := ec.Get(ctx, keys.PatroniInitialize(cfg.PatroniScope))
 	if err != nil {
 		return err
 	}
 	_, moving, _ := cfg.MoveSource()
 	copyRunning := false
 	if got == "" && moving {
-		lease, err := ec.GetRevisioned(ctx, moveCloneLeaseKey(cfg.PatroniScope))
+		lease, err := ec.GetRevisioned(ctx, keys.MoveClone(cfg.PatroniScope))
 		if err != nil {
 			return err
 		}
@@ -426,7 +427,7 @@ func anyDCSQuorum(cfg *config.Config) bool {
 		}
 		ec := etcdmgr.New(fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), host, port), etcdSSLOpts(cfg))
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, err := ec.Get(ctx, "/_cluster_mgmt/quorum_probe")
+		_, err := ec.Get(ctx, keys.QuorumProbe)
 		cancel()
 		if err == nil {
 			return true

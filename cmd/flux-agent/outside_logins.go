@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 )
@@ -121,16 +122,6 @@ func (o *outsideLogins) list() []outsideLogin {
 	return out
 }
 
-func outsideLoginsKey(scope, member string) string {
-	return "/flux-pg/" + scope + "/outside_logins/" + member
-}
-
-// proxyOutsideLoginsKey is under the member's own key: one read of the prefix
-// shows what every member has seen at PostgreSQL's port and at its proxy.
-func proxyOutsideLoginsKey(scope, member string) string {
-	return outsideLoginsKey(scope, member) + "/proxy"
-}
-
 // ownNetworks are the networks this container is on: PostgreSQL's samenet.
 func ownNetworks() []netip.Prefix {
 	var out []netip.Prefix
@@ -189,7 +180,7 @@ func logOutsideLogin(l loginSeen) {
 }
 
 func (o *outsideLogins) store(cfg *config.Config) {
-	putOutsideLogins(cfg, outsideLoginsKey(cfg.PatroniScope, cfg.MyName), o.list())
+	putOutsideLogins(cfg, keys.OutsideLogins(cfg.PatroniScope, cfg.MyName), o.list())
 }
 
 func putOutsideLogins(cfg *config.Config, key string, seen []outsideLogin) {

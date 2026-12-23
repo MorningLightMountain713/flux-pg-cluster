@@ -12,6 +12,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
@@ -157,8 +158,6 @@ func (h *placementHold) observe(now time.Time, c placementCheck, hold, maxGap ti
 	return now.Sub(h.since) >= hold
 }
 
-func placementRecordKey(cfg *config.Config) string { return upgradeKeyBase(cfg) + "/primary-placement" }
-
 // placementDue reports whether the last hand-over, "member@unix time" in etcd,
 // is at least interval ago. A time in the future is a wrong clock's: it counts
 // from now at the latest, and is waited out once.
@@ -193,7 +192,7 @@ func reconcilePrimaryPlacement(cfg *config.Config, ec *etcdmgr.Client, stable bo
 	if !primaryHold.observe(time.Now(), c, cfg.PrimaryPlacementHold, 3*interval+time.Minute) {
 		return
 	}
-	key := placementRecordKey(cfg)
+	key := keys.PrimaryPlacement(cfg.PatroniScope)
 	last, err := ec.Get(ctx, key)
 	if last = strings.TrimSpace(last); err != nil || !placementDue(last, time.Now(), cfg.PrimaryPlacementInterval) {
 		return
@@ -324,14 +323,14 @@ func gatherPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client
 	if standby, err := patroniStandbyCluster(ctx, cfg, ec); err != nil || standby {
 		return v, false
 	}
-	if lease, err := ec.Get(ctx, layoutLeaseKey(cfg)); err != nil || strings.TrimSpace(lease) != "" {
+	if lease, err := ec.Get(ctx, keys.LayoutConvert(cfg.PatroniScope)); err != nil || strings.TrimSpace(lease) != "" {
 		return v, false
 	}
 	byAddress := map[string]string{}
 	for _, m := range c.Members {
 		v.Members = append(v.Members, m.Name)
 		byAddress[m.Host] = m.Name
-		raw, err := ec.Get(ctx, memberAdvertKey(cfg, m.Name))
+		raw, err := ec.Get(ctx, keys.Image(cfg.PatroniScope, m.Name))
 		var adv memberAdvert
 		if err != nil || raw == "" || decodeEtcdJSON(raw, &adv) != nil {
 			return v, false

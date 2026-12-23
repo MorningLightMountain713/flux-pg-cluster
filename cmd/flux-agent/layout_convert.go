@@ -10,6 +10,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
@@ -29,8 +30,6 @@ import (
 // layoutLeaseStale is how old a lease may be before another member takes it:
 // its holder died and did not come back to clear it.
 const layoutLeaseStale = 30 * time.Minute
-
-func layoutLeaseKey(cfg *config.Config) string { return upgradeKeyBase(cfg) + "/layout-convert" }
 
 // rootLayout reports whether this member's cluster is at the volume's root.
 func rootLayout() bool {
@@ -134,7 +133,7 @@ func reconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 	v.Role = info.Role
 	v.Streaming = (info.Role == "replica" && info.ReplicationState == "streaming") ||
 		((info.Role == "primary" || info.Role == "master") && info.State == "running")
-	raw, err := ec.Get(ctx, layoutLeaseKey(cfg))
+	raw, err := ec.Get(ctx, keys.LayoutConvert(cfg.PatroniScope))
 	if err != nil {
 		return
 	}
@@ -152,7 +151,7 @@ func reconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 				continue
 			}
 			v.Members = append(v.Members, m.Name)
-			a, err := ec.Get(ctx, memberAdvertKey(cfg, m.Name))
+			a, err := ec.Get(ctx, keys.Image(cfg.PatroniScope, m.Name))
 			if err != nil {
 				return
 			}
@@ -161,7 +160,7 @@ func reconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 				v.Adverts[m.Name] = adv
 			}
 		}
-		if rec, err := ec.Get(ctx, upgradeRecordKey(cfg)); err != nil {
+		if rec, err := ec.Get(ctx, keys.Upgrade(cfg.PatroniScope)); err != nil {
 			return
 		} else if strings.TrimSpace(rec) != "" {
 			var r upgradeRecord
@@ -184,7 +183,7 @@ func reconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 	act, candidate := decideLayout(v)
 	switch act {
 	case layoutRelease:
-		if err := ec.RM(ctx, layoutLeaseKey(cfg)); err == nil {
+		if err := ec.RM(ctx, keys.LayoutConvert(cfg.PatroniScope)); err == nil {
 			pkglog.Infof("layout: converted and streaming; conversion lease released")
 		}
 	case layoutSwitchover:
@@ -197,9 +196,9 @@ func reconcileLayout(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
 	case layoutConvert:
 		lease := encodeLease(v.Me, time.Now())
 		if v.LeaseHolder == "" {
-			err = ec.CreateIfAbsent(ctx, layoutLeaseKey(cfg), lease)
+			err = ec.CreateIfAbsent(ctx, keys.LayoutConvert(cfg.PatroniScope), lease)
 		} else {
-			err = ec.CompareAndSwap(ctx, layoutLeaseKey(cfg), strings.TrimSpace(raw), lease)
+			err = ec.CompareAndSwap(ctx, keys.LayoutConvert(cfg.PatroniScope), strings.TrimSpace(raw), lease)
 		}
 		if err != nil {
 			return

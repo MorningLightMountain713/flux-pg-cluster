@@ -15,20 +15,12 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
-
-func upgradeKeyBase(cfg *config.Config) string   { return "/flux-pg/" + cfg.PatroniScope }
-func upgradeRecordKey(cfg *config.Config) string { return upgradeKeyBase(cfg) + "/upgrade" }
-func upgradeAckKey(cfg *config.Config, m string) string {
-	return upgradeKeyBase(cfg) + "/upgrade-ack/" + m
-}
-func memberAdvertKey(cfg *config.Config, m string) string {
-	return upgradeKeyBase(cfg) + "/image/" + m
-}
 
 // Values are base64 JSON: the etcd transactions take no quotes.
 func encodeEtcdJSON(v any) (string, error) {
@@ -85,7 +77,7 @@ func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPl
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := ec.SetWithTTL(ctx, memberAdvertKey(cfg, cfg.MyName), v, advertTTL(cfg)); err != nil {
+	if err := ec.SetWithTTL(ctx, keys.Image(cfg.PatroniScope, cfg.MyName), v, advertTTL(cfg)); err != nil {
 		pkglog.Warnf("advertise image: %v", err)
 	}
 }
@@ -101,7 +93,7 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 	v := upgradeView{Me: cfg.MyName, Plan: plan, Adverts: map[string]memberAdvert{}, Acks: map[string]string{}, Now: time.Now().Unix()}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	raw, err := ec.Get(ctx, upgradeRecordKey(cfg))
+	raw, err := ec.Get(ctx, keys.Upgrade(cfg.PatroniScope))
 	if err != nil {
 		return v, "", fmt.Errorf("read upgrade record: %w", err)
 	}
@@ -121,13 +113,13 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 			continue
 		}
 		v.Members = append(v.Members, m.Name)
-		if a, err := ec.Get(ctx, memberAdvertKey(cfg, m.Name)); err == nil && a != "" {
+		if a, err := ec.Get(ctx, keys.Image(cfg.PatroniScope, m.Name)); err == nil && a != "" {
 			var adv memberAdvert
 			if decodeEtcdJSON(a, &adv) == nil {
 				v.Adverts[m.Name] = adv
 			}
 		}
-		if a, err := ec.Get(ctx, upgradeAckKey(cfg, m.Name)); err == nil {
+		if a, err := ec.Get(ctx, keys.UpgradeAck(cfg.PatroniScope, m.Name)); err == nil {
 			v.Acks[m.Name] = strings.TrimSpace(a)
 		}
 	}
@@ -251,16 +243,16 @@ func createRecord(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw str
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, m := range v.Members {
-		_ = ec.RM(ctx, upgradeAckKey(cfg, m))
+		_ = ec.RM(ctx, keys.UpgradeAck(cfg.PatroniScope, m))
 	}
 	enc, err := encodeEtcdJSON(r)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(raw) == "" {
-		return ec.CreateIfAbsent(ctx, upgradeRecordKey(cfg), enc)
+		return ec.CreateIfAbsent(ctx, keys.Upgrade(cfg.PatroniScope), enc)
 	}
-	return ec.CompareAndSwap(ctx, upgradeRecordKey(cfg), strings.TrimSpace(raw), enc)
+	return ec.CompareAndSwap(ctx, keys.Upgrade(cfg.PatroniScope), strings.TrimSpace(raw), enc)
 }
 
 // liveUpgradeCheck runs pg_upgrade --check against the running primary and a
@@ -349,11 +341,9 @@ func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecor
 	return setAck(cfg, ec, "stopped")
 }
 
-func patroniConfigKey(cfg *config.Config) string { return "/patroni/" + cfg.PatroniScope + "/config" }
-
 // patroniPaused reports whether Patroni's cluster-wide pause is set in the DCS.
 func patroniPaused(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (bool, error) {
-	raw, err := ec.Get(ctx, patroniConfigKey(cfg))
+	raw, err := ec.Get(ctx, keys.PatroniConfig(cfg.PatroniScope))
 	if err != nil {
 		return false, fmt.Errorf("read Patroni DCS config: %w", err)
 	}
@@ -384,7 +374,7 @@ func standbyClusterIn(raw string) (bool, error) {
 // patroniStandbyCluster reports whether this cluster follows another: a move's
 // target until its cutover, its source after.
 func patroniStandbyCluster(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (bool, error) {
-	raw, err := ec.Get(ctx, patroniConfigKey(cfg))
+	raw, err := ec.Get(ctx, keys.PatroniConfig(cfg.PatroniScope))
 	if err != nil {
 		return false, fmt.Errorf("read Patroni DCS config: %w", err)
 	}
@@ -396,7 +386,7 @@ func patroniStandbyCluster(ctx context.Context, cfg *config.Config, ec *etcdmgr.
 func setPatroniPause(cfg *config.Config, ec patroniConfigStore, pause bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+	_, err := updatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
 		root := map[string]any{}
 		if strings.TrimSpace(raw) != "" {
 			if err := json.Unmarshal([]byte(raw), &root); err != nil {
@@ -613,7 +603,7 @@ func carryAgentState(cfg *config.Config, oldDir, newDir, oldSID, newSID string) 
 func setAck(cfg *config.Config, ec *etcdmgr.Client, step string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return ec.Set(ctx, upgradeAckKey(cfg, cfg.MyName), step)
+	return ec.Set(ctx, keys.UpgradeAck(cfg.PatroniScope, cfg.MyName), step)
 }
 
 func writeRecord(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgradeRecord) (string, error) {
@@ -623,7 +613,7 @@ func writeRecord(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgradeRe
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := ec.CompareAndSwap(ctx, upgradeRecordKey(cfg), strings.TrimSpace(raw), enc); err != nil {
+	if err := ec.CompareAndSwap(ctx, keys.Upgrade(cfg.PatroniScope), strings.TrimSpace(raw), enc); err != nil {
 		return raw, err
 	}
 	return enc, nil
@@ -778,7 +768,7 @@ func upgradeHoldsPatroni(cfg *config.Config) string {
 	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	raw, err := ec.Get(ctx, upgradeRecordKey(cfg))
+	raw, err := ec.Get(ctx, keys.Upgrade(cfg.PatroniScope))
 	if err != nil {
 		return "cannot read the upgrade record: " + err.Error()
 	}
@@ -799,7 +789,7 @@ func upgradeHoldsPatroni(cfg *config.Config) string {
 // system identifier, so Patroni initialises them from the upgraded data. Its
 // dynamic configuration (/config: parameters, pg_hba, timers) is kept.
 func clearPatroniIdentity(cfg *config.Config, ec *etcdmgr.Client) error {
-	prefix := "/patroni/" + cfg.PatroniScope + "/"
+	prefix := keys.Patroni(cfg.PatroniScope) + "/"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for _, key := range []string{"initialize", "leader", "history", "status", "failover", "sync", "failsafe"} {

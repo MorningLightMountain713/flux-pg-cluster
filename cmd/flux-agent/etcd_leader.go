@@ -13,6 +13,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
@@ -135,7 +136,7 @@ func moveEtcdLeaderOffPrimary(cfg *config.Config, ec *etcdmgr.Client) {
 			leaderName = m.Name
 		}
 	}
-	syncRaw, err := ec.Get(ctx, "/patroni/"+cfg.PatroniScope+"/sync")
+	syncRaw, err := ec.Get(ctx, keys.PatroniSync(cfg.PatroniScope))
 	if err != nil {
 		pkglog.Warnf("etcd leader: read Patroni's /sync: %v", err)
 		return

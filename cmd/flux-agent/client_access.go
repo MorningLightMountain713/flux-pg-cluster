@@ -11,6 +11,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
@@ -250,7 +251,7 @@ func reconcileClientAccess(cfg *config.Config, ec *etcdmgr.Client, specs agreeme
 	}
 	mode := clientAccessMode(cfg, pgDataDir())
 	rules := loginRules{TLS: cfg.SSLEnabled, Members: mode == accessMembers, Certs: certs, Addresses: accessAddresses(cfg)}
-	written, err := updatePatroniConfig(ctx, ec, patroniConfigKey(cfg), func(raw string) (string, bool, error) {
+	written, err := updatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
 		return withLoginRules(raw, rules.lines())
 	})
 	if err != nil {
@@ -294,7 +295,7 @@ func runningMembers(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client)
 			continue
 		}
 		v.members = append(v.members, m.Name)
-		raw, err := ec.Get(ctx, memberAdvertKey(cfg, m.Name))
+		raw, err := ec.Get(ctx, keys.Image(cfg.PatroniScope, m.Name))
 		if err != nil {
 			return v, err
 		}

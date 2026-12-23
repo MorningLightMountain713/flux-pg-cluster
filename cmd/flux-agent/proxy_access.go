@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
@@ -41,7 +42,7 @@ func newProxyAccess() *proxyAccess {
 		},
 		dataDir: pgDataDir,
 		store: func(cfg *config.Config, seen []outsideLogin) {
-			go putOutsideLogins(cfg, proxyOutsideLoginsKey(cfg.PatroniScope, cfg.MyName), seen)
+			go putOutsideLogins(cfg, keys.ProxyOutsideLogins(cfg.PatroniScope, cfg.MyName), seen)
 		},
 	}
 }

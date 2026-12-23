@@ -20,6 +20,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -89,7 +90,7 @@ func saveReplacementIdentity(cfg *config.Config, dataDir, path, id string, peers
 func readReplacementDCS(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (replacementProof, error) {
 	var p replacementProof
 	var members []etcdmgr.Member
-	prefix := "/patroni/" + cfg.PatroniScope
+	prefix := keys.Patroni(cfg.PatroniScope)
 	// Together: each is several round trips on a new connection. Whoever uses
 	// the proof compares it with another reading, so a change between them only
 	// costs one more try.

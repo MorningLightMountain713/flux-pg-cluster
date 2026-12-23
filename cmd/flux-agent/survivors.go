@@ -10,6 +10,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
@@ -85,7 +86,7 @@ func rebuiltWithoutUs(cfg *config.Config) string {
 		}
 		ec := etcdmgr.New(fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdClientPort), etcdSSLOpts(cfg))
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err := ec.Get(ctx, "/_cluster_mgmt/quorum_probe") // linearizable: answered by a quorum only
+		_, err := ec.Get(ctx, keys.QuorumProbe) // linearizable: answered by a quorum only
 		var members []etcdmgr.Member
 		if err == nil {
 			members, err = ec.MemberList(ctx)
