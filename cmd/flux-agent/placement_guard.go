@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
@@ -166,8 +167,8 @@ func runSupervise() {
 					os.Exit(1)
 				}
 				eligibleUntil = current.at + placementLease
-				if current.complete && !armed && fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
-					if err := atomicWrite(placementArmedFile(), []byte(cfg.MyIP+"\n")); err != nil {
+				if current.complete && !armed && files.Exists(filepath.Join(pgDataDir(), "global", "pg_control")) {
+					if err := files.WriteAtomic(placementArmedFile(), []byte(cfg.MyIP+"\n")); err != nil {
 						pkglog.Warnf("could not enroll placement guard: %v", err)
 					} else {
 						armed = true
@@ -191,7 +192,7 @@ func runSupervise() {
 			// wait for storage if writing this marker stalls.
 			if armed && !included && view.Observed-view.Since >= 2*placementPoll &&
 				!placementMarkerExists(placementRetiredFile()) {
-				if err := atomicWrite(placementRetiredFile(), []byte(cfg.MyIP+"\n")); err != nil {
+				if err := files.WriteAtomic(placementRetiredFile(), []byte(cfg.MyIP+"\n")); err != nil {
 					pkglog.Errorf("cannot persist placement retirement: %v", err)
 				} else {
 					pkglog.Warnf("PLACEMENT FENCED: %s absent from the complete Flux placement view", cfg.MyIP)
@@ -203,7 +204,7 @@ func runSupervise() {
 			view.Armed = armed
 			data, err := json.Marshal(view)
 			if err == nil {
-				err = atomicWrite(placementViewFile, data)
+				err = files.WriteAtomic(placementViewFile, data)
 			}
 			if err != nil {
 				_ = os.Remove(placementViewFile)

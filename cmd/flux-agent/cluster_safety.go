@@ -21,6 +21,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
@@ -142,42 +143,6 @@ func validSystemID(id string) bool {
 	return err == nil && n != 0 && strconv.FormatUint(n, 10) == id
 }
 
-func atomicWrite(path string, data []byte) error {
-	// History contains no credentials. PostgreSQL must be able to read even
-	// temporary entries while pg_basebackup traverses PGDATA concurrently.
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(filepath.Join(filepath.Dir(path), ".cluster-"+hex.EncodeToString(nonce[:])), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err = os.Rename(f.Name(), path); err != nil {
-		return err
-	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
-}
-
 func readPGSystemID(dataDir string) (string, error) {
 	bin, err := discoverPostgresBinDir()
 	if err != nil {
@@ -213,7 +178,7 @@ func expectedSystemIDAt(cfg *config.Config, dataDir string) (string, error) {
 	} else if !os.IsNotExist(err) {
 		return "", fmt.Errorf("cluster history: %w", err)
 	}
-	if fileExists(filepath.Join(dataDir, "global", "pg_control")) {
+	if files.Exists(filepath.Join(dataDir, "global", "pg_control")) {
 		local, err := readPGSystemID(dataDir)
 		if err != nil {
 			return "", err
@@ -238,7 +203,7 @@ func expectedSystemID(cfg *config.Config) (string, error) {
 }
 
 func rememberClusterAt(cfg *config.Config, dataDir string, ips []string) error {
-	if !fileExists(filepath.Join(dataDir, "global", "pg_control")) {
+	if !files.Exists(filepath.Join(dataDir, "global", "pg_control")) {
 		return nil
 	}
 	id, err := expectedSystemIDAt(cfg, dataDir)
@@ -282,7 +247,7 @@ func storeHistory(dataDir string, h clusterHistory) error {
 	if err != nil {
 		return err
 	}
-	if err = atomicWrite(historyPath(dataDir), b); err != nil {
+	if err = files.WriteAtomic(historyPath(dataDir), b); err != nil {
 		return err
 	}
 	// The agent runs as root; Patroni/basebackup must be able to copy history.
@@ -692,7 +657,7 @@ func runVerifyPromotion() {
 	if err := config.LoadClusterEnv(cfg); err != nil {
 		pkglog.Fatalf("promotion config: %v", err)
 	}
-	if !fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
+	if !files.Exists(filepath.Join(pgDataDir(), "global", "pg_control")) {
 		pkglog.Fatalf("promotion requires existing PostgreSQL data")
 	}
 	ec := etcdmgr.New(fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort), etcdSSLOpts(cfg))

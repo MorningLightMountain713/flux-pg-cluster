@@ -14,6 +14,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 )
 
 const testSystemID = "7658016226426196166"
@@ -24,7 +25,7 @@ func writeTestHistory(t *testing.T, dir string, cfg *config.Config, ips []string
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicWrite(historyPath(dir), b); err != nil {
+	if err := files.WriteAtomic(historyPath(dir), b); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -241,7 +242,7 @@ func TestDisabledRecoveryDoesNotWriteForceNewHint(t *testing.T) {
 	dir := t.TempDir()
 	flag := filepath.Join(dir, "force-new")
 	triggerForceNewCluster(cfg, nil, testSystemID, flag, filepath.Join(dir, "cooldown"), filepath.Join(dir, "no-quorum"))
-	if fileExists(flag) {
+	if files.Exists(flag) {
 		t.Fatal("disabled recovery created a force-new-cluster hint")
 	}
 }

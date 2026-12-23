@@ -14,6 +14,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	myerrors "github.com/RunOnFlux/flux-pg-cluster/internal/errors"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
@@ -113,7 +114,7 @@ func runEtcdStart(args []string) {
 	// authority, and bootstrap a new single-member control plane immediately.
 	// Consuming the flag here also prevents it from being misapplied later if a
 	// peer happens to recover while validation is in progress.
-	if clusterState == "" && !dataPresent && cfg.DeadClusterRecovery && dirExists(filepath.Join(pgDataDir(), "global")) {
+	if clusterState == "" && !dataPresent && cfg.DeadClusterRecovery && files.DirExists(filepath.Join(pgDataDir(), "global")) {
 		state, hinted := consumeEmptyDCSRecoveryHint(cfg, *dataDir, *forceNewClusterFlagFile, decideBootstrap)
 		if hinted {
 			if state == "new" {
@@ -158,7 +159,7 @@ func runEtcdStart(args []string) {
 			// allowed to reach decideBootstrap regardless of node ordering;
 			// decideBootstrap will require unanimous proof that it is the sole
 			// PostgreSQL authority before returning "new".
-			if !mayEvaluateBootstrap(isCandidate, mayFormAroundData(cfg, pgDataDir()), dirExists(filepath.Join(pgDataDir(), "global"))) {
+			if !mayEvaluateBootstrap(isCandidate, mayFormAroundData(cfg, pgDataDir()), files.DirExists(filepath.Join(pgDataDir(), "global"))) {
 				pkglog.Errorf("non-candidate %s could not reach any peer after %d attempts — exiting (supervisor will retry)", cfg.MyName, maxRetries)
 				os.Exit(1)
 			}
@@ -189,7 +190,7 @@ func runEtcdStart(args []string) {
 	// Revalidate the one-shot recovery hint at execution time. A stale file must
 	// never force a new Raft cluster after the network or policy has changed.
 	forceNewCluster := false
-	if fileExists(*forceNewClusterFlagFile) {
+	if files.Exists(*forceNewClusterFlagFile) {
 		_ = os.Remove(*forceNewClusterFlagFile)
 		if !cfg.DeadClusterRecovery {
 			pkglog.Fatalf("force-new-cluster blocked: DEAD_CLUSTER_RECOVERY=false")
@@ -249,7 +250,7 @@ func etcdEnviron(environ, args []string) []string {
 
 func consumeEmptyDCSRecoveryHint(cfg *config.Config, dataDir, flagFile string,
 	decide func(*config.Config, string) string) (string, bool) {
-	if !fileExists(flagFile) {
+	if !files.Exists(flagFile) {
 		return "", false
 	}
 	// The hint is one-shot. A stale force-new flag must never survive a failed
@@ -278,7 +279,7 @@ func bootstrapRetryDelay(configuredSeconds int) time.Duration {
 // in dataDir: to recover one that lost its etcd, where the spec allows it, or to
 // start one that was created and has not run yet.
 func mayFormAroundData(cfg *config.Config, dataDir string) bool {
-	return cfg.DeadClusterRecovery || fileExists(firstCreationMarker(dataDir)) && postgresDurableRole(dataDir) == "primary"
+	return cfg.DeadClusterRecovery || files.Exists(firstCreationMarker(dataDir)) && postgresDurableRole(dataDir) == "primary"
 }
 
 func mayEvaluateBootstrap(isDeterministicCandidate, mayFormAroundData, hasPGData bool) bool {
@@ -504,7 +505,7 @@ func configChangedDuringConfirmation(cfg *config.Config) bool {
 
 func decideBootstrap(cfg *config.Config, dataDir string) string {
 	etcdDataEmpty := !etcdHasLocalState(dataDir)
-	pgDataEmpty := !fileExists(filepath.Join(pgDataDir(), "global", "pg_control"))
+	pgDataEmpty := !files.Exists(filepath.Join(pgDataDir(), "global", "pg_control"))
 	if src, moving, _ := cfg.MoveSource(); moving && pgDataEmpty {
 		// Patroni's standby bootstrap copies the source; etcd forms empty.
 		if reason := moveBootstrapBlocked(cfg, postgresMount, dataDir); reason != "" {
@@ -599,16 +600,6 @@ func bootstrapCandidate(initial string) string {
 		}
 	}
 	return smallest
-}
-
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
-func dirExists(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && st.IsDir()
 }
 
 // etcdCompactionArgs bound the keyspace history etcd keeps. Patroni rewrites

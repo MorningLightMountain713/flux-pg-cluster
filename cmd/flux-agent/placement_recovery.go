@@ -9,6 +9,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
@@ -106,7 +107,7 @@ func rememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []e
 	}
 	data, err := json.Marshal(cohort)
 	if err == nil {
-		err = atomicWrite(placementCohortFile, data)
+		err = files.WriteAtomic(placementCohortFile, data)
 	}
 	if err != nil {
 		pkglog.Warnf("could not persist placement guard cohort: %v", err)

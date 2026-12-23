@@ -11,6 +11,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -32,7 +33,7 @@ func TestEmptyDCSRecoveryHintBypassesPeerDiscoveryAfterRevalidation(t *testing.T
 	if !hinted || state != "new" || calls != 1 {
 		t.Fatalf("hinted=%v state=%q calls=%d, want true/new/1", hinted, state, calls)
 	}
-	if fileExists(flagFile) {
+	if files.Exists(flagFile) {
 		t.Fatal("empty-DCS recovery hint must be consumed before bootstrap")
 	}
 }
@@ -48,7 +49,7 @@ func TestRejectedEmptyDCSRecoveryHintIsOneShot(t *testing.T) {
 	if !hinted || state != "" {
 		t.Fatalf("hinted=%v state=%q, want true/empty", hinted, state)
 	}
-	if fileExists(flagFile) {
+	if files.Exists(flagFile) {
 		t.Fatal("rejected hint must not survive and later force a recovered cluster")
 	}
 }

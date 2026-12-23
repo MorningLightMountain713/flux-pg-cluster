@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 )
 
 // layoutJournal, inside the mount, names the pg<major> directory a cluster at
@@ -67,7 +69,7 @@ func rootMoveTarget(mount, major string) (string, error) {
 	if !os.IsNotExist(err) {
 		return "", err
 	}
-	if !fileExists(filepath.Join(mount, "PG_VERSION")) {
+	if !files.Exists(filepath.Join(mount, "PG_VERSION")) {
 		return "", nil
 	}
 	held, err := dataPostgresMajor(mount)
@@ -81,7 +83,7 @@ func rootMoveTarget(mount, major string) (string, error) {
 	if _, err := os.Lstat(filepath.Join(mount, target)); err == nil {
 		return "", fmt.Errorf("%s already exists beside the root cluster", target)
 	}
-	if err := atomicWrite(filepath.Join(mount, layoutJournal), []byte(target+"\n")); err != nil {
+	if err := files.WriteAtomic(filepath.Join(mount, layoutJournal), []byte(target+"\n")); err != nil {
 		return "", err
 	}
 	return target, syncDir(mount)
@@ -89,7 +91,7 @@ func rootMoveTarget(mount, major string) (string, error) {
 
 // layoutMoveInProgress reports a root cluster part-way through its move.
 func layoutMoveInProgress(mount string) bool {
-	return fileExists(filepath.Join(mount, layoutJournal))
+	return files.Exists(filepath.Join(mount, layoutJournal))
 }
 
 func syncDir(dir string) error {

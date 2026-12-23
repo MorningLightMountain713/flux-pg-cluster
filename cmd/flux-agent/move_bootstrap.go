@@ -8,6 +8,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
@@ -154,7 +155,7 @@ func reconcileMovedTo(cfg *config.Config, ec *etcdmgr.Client) {
 		return
 	}
 	if cfg.SSLEnabled {
-		if !fileExists(targetCertDir + "/ca/ca.crt") {
+		if !files.Exists(targetCertDir + "/ca/ca.crt") {
 			if err := runCertsScript("/app/generate-certs.sh", cfg, to.App, targetCertDir); err != nil {
 				pkglog.Warnf("certificates of %s, which this cluster moved to: %v", to.App, err)
 				return

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
@@ -103,7 +104,7 @@ func localNodeIdentity(cfg *config.Config) nodeIdentity {
 		}
 		identity.PostgresDurableRole = postgresDurableRole(pgDataDir())
 	}
-	if fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
+	if files.Exists(filepath.Join(pgDataDir(), "global", "pg_control")) {
 		if _, err := expectedSystemID(cfg); err != nil {
 			identity.IdentityError = err.Error()
 		}
@@ -147,12 +148,12 @@ func postgresListening(cfg *config.Config) bool {
 // An unknown/partial data directory returns an empty role and can never be used
 // as positive recovery evidence.
 func postgresDurableRole(dataDir string) string {
-	if !dirExists(dataDir + "/global") {
+	if !files.DirExists(dataDir + "/global") {
 		return ""
 	}
 	// A copy has backup_label until it first starts, before Patroni writes its signal.
 	for _, mark := range []string{"standby.signal", "recovery.signal", "backup_label"} {
-		if fileExists(filepath.Join(dataDir, mark)) {
+		if files.Exists(filepath.Join(dataDir, mark)) {
 			return "replica"
 		}
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
@@ -38,7 +39,7 @@ func writeVoterRecord(path string, ips []string) {
 	}
 	b, err := json.Marshal(ips)
 	if err == nil {
-		err = atomicWrite(path, b)
+		err = files.WriteAtomic(path, b)
 	}
 	if err != nil {
 		pkglog.Warnf("record etcd's voters: %v", err)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
@@ -133,7 +134,7 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 	}
 	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
 	defer pc.Close()
-	v.FailoverHeld = !proc.Running(proc.Patroni) || fileExists(patroniHeldFile)
+	v.FailoverHeld = !proc.Running(proc.Patroni) || files.Exists(patroniHeldFile)
 	if info, err := pc.GetInfo(ctx, "127.0.0.1"); err == nil {
 		v.Primary = info.State == "running" && (info.Role == "primary" || info.Role == "master")
 		v.FailoverHeld = v.FailoverHeld || info.Pause
@@ -155,7 +156,7 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 		}
 		v.Healthy = healthy
 	}
-	if fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
+	if files.Exists(filepath.Join(pgDataDir(), "global", "pg_control")) {
 		v.LocalSID, _ = readPGSystemID(pgDataDir())
 	}
 	return v, raw, nil
@@ -464,7 +465,7 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	oldDir := newDataDir(postgresMount, r.From)
 	// The old directory stays the active one until the new major is linked,
 	// so a restart part way finds its data while both directories exist.
-	if err := atomicWrite(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(oldDir)+"\n")); err != nil {
+	if err := files.WriteAtomic(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(oldDir)+"\n")); err != nil {
 		return err
 	}
 	newDir := newDataDir(postgresMount, r.To)
@@ -515,7 +516,7 @@ func upgradeLeader(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	if err := carryAgentState(cfg, oldDir, newDir, r.FromSystemID, newSID); err != nil {
 		return setStep(cfg, ec, raw, r2, stepFailed, "carry the agent's state: "+err.Error())
 	}
-	if err := atomicWrite(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(newDir)+"\n")); err != nil {
+	if err := files.WriteAtomic(filepath.Join(postgresMount, activeDataFile), []byte(filepath.Base(newDir)+"\n")); err != nil {
 		return setStep(cfg, ec, raw, r2, stepFailed, err.Error())
 	}
 	r2.ToSystemID = newSID
@@ -633,7 +634,7 @@ func carryAgentState(cfg *config.Config, oldDir, newDir, oldSID, newSID string) 
 	if err != nil {
 		return err
 	}
-	if err := atomicWrite(historyPath(newDir), b); err != nil {
+	if err := files.WriteAtomic(historyPath(newDir), b); err != nil {
 		return err
 	}
 	return chownTree(filepath.Join(newDir, ".flux-agent"), newDir)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
@@ -33,7 +34,7 @@ func layoutLeaseKey(cfg *config.Config) string { return upgradeKeyBase(cfg) + "/
 
 // rootLayout reports whether this member's cluster is at the volume's root.
 func rootLayout() bool {
-	return pgDataDir() == postgresMount && fileExists(filepath.Join(postgresMount, "PG_VERSION"))
+	return pgDataDir() == postgresMount && files.Exists(filepath.Join(postgresMount, "PG_VERSION"))
 }
 
 type layoutAction string

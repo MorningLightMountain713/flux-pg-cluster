@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 )
 
 const upgradedSystemID = "7658016226426199999"
@@ -15,7 +17,7 @@ func writeHistory(t *testing.T, dir string, h clusterHistory) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicWrite(historyPath(dir), b); err != nil {
+	if err := files.WriteAtomic(historyPath(dir), b); err != nil {
 		t.Fatal(err)
 	}
 }

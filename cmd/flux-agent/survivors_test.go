@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 )
 
 // Five members, .10 to .14; .12 to .14 are lost and .20 to .22 replace them.
@@ -106,7 +108,7 @@ func TestThisMembersOwnRecordsAreNoEtcdState(t *testing.T) {
 	if err := archiveEtcdData(dir); err != nil {
 		t.Fatal(err)
 	}
-	if !fileExists(filepath.Join(dir, filepath.Base(ttlRecordFile))) {
+	if !files.Exists(filepath.Join(dir, filepath.Base(ttlRecordFile))) {
 		t.Fatal("the longest promise was archived with etcd's state")
 	}
 }

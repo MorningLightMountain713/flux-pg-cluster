@@ -18,6 +18,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
@@ -198,7 +199,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 			return
 		}
 	}
-	if cfg.DeadClusterRecovery && !hasQuorum && noQuorumCount >= cfg.DesiredStateStabilityCycles && stable && dirExists(filepath.Join(pgDataDir(), "global")) {
+	if cfg.DeadClusterRecovery && !hasQuorum && noQuorumCount >= cfg.DesiredStateStabilityCycles && stable && files.DirExists(filepath.Join(pgDataDir(), "global")) {
 		authority, safe, reason := confirmRecoveryAuthorityWithPeers(cfg)
 		if !safe {
 			pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: %s", reason)
@@ -614,7 +615,7 @@ func localPSQL(port int, sql string) ([]byte, error) {
 // backup; environment secrets are deployment state. Re-applying them after a
 // restore lets replicas clone without operator SQL.
 func reconcilePostgresCredentials(cfg *config.Config) {
-	if fileExists(postgresCredentialsMarker) || !dirExists(filepath.Join(pgDataDir(), "global")) {
+	if files.Exists(postgresCredentialsMarker) || !files.DirExists(filepath.Join(pgDataDir(), "global")) {
 		return
 	}
 	out, err := localPSQL(cfg.PostgresPort, "SELECT CASE WHEN pg_is_in_recovery() THEN 'replica' ELSE 'primary' END;\n")
@@ -627,7 +628,7 @@ func reconcilePostgresCredentials(cfg *config.Config) {
 		return
 	}
 	creationMarker := firstCreationMarker(pgDataDir())
-	if fileExists(creationMarker) {
+	if files.Exists(creationMarker) {
 		out, err := localPSQL(cfg.PostgresPort, initialApplicationSQL(cfg))
 		if err != nil {
 			pkglog.Errorf("first-creation application setup failed: %v (output=%s)", err, strings.TrimSpace(string(out)))

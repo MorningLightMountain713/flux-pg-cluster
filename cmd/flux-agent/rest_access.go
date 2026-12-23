@@ -8,6 +8,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
@@ -41,7 +42,7 @@ func patroniRESTAccess(clientCert bool, etcdHosts string) restAccess {
 	return restAccess{Allowlist: patroniAPIAllowlist(etcdHosts), IncludeMembers: "true", VerifyClient: "none"}
 }
 
-func restClientCertEnforced() bool { return fileExists(restClientCertFile) }
+func restClientCertEnforced() bool { return files.Exists(restClientCertFile) }
 
 // patroniCtlSection makes Patroni present the member certificate on its own
 // REST API calls to the other members.

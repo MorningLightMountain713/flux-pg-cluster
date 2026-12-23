@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
@@ -250,7 +251,7 @@ func adoptMovedHistory(cfg *config.Config, src config.MoveSource, dataDir, syste
 	if err := os.MkdirAll(filepath.Dir(historyPath(dataDir)), 0o700); err != nil {
 		return err
 	}
-	return atomicWrite(historyPath(dataDir), b)
+	return files.WriteAtomic(historyPath(dataDir), b)
 }
 
 // freeBytes is the space available to this process at path.

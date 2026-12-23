@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 )
 
 // postgresMount is where the deployment mounts PostgreSQL's volume.
@@ -30,12 +32,12 @@ func locateDataDir(mount string) (dir string, found bool, err error) {
 	if layoutMoveInProgress(mount) {
 		return "", false, fmt.Errorf("%s: a cluster is part-way through its move into the versioned layout", mount)
 	}
-	if fileExists(filepath.Join(mount, "PG_VERSION")) {
+	if files.Exists(filepath.Join(mount, "PG_VERSION")) {
 		return mount, true, nil
 	}
 	if b, err := os.ReadFile(filepath.Join(mount, activeDataFile)); err == nil {
 		name := strings.TrimSpace(string(b))
-		if !versionedDataDir.MatchString(name) || !fileExists(filepath.Join(mount, name, "PG_VERSION")) {
+		if !versionedDataDir.MatchString(name) || !files.Exists(filepath.Join(mount, name, "PG_VERSION")) {
 			return "", false, fmt.Errorf("%s names %q, which holds no cluster", activeDataFile, name)
 		}
 		return filepath.Join(mount, name), true, nil
@@ -51,7 +53,7 @@ func locateDataDir(mount string) (dir string, found bool, err error) {
 	}
 	var held []string
 	for _, entry := range entries {
-		if entry.IsDir() && versionedDataDir.MatchString(entry.Name()) && fileExists(filepath.Join(mount, entry.Name(), "PG_VERSION")) {
+		if entry.IsDir() && versionedDataDir.MatchString(entry.Name()) && files.Exists(filepath.Join(mount, entry.Name(), "PG_VERSION")) {
 			held = append(held, entry.Name())
 		}
 	}

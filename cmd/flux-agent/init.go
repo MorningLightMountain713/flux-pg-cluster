@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
@@ -112,7 +113,7 @@ func runInit(args []string) {
 	if err != nil {
 		pkglog.Fatalf("load durable cluster membership: %v", err)
 	}
-	if fileExists(filepath.Join(pgDataDir(), "global", "pg_control")) {
+	if files.Exists(filepath.Join(pgDataDir(), "global", "pg_control")) {
 		id, err := expectedSystemID(cfg)
 		if err != nil {
 			pkglog.Fatalf("cluster identity: %v", err)
@@ -463,10 +464,10 @@ var sourceCertDir = "/etc/ssl/source"
 // cluster's, the source's while it moves, the target's once it moved away.
 func peerCAs(cfg *config.Config) []string {
 	cas := []string{clusterCertDir + "/ca/ca.crt"}
-	if fileExists(sourceCertDir + "/ca/ca.crt") {
+	if files.Exists(sourceCertDir + "/ca/ca.crt") {
 		cas = append(cas, sourceCertDir+"/ca/ca.crt")
 	}
-	if fileExists(targetCertDir + "/ca/ca.crt") {
+	if files.Exists(targetCertDir + "/ca/ca.crt") {
 		cas = append(cas, targetCertDir+"/ca/ca.crt")
 	}
 	return cas

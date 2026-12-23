@@ -19,6 +19,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 )
 
@@ -76,7 +77,7 @@ func saveReplacementIdentity(cfg *config.Config, dataDir, path, id string, peers
 	if err != nil {
 		return err
 	}
-	if err := atomicWrite(path, b); err != nil {
+	if err := files.WriteAtomic(path, b); err != nil {
 		return err
 	}
 	cfg.ExpectedSystemID = id

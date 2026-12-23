@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 )
 
 // A promotion takes findNewestTimeLine(target) + 1, and findNewestTimeLine
@@ -90,7 +91,7 @@ func writeTimelinePlaceholders(walDir, archiveDir string, upTo uint32) ([]uint32
 	var written []uint32
 	for tli := uint32(2); tli <= upTo; tli++ {
 		name := fmt.Sprintf("%08X.history", tli)
-		if fileExists(filepath.Join(walDir, name)) || archiveDir != "" && fileExists(filepath.Join(archiveDir, name)) {
+		if files.Exists(filepath.Join(walDir, name)) || archiveDir != "" && files.Exists(filepath.Join(archiveDir, name)) {
 			continue
 		}
 		dst := filepath.Join(walDir, name)

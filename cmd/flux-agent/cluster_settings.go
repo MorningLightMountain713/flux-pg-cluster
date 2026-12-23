@@ -11,6 +11,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
 
@@ -155,7 +156,7 @@ func recordClusterTTL(path, dataDir string, now time.Time) {
 	}
 	b, err := json.Marshal(next)
 	if err == nil {
-		err = atomicWrite(path, b)
+		err = files.WriteAtomic(path, b)
 	}
 	if err != nil {
 		pkglog.Warnf("record the cluster's ttl: %v", err)
