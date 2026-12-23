@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
 
@@ -114,9 +115,9 @@ func CurrentPostgresPlan() (PostgresMajorPlan, error) {
 	}
 	return planPostgresMajor(
 		dataMajorOrMoveSource(dataMajor, found),
-		strings.TrimSpace(os.Getenv("POSTGRES_MAJOR")),
-		strings.TrimSpace(os.Getenv("DEFAULT_POSTGRES_MAJOR")),
-		strings.TrimSpace(os.Getenv("OLDEST_NEW_CLUSTER_MAJOR")),
+		config.PostgresMajor(),
+		config.DefaultPostgresMajor(),
+		config.OldestNewClusterMajor(),
 		AvailablePostgresMajors(paths.PostgresRoot),
 	)
 }

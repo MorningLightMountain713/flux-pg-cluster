@@ -594,7 +594,7 @@ func runAsPostgres(args []string) ([]byte, error) {
 }
 
 func preUpgradeDump(cfg *config.Config, from, to string) (string, error) {
-	dir := config.EnvStrOr("BACKUP_DIR", paths.Backups)
+	dir := config.BackupDir()
 	path := filepath.Join(dir, fmt.Sprintf("pre-upgrade-%s-to-%s-%s.sql.gz", from, to, time.Now().UTC().Format("20060102T150405Z")))
 	tmp := path + ".partial"
 	if err := backup.WriteDump(cfg, filepath.Join(paths.PostgresRoot, from, "bin", "pg_dumpall"), tmp); err != nil {

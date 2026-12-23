@@ -10,11 +10,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/identity"
@@ -161,7 +161,7 @@ func (volumeGuard) exit()         { os.Exit(1) }
 func RunSupervise() {
 	_ = os.Remove(paths.PlacementView)
 	armed := identity.PlacementMarkerExists(identity.PlacementArmedFile())
-	enabled, _ := strconv.ParseBool(os.Getenv("FLUX_PLACEMENT_RECOVERY"))
+	enabled := config.PlacementRecovery()
 	if !enabled && !armed && !identity.PlacementMarkerExists(identity.PlacementRetiredFile()) {
 		path, err := exec.LookPath("supervisord")
 		if err == nil {

@@ -44,7 +44,7 @@ func RunDaemon(args []string) {
 		cfg.MyName, cfg.MyIP, cfg.SSLEnabled, cfg.UpdateIntervalSeconds, cfg.DesiredStateStabilityCycles)
 
 	a := &agent{cfg: cfg, flux: fluxapi.New(cfg.FluxAPIURL), marks: containerMarks(),
-		forceNewClusterEvery: config.EnvIntOr("FNF_COOLDOWN_SECS", 300),
+		forceNewClusterEvery: config.ForceNewClusterCooldownSeconds(),
 		placement:            &placement.PlacementState{}, links: &placement.SharedLinks{}, moveInit: &move.InitObservation{}}
 
 	go placement.WatchMemberLinks(cfg, a.links)

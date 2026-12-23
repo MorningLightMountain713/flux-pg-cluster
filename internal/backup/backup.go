@@ -55,7 +55,7 @@ func RunBackup(args []string) {
 
 	pkglog.Section("BACKUP AGENT STARTING (Go agent)")
 
-	if !config.EnvBoolOr("BACKUP_ENABLED", false) {
+	if !config.BackupEnabled() {
 		pkglog.Infof("BACKUP_ENABLED is not true — backup agent idle (set BACKUP_ENABLED=true to enable)")
 		// Block forever so supervisord treats us as running rather than
 		// crash-looping a process that immediately exits.
@@ -69,17 +69,17 @@ func RunBackup(args []string) {
 		pkglog.Warnf("could not load %s: %v — continuing with env-derived values", config.ClusterEnvFile, err)
 	}
 
-	dir := config.EnvStrOr("BACKUP_DIR", paths.Backups)
-	interval := config.EnvIntOr("BACKUP_INTERVAL_SECONDS", 86400)
+	dir := config.BackupDir()
+	interval := config.BackupIntervalSeconds()
 	if interval < 60 {
 		pkglog.Warnf("BACKUP_INTERVAL_SECONDS too low (%d) — clamping to 60", interval)
 		interval = 60
 	}
-	retain := config.EnvIntOr("BACKUP_RETENTION_COUNT", 1)
+	retain := config.BackupRetentionCount()
 	if retain < 1 {
 		retain = 1
 	}
-	maxBytes := config.EnvInt64Or("BACKUP_MAX_TOTAL_BYTES", 0) // 0 = unlimited
+	maxBytes := config.BackupMaxTotalBytes()
 
 	pkglog.Infof("backup config: dir=%s interval=%ds retention=%d max_total_bytes=%d",
 		dir, interval, retain, maxBytes)

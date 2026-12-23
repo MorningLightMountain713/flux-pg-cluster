@@ -32,7 +32,7 @@ const postgresHome = "/var/lib/postgresql"
 // container was started with, and nothing the container lacks is added.
 func adoptClusterEnv(values [][2]string) {
 	for _, kv := range values {
-		if _, has := os.LookupEnv(kv[0]); has {
+		if config.InEnvironment(kv[0]) {
 			_ = os.Setenv(kv[0], kv[1])
 		}
 	}

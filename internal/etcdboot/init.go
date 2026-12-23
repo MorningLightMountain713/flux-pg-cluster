@@ -84,7 +84,7 @@ func initVolume() {
 // name into the cluster environment, where the members' identity signatures
 // would then disagree.
 func initAppName(cfg *config.Config) {
-	if explicitAppName := os.Getenv("APP_NAME"); explicitAppName != "" {
+	if explicitAppName := config.GivenAppName(); explicitAppName != "" {
 		cfg.AppName = explicitAppName
 		pkglog.Infof("APP_NAME from environment: %s", cfg.AppName)
 	} else {
@@ -276,7 +276,7 @@ func initDirectories() {
 // (the test harness gives each member its container address), otherwise the
 // public address external echo services report.
 func discoverMyIP(cfg *config.Config) (string, error) {
-	if ip := strings.TrimSpace(os.Getenv("MY_IP")); ip != "" {
+	if ip := config.GivenMyIP(); ip != "" {
 		if net.ParseIP(ip) == nil {
 			return "", fmt.Errorf("MY_IP=%q is not an address", ip)
 		}

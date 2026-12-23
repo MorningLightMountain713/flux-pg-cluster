@@ -70,7 +70,7 @@ func RunWALArchive(args []string) {
 	if pgdata.DataDir() == paths.PostgresMount {
 		return // data at the volume's root: the archive would sit inside it
 	}
-	maxBytes := config.EnvInt64Or("WAL_ARCHIVE_MAX_BYTES", 2<<30)
+	maxBytes := config.WALArchiveMaxBytes()
 	system, err := walSystemID(args[0])
 	if err != nil {
 		pkglog.Warnf("wal-archive %s not archived: system identifier: %v", args[1], err)
