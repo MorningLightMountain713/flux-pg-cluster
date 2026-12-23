@@ -239,6 +239,13 @@ func TestTheProxyHoldsItsClientsToTheClustersAccess(t *testing.T) {
 		a.load = func() (*config.Config, error) {
 			return &config.Config{SSLEnabled: true, ClientAccess: mode, EtcdVoters: "192.0.2.1", ClientAddresses: "203.0.113.9"}, nil
 		}
+		var stored []string
+		a.store = func(_ *config.Config, kept []outsideLogin) {
+			stored = nil
+			for _, l := range kept {
+				stored = append(stored, l.Address)
+			}
+		}
 		for ip, want := range wants {
 			if got := a.admits(from(ip), true, now); got != want {
 				t.Errorf("CLIENT_ACCESS=%s, %s over TLS: admitted %v", mode, ip, got)
@@ -254,6 +261,10 @@ func TestTheProxyHoldsItsClientsToTheClustersAccess(t *testing.T) {
 		sort.Strings(seen)
 		if want := map[string]string{"members": "", "any": "192.0.2.1 203.0.113.5"}[mode]; strings.Join(seen, " ") != want {
 			t.Errorf("CLIENT_ACCESS=%s: reported %v, want %s", mode, seen, want)
+		}
+		sort.Strings(stored)
+		if strings.Join(stored, " ") != strings.Join(seen, " ") {
+			t.Errorf("CLIENT_ACCESS=%s: kept in etcd %v, reported %v", mode, stored, seen)
 		}
 	}
 	a := newProxyAccess()

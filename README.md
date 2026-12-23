@@ -585,7 +585,8 @@ postgresql://postgres:[PASSWORD]@localhost:[HOST_POSTGRES_PORT]/[POSTGRES_DB]
 With `CLIENT_ACCESS=members` an address outside the cluster is refused, with the right password too, unless `CLIENT_ADDRESSES` lists it or, with
 `SSL_ENABLED=true`, it shows a certificate of the cluster's CA. From another node only TLS is accepted. Before you set it on a cluster that runs
 with `any`, look for `CLIENT_ACCESS=members would refuse it` in the members' logs: each line names an address that relies on `any`. It is
-repeated once an hour while the login is seen, and kept in etcd under `/flux-pg/<scope>/outside_logins/`. Rules of your own in Patroni's `pg_hba` are kept.
+repeated once an hour while the login is seen, and kept in etcd under `/flux-pg/<scope>/outside_logins/`: `<member>` holds what came to that member's
+PostgreSQL port, `<member>/proxy` what came to its proxy. Rules of your own in Patroni's `pg_hba` are kept.
 
 ### Passwords and encryption
 

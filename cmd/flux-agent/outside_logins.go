@@ -125,6 +125,12 @@ func outsideLoginsKey(scope, member string) string {
 	return "/flux-pg/" + scope + "/outside_logins/" + member
 }
 
+// proxyOutsideLoginsKey is under the member's own key: one read of the prefix
+// shows what every member has seen at PostgreSQL's port and at its proxy.
+func proxyOutsideLoginsKey(scope, member string) string {
+	return outsideLoginsKey(scope, member) + "/proxy"
+}
+
 // ownNetworks are the networks this container is on: PostgreSQL's samenet.
 func ownNetworks() []netip.Prefix {
 	var out []netip.Prefix
@@ -188,11 +194,15 @@ func logOutsideLogin(l loginSeen) {
 }
 
 func (o *outsideLogins) store(cfg *config.Config) {
-	b, err := json.Marshal(o.list())
+	putOutsideLogins(cfg, outsideLoginsKey(cfg.PatroniScope, cfg.MyName), o.list())
+}
+
+func putOutsideLogins(cfg *config.Config, key string, seen []outsideLogin) {
+	b, err := json.Marshal(seen)
 	if err != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = localEtcd(cfg).Set(ctx, outsideLoginsKey(cfg.PatroniScope, cfg.MyName), string(b))
+	_ = localEtcd(cfg).Set(ctx, key, string(b))
 }

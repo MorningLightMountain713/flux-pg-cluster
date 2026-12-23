@@ -22,8 +22,11 @@ type proxyAccess struct {
 	nets    []netip.Prefix
 	listed  []netip.Prefix
 	outside outsideLogins
+	cfg     *config.Config
 	load    func() (*config.Config, error)
 	dataDir func() string
+	// store keeps the reported logins in etcd without holding up the client.
+	store func(cfg *config.Config, seen []outsideLogin)
 }
 
 // proxyAccessRefresh bounds how long a changed member list or spec takes to count.
@@ -37,6 +40,9 @@ func newProxyAccess() *proxyAccess {
 			return cfg, config.LoadClusterEnv(cfg)
 		},
 		dataDir: pgDataDir,
+		store: func(cfg *config.Config, seen []outsideLogin) {
+			go putOutsideLogins(cfg, proxyOutsideLoginsKey(cfg.PatroniScope, cfg.MyName), seen)
+		},
 	}
 }
 
@@ -52,7 +58,7 @@ func (a *proxyAccess) admits(addr net.Addr, clientTLS bool, now time.Time) bool 
 	if now.Sub(a.read) > proxyAccessRefresh {
 		if cfg, err := a.load(); err == nil {
 			a.members, a.tls = clientAccessMode(cfg, a.dataDir()) == accessMembers, cfg.SSLEnabled
-			a.nets, a.listed, a.read = ownNetworks(), accessAddresses(cfg), now
+			a.nets, a.listed, a.read, a.cfg = ownNetworks(), accessAddresses(cfg), now, cfg
 		} else if a.read.IsZero() {
 			pkglog.Warnf("proxy: the cluster's settings: %v", err)
 			return false
@@ -67,6 +73,7 @@ func (a *proxyAccess) admits(addr net.Addr, clientTLS bool, now time.Time) bool 
 	}
 	if a.outside.note(l, now) {
 		logOutsideLogin(l)
+		a.store(a.cfg, a.outside.list())
 	}
 	return true
 }
