@@ -11,6 +11,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
 // A cluster whose data is at the volume's root is moved, one member at a time,
@@ -222,7 +223,7 @@ func convertToVersionedLayout(cfg *config.Config) error {
 	}
 	dir, err := moveRootCluster(postgresMount, major)
 	if err != nil {
-		supervisorctl("start", "patroni")
+		proc.Start(proc.Patroni)
 		return err
 	}
 	pkglog.Infof("layout: moved PostgreSQL %s into %s", major, dir)
@@ -230,6 +231,6 @@ func convertToVersionedLayout(cfg *config.Config) error {
 		filepath.Join(postgresRoot, major, "bin"), dir); err != nil {
 		return err
 	}
-	supervisorctl("start", "patroni")
+	proc.Start(proc.Patroni)
 	return nil
 }

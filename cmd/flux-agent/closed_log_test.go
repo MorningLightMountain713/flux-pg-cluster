@@ -14,24 +14,11 @@ import (
 // arguments, as PostgreSQL runs /app/flux-agent.
 const agentArgsEnv = "FLUX_AGENT_TEST_ARGS"
 
-// childSignalEnv makes the test binary start a shell that sends itself SIGPIPE,
-// as a program the agent starts, and exit 0 when the signal ended that shell.
-const childSignalEnv = "FLUX_AGENT_TEST_CHILD_SIGPIPE"
-
 func TestMain(m *testing.M) {
 	if args := os.Getenv(agentArgsEnv); args != "" {
 		os.Args = append([]string{"flux-agent"}, strings.Split(args, "\n")...)
 		main()
 		os.Exit(0)
-	}
-	if os.Getenv(childSignalEnv) != "" {
-		outliveClosedLog()
-		cmd := exec.Command("sh", "-c", "kill -PIPE $$; exit 0")
-		cmd.Run()
-		if status := cmd.ProcessState.Sys().(syscall.WaitStatus); status.Signaled() && status.Signal() == syscall.SIGPIPE {
-			os.Exit(0)
-		}
-		os.Exit(3)
 	}
 	os.Exit(m.Run())
 }
@@ -83,15 +70,5 @@ func TestAClosedLogDoesNotEndTheAgent(t *testing.T) {
 	defer w.Close()
 	if sig, code := runAgentWithLog(t, w, args...); sig != 0 || code != 1 {
 		t.Fatalf("with its log closed: signal %v, status %d; want status 1 as with the log open", sig, code)
-	}
-}
-
-// A pipeline the agent starts ends as the shell expects only when its
-// programs still die of SIGPIPE.
-func TestProgramsTheAgentStartsKeepSIGPIPE(t *testing.T) {
-	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), childSignalEnv+"=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("a shell started by the agent outlived SIGPIPE: %v %s", err, out)
 	}
 }

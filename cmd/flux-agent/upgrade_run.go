@@ -18,6 +18,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
 func upgradeKeyBase(cfg *config.Config) string   { return "/flux-pg/" + cfg.PatroniScope }
@@ -132,7 +133,7 @@ func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajo
 	}
 	pc := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
 	defer pc.Close()
-	v.FailoverHeld = !patroniRunning() || fileExists(patroniHeldFile)
+	v.FailoverHeld = !proc.Running(proc.Patroni) || fileExists(patroniHeldFile)
 	if info, err := pc.GetInfo(ctx, "127.0.0.1"); err == nil {
 		v.Primary = info.State == "running" && (info.Role == "primary" || info.Role == "master")
 		v.FailoverHeld = v.FailoverHeld || info.Pause
@@ -190,7 +191,7 @@ func runUpgradeAction(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw
 	case actFinish:
 		return finishUpgrade(cfg, ec, v, raw)
 	case actStartOld:
-		if !patroniRunning() {
+		if !proc.Running(proc.Patroni) {
 			dir, err := newClusterDataDir()
 			if err != nil {
 				return err
@@ -202,7 +203,7 @@ func runUpgradeAction(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw
 			if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, filepath.Join(postgresRoot, plan.Run, "bin"), dir); err != nil {
 				return err
 			}
-			supervisorctl("start", "patroni")
+			proc.Start(proc.Patroni)
 		}
 		return setAck(cfg, ec, "aborted")
 	}
@@ -527,14 +528,14 @@ func startNewMajor(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 	r := *v.Record
 	newDir := newDataDir(postgresMount, r.To)
 	newBin := filepath.Join(postgresRoot, r.To, "bin")
-	if !patroniRunning() {
+	if !proc.Running(proc.Patroni) {
 		if err := clearPatroniIdentity(cfg, ec); err != nil {
 			return fmt.Errorf("clear Patroni's state for the old identity: %w", err)
 		}
 		if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, newBin, newDir); err != nil {
 			return err
 		}
-		supervisorctl("start", "patroni")
+		proc.Start(proc.Patroni)
 		return nil
 	}
 	if !v.Primary || v.LocalSID != r.ToSystemID {
@@ -544,7 +545,7 @@ func startNewMajor(cfg *config.Config, ec *etcdmgr.Client, v upgradeView, raw st
 		"-h", "/var/run/postgresql", "-p", fmt.Sprint(cfg.PostgresPort)}); err != nil {
 		pkglog.Warnf("refresh planner statistics: %v: %s", err, tail(out))
 	}
-	supervisorctl("restart", "proxy", "backup")
+	proc.Restart(proc.Proxy, proc.Backup)
 	return setStepRecord(cfg, ec, raw, r, stepRecloning, "")
 }
 
@@ -557,13 +558,13 @@ func recloneSelf(cfg *config.Config, ec *etcdmgr.Client, v upgradeView) error {
 		if isStreamingReplica(cfg) {
 			return setAck(cfg, ec, "recloned")
 		}
-		if !patroniRunning() {
-			supervisorctl("start", "patroni")
+		if !proc.Running(proc.Patroni) {
+			proc.Start(proc.Patroni)
 		}
 		return nil
 	case "":
-		if !patroniRunning() {
-			supervisorctl("start", "patroni") // cloning
+		if !proc.Running(proc.Patroni) {
+			proc.Start(proc.Patroni) // cloning
 		}
 		return nil
 	case r.FromSystemID:
@@ -583,7 +584,7 @@ func recloneSelf(cfg *config.Config, ec *etcdmgr.Client, v upgradeView) error {
 	if err := renderPatroniConfig("/app/patroni.yml.tpl", "/etc/patroni/patroni.yml", cfg, filepath.Join(postgresRoot, r.To, "bin"), newDir); err != nil {
 		return err
 	}
-	supervisorctl("start", "patroni")
+	proc.Start(proc.Patroni)
 	return nil
 }
 
@@ -681,22 +682,17 @@ func setStepRecord(cfg *config.Config, ec *etcdmgr.Client, raw string, r upgrade
 	return err
 }
 
-func patroniRunning() bool {
-	out, _ := exec.Command("supervisorctl", "status", "patroni").Output()
-	return strings.Contains(string(out), "RUNNING")
-}
-
 // stopPatroni stops Patroni and shuts PostgreSQL down cleanly: Patroni does
 // that itself unless failover is paused, when pg_ctl does.
 func stopPatroni() error {
-	supervisorctl("stop", "patroni")
+	proc.Stop(proc.Patroni)
 	for i := 0; i < 120; i++ {
-		if !patroniRunning() {
+		if !proc.Running(proc.Patroni) {
 			break
 		}
 		time.Sleep(time.Second)
 	}
-	if patroniRunning() {
+	if proc.Running(proc.Patroni) {
 		return errors.New("Patroni did not stop")
 	}
 	if postgresListening(config.FromEnv()) {

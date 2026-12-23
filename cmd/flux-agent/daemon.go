@@ -21,6 +21,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
 // runDaemon implements the long-running reconciliation loop from
@@ -179,7 +180,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		reconcilePrimaryPlacement(cfg, ec, stable)
 		if err := reconcilePatroniDCSEpoch(cfg, ec, patroniDCSIdentityFile, func() error {
 			pkglog.Warnf("verified control-plane identity changed — restarting Patroni to reset its cached Raft term")
-			return exec.Command("supervisorctl", "restart", "patroni").Run()
+			return proc.Restart(proc.Patroni)
 		}); err != nil {
 			pkglog.Warnf("Patroni control-plane identity reconciliation: %v", err)
 		}
@@ -193,7 +194,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 		if peer := rebuiltWithoutUs(cfg); peer != "" {
 			pkglog.Warnf("the cluster was rebuilt from %s without this member; restarting etcd for an identity-checked rejoin", peer)
 			markEtcdRestart()
-			supervisorctl("restart", "etcd")
+			proc.Restart(proc.Etcd)
 			return
 		}
 	}
@@ -414,7 +415,7 @@ func triggerForceNewCluster(cfg *config.Config, sslOpts []string, systemID, flag
 	_ = os.WriteFile(flagFile, []byte("1"), 0o644)
 	_ = os.WriteFile(cooldownFile, []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o644)
 	_ = os.WriteFile(noQuorumFile, []byte("0"), 0o644)
-	supervisorctl("restart", "etcd")
+	proc.Restart(proc.Etcd)
 	localEndpoint := fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort)
 	ec := etcdmgr.New(localEndpoint, sslOpts)
 	// Wait for etcd to come up
@@ -880,7 +881,7 @@ func handleEtcdUnreachable(cfg *config.Config, sslOpts, desiredIPs []string, des
 			}
 			pkglog.Infof("waiting for recovery authority %s; restarting etcd for identity-checked rejoin", authority.NodeName)
 			markEtcdRestart()
-			supervisorctl("restart", "etcd")
+			proc.Restart(proc.Etcd)
 			return
 		}
 	}
@@ -892,7 +893,7 @@ func handleEtcdUnreachable(cfg *config.Config, sslOpts, desiredIPs []string, des
 			}
 			pkglog.Warnf("peer membership differs; restarting for identity-checked rejoin without deleting live etcd data")
 			markEtcdRestart()
-			supervisorctl("restart", "etcd")
+			proc.Restart(proc.Etcd)
 			return
 		}
 		if knowUs > 0 {
@@ -902,7 +903,7 @@ func handleEtcdUnreachable(cfg *config.Config, sslOpts, desiredIPs []string, des
 			}
 			pkglog.Infof("peers know us — restarting etcd")
 			markEtcdRestart()
-			supervisorctl("restart", "etcd")
+			proc.Restart(proc.Etcd)
 			_ = os.WriteFile(unavailFile, []byte("0"), 0o644)
 			return
 		}
@@ -1043,16 +1044,7 @@ func updatePatroniYAMLMembers(path, hosts string, access restAccess) {
 
 // reloadPatroni has supervisord signal Patroni to reload its configuration.
 func reloadPatroni() {
-	supervisorctl("signal", "HUP", "patroni")
-}
-
-func supervisorctl(args ...string) {
-	cmd := exec.Command("supervisorctl", args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		pkglog.Warnf("supervisorctl %v: %v", args, err)
-	}
+	proc.Signal("HUP", proc.Patroni)
 }
 
 func containsString(slice []string, s string) bool {

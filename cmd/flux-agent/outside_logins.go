@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
 // Under CLIENT_ACCESS=any this names the logins that CLIENT_ACCESS=members
@@ -174,7 +174,7 @@ func (o *outsideLogins) follow(cfg *config.Config) {
 	ctx, cancel := context.WithTimeout(context.Background(), outsideLoginLook)
 	defer cancel()
 	ownNets, addresses := ownNetworks(), accessAddresses(cfg)
-	readLines(ctx, loginWatch(ctx, cfg.PostgresPort), outsideLoginQuery, func(line string) {
+	proc.ReadLines(ctx, loginWatch(ctx, cfg.PostgresPort), outsideLoginQuery, func(line string) {
 		l, ok := parseLoginSeen(line)
 		if !ok || !refusedUnderMembers(l, cfg.SSLEnabled, ownNets, addresses) || !o.note(l, time.Now()) {
 			return
@@ -198,25 +198,6 @@ func loginWatch(ctx context.Context, port int) *exec.Cmd {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
 	}
 	return cmd
-}
-
-// readLines starts cmd with input and gives handle each line it writes, until
-// cmd ends or ctx does, whatever still holds cmd's output open.
-func readLines(ctx context.Context, cmd *exec.Cmd, input string, handle func(string)) {
-	cmd.WaitDelay = time.Second
-	cmd.Stdin = strings.NewReader(input)
-	out, err := cmd.StdoutPipe()
-	if err != nil || cmd.Start() != nil {
-		return
-	}
-	defer cmd.Wait()
-	go func() {
-		<-ctx.Done()
-		out.Close()
-	}()
-	for lines := bufio.NewScanner(out); lines.Scan(); {
-		handle(lines.Text())
-	}
 }
 
 func logOutsideLogin(l loginSeen) {
