@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,13 +23,25 @@ import (
 // DCS, and rebuilds a control plane only around proven existing PGDATA.
 // An explicitly enabled, unanimously confirmed empty deployment can also create
 // one seed database. No existing PostgreSQL data is deleted or reinitialized.
-func runEtcdStart(args []string) {
-	fs := flag.NewFlagSet("etcd-start", flag.ExitOnError)
-	dataDir := fs.String("data-dir", paths.EtcdData, "etcd data directory")
-	forceNewClusterFlagFile := fs.String("fnf-flag", "/tmp/force-new-cluster", "force-new-cluster flag file")
-	clusterToken := fs.String("cluster-token", "postgres-cluster-token", "etcd cluster token")
-	_ = fs.Parse(args)
+// etcdStart is the etcd start's progress: what it found, and the state etcd
+// is to be started in once that is decided.
+type etcdStart struct {
+	cfg      *config.Config
+	dataDir  string   // etcd's data directory
+	hint     string   // the cycle's hint to form etcd anew
+	token    string   // etcd's cluster token
+	otherIPs []string // the other members the cluster environment lists
+	// state is etcd's --initial-cluster-state once decided: "existing" for
+	// data to start as it is or a cluster joined, "new" for one to form.
+	state       string
+	forceRejoin bool // join as a new member whatever a peer lists
+	dataPresent bool // etcd's data directory held a member's state at the start
+}
 
+// runEtcdStart starts this member's etcd: with the data it has, as a member
+// joining the cluster the others run, or as the first member of a new one. It
+// forms a new cluster only where decideBootstrap or the cycle's hint allow it.
+func runEtcdStart(args []string) {
 	pkglog.Infof("ETCD STARTING (Go agent): %s", time.Now().Format(time.RFC3339))
 
 	cfg, err := member.Load()
@@ -40,192 +51,239 @@ func runEtcdStart(args []string) {
 
 	pkglog.Infof("NAME=%s SSL=%v INITIAL_CLUSTER=%s", cfg.MyName, cfg.SSLEnabled, cfg.EtcdInitialCluster)
 
-	sslOpts := member.EtcdTLS(cfg)
-	otherIPs := otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)
+	s := &etcdStart{cfg: cfg, dataDir: paths.EtcdData, hint: paths.ForceNewCluster, token: "postgres-cluster-token",
+		otherIPs: otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)}
+	s.forceRejoin = !etcdHasLocalState(s.dataDir)
+	s.dataPresent = etcdHasLocalState(s.dataDir)
 
-	// The .etcd3_api marker records that this data directory was written by the
-	// etcd v3 setup (v3 gRPC API / patroni[etcd3]). It is used as a breadcrumb
-	// for future tooling; no automated wipe is performed based on it because:
-	//   - etcd 3.5 reads etcd 3.3 WAL data without issues (3.x backward compat)
-	//   - Patroni's etcd3 DCS sees an empty v3 keyspace on first boot → re-elects
-	//     fresh while preserving PostgreSQL data — no intervention required
-	//   - Any wipe heuristic based on marker absence risks false positives when
-	//     peers are unreachable (network blip, all nodes restarting together) or
-	//     when otherIPs is empty (single-node / bootstrap candidate)
-	// The marker is written just before exec below; existing data is untouched.
-	markerFile := *dataDir + "/.etcd3_api"
-
-	clusterState := ""
-	forceRejoin := !etcdHasLocalState(*dataDir)
-	dataPresent := false
-	if etcdHasLocalState(*dataDir) {
-		dataPresent = true
+	if s.dataPresent {
+		s.settleExistingData()
 	}
+	if s.state == "" && !s.dataPresent {
+		s.formOnHintWithoutData()
+	}
+	if s.state == "" {
+		s.joinOrForm()
+	}
+	pkglog.Infof("CLUSTER_STATE=%s", s.state)
+	s.start(s.forceNewOnHint())
+}
 
-	if dataPresent {
-		pkglog.Infof("data directory present; checking peers...")
-		// Fast peer check: avoid starting temp etcd if any peer is reachable
-		// (a stale etcd would emit high-term raft messages and disrupt the cluster).
-		anyPeerReachable := false
-		peerKnowsUs := false
-		for _, ip := range otherIPs {
-			endpoint := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdClientPort)
-			ec := etcdmgr.New(endpoint, sslOpts)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			members, err := ec.MemberList(ctx)
-			cancel()
-			if err == nil && len(members) > 0 {
-				anyPeerReachable = true
-				vctx, vcancel := context.WithTimeout(context.Background(), 20*time.Second)
-				identityErr := validatePeerCluster(vctx, cfg, ec)
-				vcancel()
-				if identityErr != nil {
-					pkglog.Fatalf("refusing etcd convergence: %v", identityErr)
-				}
-				if etcdmgr.FindByName(members, cfg.MyName) != nil {
-					pkglog.Infof("peer %s knows about us", ip)
-					peerKnowsUs = true
-				} else {
-					pkglog.Infof("peer %s does not know about us (we may have been removed)", ip)
-				}
-				break
+// existingDataAction is what the etcd start does with data it found.
+type existingDataAction int
+
+const (
+	startExistingData existingDataAction = iota // start etcd on the data as it is
+	archiveAndRejoin                            // set the data aside and join as a new member
+)
+
+// decideExistingData says what to do with etcd data this member holds: start
+// on it when a peer lists this member or when no peer answers, and set it
+// aside to join anew when a peer answers and does not list this member.
+func decideExistingData(anyPeerReachable, peerKnowsUs bool) (existingDataAction, string) {
+	switch {
+	case anyPeerReachable && peerKnowsUs:
+		return startExistingData, "live peer confirms this member — preserving local etcd data"
+	case anyPeerReachable:
+		return archiveAndRejoin, "live peer does not recognize this member — archiving local etcd data for an identity-checked rejoin"
+	}
+	return startExistingData, "no peers reachable — preserving and starting existing etcd state"
+}
+
+// settleExistingData asks the first peer that answers whether it lists this
+// member, without starting an etcd on the data first: a stale etcd would send
+// Raft messages of a high term and disturb the cluster.
+func (s *etcdStart) settleExistingData() {
+	cfg := s.cfg
+	pkglog.Infof("data directory present; checking peers...")
+	anyPeerReachable := false
+	peerKnowsUs := false
+	for _, ip := range s.otherIPs {
+		ec := member.EtcdAt(cfg, ip, cfg.HostEtcdClientPort)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		members, err := ec.MemberList(ctx)
+		cancel()
+		if err == nil && len(members) > 0 {
+			anyPeerReachable = true
+			vctx, vcancel := context.WithTimeout(context.Background(), 20*time.Second)
+			identityErr := validatePeerCluster(vctx, cfg, ec)
+			vcancel()
+			if identityErr != nil {
+				pkglog.Fatalf("refusing etcd convergence: %v", identityErr)
 			}
-		}
-
-		if anyPeerReachable {
-			if peerKnowsUs {
-				pkglog.Infof("live peer confirms this member — preserving local etcd data")
-				clusterState = "existing"
+			if etcdmgr.FindByName(members, cfg.MyName) != nil {
+				pkglog.Infof("peer %s knows about us", ip)
+				peerKnowsUs = true
 			} else {
-				pkglog.Infof("live peer does not recognize this member — archiving local etcd data for an identity-checked rejoin")
-				if err := archiveEtcdData(*dataDir); err != nil {
-					pkglog.Fatalf("archive etcd data: %v", err)
-				}
-				forceRejoin = true
+				pkglog.Infof("peer %s does not know about us (we may have been removed)", ip)
 			}
-		} else {
-			pkglog.Infof("no peers reachable — preserving and starting existing etcd state")
-			clusterState = "existing"
+			break
 		}
 	}
 
-	// The daemon has already gathered repeated unanimous recovery evidence and
-	// writes the force-new flag to wake the selected authority. When this node's
-	// etcd directory is empty there is no old cluster to force; consume the flag
-	// before the normal peer-discovery window, independently revalidate the
-	// authority, and bootstrap a new single-member control plane immediately.
-	// Consuming the flag here also prevents it from being misapplied later if a
-	// peer happens to recover while validation is in progress.
-	if clusterState == "" && !dataPresent && cfg.DeadClusterRecovery && files.DirExists(filepath.Join(pgDataDir(), "global")) {
-		state, hinted := consumeEmptyDCSRecoveryHint(cfg, *dataDir, *forceNewClusterFlagFile, decideBootstrap)
-		if hinted {
-			if state == "new" {
-				clusterState = state
-				configureSingleMemberBootstrap(cfg)
-				pkglog.Warnf("empty-DCS recovery hint authorized — bootstrapping selected PostgreSQL authority immediately")
-			} else {
-				pkglog.Errorf("empty-DCS recovery hint rejected by current peer evidence — returning to safe discovery")
-			}
-		}
+	action, why := decideExistingData(anyPeerReachable, peerKnowsUs)
+	pkglog.Infof("%s", why)
+	if action == startExistingData {
+		s.state = "existing"
+		return
 	}
-
-	if clusterState == "" {
-		pkglog.Infof("no data directory — attempting to join existing cluster")
-		candidate := bootstrapCandidate(cfg.EtcdInitialCluster)
-		isCandidate := cfg.MyName == candidate
-		// Every node waits through the configured discovery window. In
-		// particular, the candidate must not infer "new deployment" from a few
-		// fast connection failures during Flux placement churn.
-		maxRetries := cfg.EtcdJoinMaxRetries
-		if !isCandidate && maxRetries < 60 {
-			maxRetries = 60
-		}
-		state, joinedInitial, err := tryJoinExisting(cfg, sslOpts, otherIPs, forceRejoin, maxRetries)
-		if err == nil {
-			clusterState = state
-			if joinedInitial != "" {
-				cfg.EtcdInitialCluster = joinedInitial
-				pkglog.Infof("rebuilt ETCD_INITIAL_CLUSTER from actual members: %s", joinedInitial)
-			}
-		} else {
-			if myerrors.IsSplitBrainRisk(err) {
-				pkglog.Errorf("SPLIT-BRAIN GUARD: peers reachable but join failed — refusing to bootstrap new cluster")
-				os.Exit(1)
-			}
-			if forceRejoin && dataPresent {
-				pkglog.Errorf("rejoin was forced after archive but no peer reachable — refusing unsafe bootstrap")
-				os.Exit(1)
-			}
-			// Fresh installation remains restricted to the deterministic
-			// candidate. A data-bearing dead-cluster recovery candidate must be
-			// allowed to reach decideBootstrap regardless of node ordering;
-			// decideBootstrap will require unanimous proof that it is the sole
-			// PostgreSQL authority before returning "new".
-			if !mayEvaluateBootstrap(isCandidate, mayFormAroundData(cfg, pgDataDir()), files.DirExists(filepath.Join(pgDataDir(), "global"))) {
-				pkglog.Errorf("non-candidate %s could not reach any peer after %d attempts — exiting (supervisor will retry)", cfg.MyName, maxRetries)
-				os.Exit(1)
-			}
-			state = decideBootstrap(cfg, *dataDir)
-			if state == "" {
-				// An incomplete Flux view is expected briefly while a deployment is
-				// being placed. Do not exit so quickly that Supervisor exhausts its
-				// startup retries and leaves etcd permanently FATAL before the updater
-				// can write the complete topology to cluster_env. Remaining alive past
-				// Supervisor's startsecs moves us to RUNNING, after which autorestart
-				// continues retrying with freshly loaded configuration.
-				delay := bootstrapRetryDelay(cfg.EtcdJoinRetryDelaySeconds)
-				pkglog.Infof("bootstrap not yet safe — retrying after %s", delay)
-				time.Sleep(delay)
-				os.Exit(1)
-			}
-			clusterState = state
-			// Bootstrap as single-member so non-candidates can member-add
-			// immediately. A multi-member --initial-cluster with state=new
-			// requires ALL listed members to start simultaneously, which is
-			// impossible when non-candidates are doing member-add joins.
-			configureSingleMemberBootstrap(cfg)
-		}
+	if err := archiveEtcdData(s.dataDir); err != nil {
+		pkglog.Fatalf("archive etcd data: %v", err)
 	}
+	s.forceRejoin = true
+}
 
-	pkglog.Infof("CLUSTER_STATE=%s", clusterState)
-
-	// Revalidate the one-shot recovery hint at execution time. A stale file must
-	// never force a new Raft cluster after the network or policy has changed.
-	forceNewCluster := false
-	if files.Exists(*forceNewClusterFlagFile) {
-		_ = os.Remove(*forceNewClusterFlagFile)
-		if !cfg.DeadClusterRecovery {
-			pkglog.Fatalf("force-new-cluster blocked: DEAD_CLUSTER_RECOVERY=false")
-		}
-		authority, safe, reason := confirmRecoveryAuthorityWithPeers(cfg)
-		if !safe || authority.IP != cfg.MyIP {
-			pkglog.Fatalf("force-new-cluster blocked: %s", reason)
-		}
-		forceNewCluster = dataPresent && !anyDCSQuorum(cfg)
+// formOnHintWithoutData takes the cycle's hint when this member's etcd
+// directory is empty. The cycle gave the hint after repeated unanimous
+// evidence that this member is the authority; with no old cluster to force,
+// the hint is consumed before the wait for peers, the authority is checked
+// again here, and a new single-member etcd is formed at once. Consuming it
+// also keeps it from being applied later, should a peer come back meanwhile.
+func (s *etcdStart) formOnHintWithoutData() {
+	cfg := s.cfg
+	if !cfg.DeadClusterRecovery || !files.DirExists(filepath.Join(pgDataDir(), "global")) {
+		return
 	}
+	state, hinted := consumeEmptyDCSRecoveryHint(cfg, s.dataDir, s.hint, decideBootstrap)
+	if !hinted {
+		return
+	}
+	if state == "new" {
+		s.state = state
+		configureSingleMemberBootstrap(cfg)
+		pkglog.Warnf("empty-DCS recovery hint authorized — bootstrapping selected PostgreSQL authority immediately")
+	} else {
+		pkglog.Errorf("empty-DCS recovery hint rejected by current peer evidence — returning to safe discovery")
+	}
+}
 
-	if clusterState == "new" {
-		token, err := newDCSBootstrapToken(*clusterToken)
+// failedJoinAction is what follows when no cluster could be joined.
+type failedJoinAction int
+
+const (
+	refuseSplitBrain     failedJoinAction = iota // peers answered and the join failed: forming here would make a second cluster
+	refuseAfterArchive                           // this member set its etcd data aside to rejoin: it does not form
+	giveUpAsNonCandidate                         // only the candidate, or a member that may form around its data, goes on
+	evaluateBootstrap                            // ask decideBootstrap whether a new cluster may form here
+)
+
+// decideAfterFailedJoin says what follows a join that found no cluster. A new
+// installation forms on its candidate alone; a member holding data that may
+// form around it goes on to decideBootstrap whatever its place in the order,
+// and decideBootstrap asks for unanimous proof that it is the one authority.
+func decideAfterFailedJoin(splitBrainRisk, rejoinForcedWithData bool, mayEvaluate func() bool) failedJoinAction {
+	switch {
+	case splitBrainRisk:
+		return refuseSplitBrain
+	case rejoinForcedWithData:
+		return refuseAfterArchive
+	case !mayEvaluate():
+		return giveUpAsNonCandidate
+	}
+	return evaluateBootstrap
+}
+
+// joinOrForm joins the cluster the other members run, or forms a new one
+// where that is allowed. Every member waits through the configured window:
+// the candidate must not take a few failed connections, while Flux still
+// places the app, for a new deployment.
+func (s *etcdStart) joinOrForm() {
+	cfg := s.cfg
+	pkglog.Infof("no data directory — attempting to join existing cluster")
+	candidate := bootstrapCandidate(cfg.EtcdInitialCluster)
+	isCandidate := cfg.MyName == candidate
+	maxRetries := cfg.EtcdJoinMaxRetries
+	if !isCandidate && maxRetries < 60 {
+		maxRetries = 60
+	}
+	state, joinedInitial, err := tryJoinExisting(cfg, member.EtcdTLS(cfg), s.otherIPs, s.forceRejoin, maxRetries)
+	if err == nil {
+		s.state = state
+		if joinedInitial != "" {
+			cfg.EtcdInitialCluster = joinedInitial
+			pkglog.Infof("rebuilt ETCD_INITIAL_CLUSTER from actual members: %s", joinedInitial)
+		}
+		return
+	}
+	switch decideAfterFailedJoin(myerrors.IsSplitBrainRisk(err), s.forceRejoin && s.dataPresent, func() bool {
+		return mayEvaluateBootstrap(isCandidate, mayFormAroundData(cfg, pgDataDir()), files.DirExists(filepath.Join(pgDataDir(), "global")))
+	}) {
+	case refuseSplitBrain:
+		pkglog.Errorf("SPLIT-BRAIN GUARD: peers reachable but join failed — refusing to bootstrap new cluster")
+		os.Exit(1)
+	case refuseAfterArchive:
+		pkglog.Errorf("rejoin was forced after archive but no peer reachable — refusing unsafe bootstrap")
+		os.Exit(1)
+	case giveUpAsNonCandidate:
+		pkglog.Errorf("non-candidate %s could not reach any peer after %d attempts — exiting (supervisor will retry)", cfg.MyName, maxRetries)
+		os.Exit(1)
+	}
+	state = decideBootstrap(cfg, s.dataDir)
+	if state == "" {
+		// Flux's list is incomplete for a while when a deployment is placed.
+		// Exiting at once would use up the supervisor's start retries and leave
+		// etcd FATAL before the cycle has written the whole list. Staying up
+		// past the supervisor's startsecs makes this program RUNNING, after
+		// which it is restarted with the settings read anew.
+		delay := bootstrapRetryDelay(cfg.EtcdJoinRetryDelaySeconds)
+		pkglog.Infof("bootstrap not yet safe — retrying after %s", delay)
+		time.Sleep(delay)
+		os.Exit(1)
+	}
+	s.state = state
+	// A single member forms the cluster, so the others can be added at once.
+	// A list of several with state "new" needs every listed member to start at
+	// the same time, which members that join by being added never do.
+	configureSingleMemberBootstrap(cfg)
+}
+
+// forceNewOnHint checks the cycle's hint again at the moment etcd starts and
+// consumes it: a hint left from before the network or the settings changed
+// never forces a new Raft cluster. It reports whether etcd is started with
+// --force-new-cluster.
+func (s *etcdStart) forceNewOnHint() bool {
+	cfg := s.cfg
+	if !files.Exists(s.hint) {
+		return false
+	}
+	_ = os.Remove(s.hint)
+	if !cfg.DeadClusterRecovery {
+		pkglog.Fatalf("force-new-cluster blocked: DEAD_CLUSTER_RECOVERY=false")
+	}
+	authority, safe, reason := confirmRecoveryAuthorityWithPeers(cfg)
+	if !safe || authority.IP != cfg.MyIP {
+		pkglog.Fatalf("force-new-cluster blocked: %s", reason)
+	}
+	return s.dataPresent && !anyDCSQuorum(cfg)
+}
+
+// start replaces this program with etcd.
+func (s *etcdStart) start(forceNewCluster bool) {
+	cfg := s.cfg
+	if s.state == "new" {
+		token, err := newDCSBootstrapToken(s.token)
 		if err != nil {
 			pkglog.Fatalf("create control-plane identity: %v", err)
 		}
-		*clusterToken = token
+		s.token = token
 	}
-	args2 := buildEtcdArgs(cfg, *dataDir, *clusterToken, clusterState, forceNewCluster, sslOpts)
-	pkglog.Infof("starting etcd: etcd %s", strings.Join(args2, " "))
-	// Write the restart marker before exec so the daemon's 90s cooldown kicks
-	// in immediately and prevents a false "etcd unavailable" restart race.
+	args := buildEtcdArgs(cfg, s.dataDir, s.token, s.state, forceNewCluster, member.EtcdTLS(cfg))
+	pkglog.Infof("starting etcd: etcd %s", strings.Join(args, " "))
+	// The mark of a restart is written before etcd replaces this program, so
+	// the cycle's wait after a restart counts from now and it does not take
+	// the starting etcd for an unavailable one.
 	markEtcdRestart()
-	// Write the v3 API marker so future restarts recognise this data dir as v3
-	// and skip the legacy-migration wipe.
-	if err := os.MkdirAll(*dataDir, 0o755); err == nil {
-		_ = os.WriteFile(markerFile, []byte("etcd3\n"), 0o644)
+	// The mark that the directory was written through etcd's v3 API. Nothing
+	// decides by it: etcd 3.5 reads the data of 3.3, and Patroni elects anew on
+	// an empty v3 keyspace with PostgreSQL's data kept.
+	if err := os.MkdirAll(s.dataDir, 0o755); err == nil {
+		_ = os.WriteFile(s.dataDir+"/.etcd3_api", []byte("etcd3\n"), 0o644)
 	}
 	bin, err := exec.LookPath("etcd")
 	if err != nil {
 		pkglog.Fatalf("etcd binary not found: %v", err)
 	}
-	if err := syscall.Exec(bin, append([]string{"etcd"}, args2...), etcdEnviron(os.Environ(), args2)); err != nil {
+	if err := syscall.Exec(bin, append([]string{"etcd"}, args...), etcdEnviron(os.Environ(), args)); err != nil {
 		pkglog.Fatalf("exec etcd: %v", err)
 	}
 }
