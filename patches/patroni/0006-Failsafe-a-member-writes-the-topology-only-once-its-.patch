@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David White <david@runonflux.io>
+Date: Wed, 23 Dec 2026 10:13:34 +0000
+Subject: [PATCH] Failsafe: a member writes the topology only once its
+ PostgreSQL leads
+
+Only members named in /failsafe take part in the leader race. A member
+takes the leader key before its promotion, and the renewal of the key
+while the pre_promote script ran wrote /failsafe from the members it saw.
+When the script failed it gave the leader key up and /failsafe stayed: a
+member that had seen nobody else left the key naming itself alone, and
+every other member disqualified itself from the race, without a line in
+its log, until the refused member became the leader.
+
+The holder of the leader key writes /failsafe when PostgreSQL runs as the
+primary, is promoted, is the standby leader, or has just been demoted. A
+primary cut off from the DCS asks the members of the same key, so a list
+left as the last leader wrote it lets nobody race whom that primary would
+not ask.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ patroni/ha.py    | 14 +++++++++++++-
+ tests/test_ha.py | 13 +++++++++++++
+ 2 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/patroni/ha.py b/patroni/ha.py
+index f17488b7..b266ce39 100644
+--- a/patroni/ha.py
++++ b/patroni/ha.py
+@@ -444,7 +444,19 @@ class Ha(object):
+             sent, self._failsafe_request() if self.watchdog.takes_deadlines and self.is_failsafe_mode() else None)
+ 
+     def _failsafe_config(self) -> Optional[Dict[str, str]]:
+-        if self.is_failsafe_mode():
++        """Build the topology for the ``/failsafe`` key.
++
++        .. note::
++            Only members named in ``/failsafe`` take part in the leader race. A member holds the leader key before its
++            promotion is done and gives it up if the ``pre_promote`` script fails, so until PostgreSQL leads here
++            the key must stay as the last leader wrote it. Otherwise the members this one doesn't see yet would be
++            kept out of the race until somebody else became the leader.
++
++        :returns: the members to write to ``/failsafe``, or ``None`` if the key must be left as it is.
++        """
++        if self.is_failsafe_mode() and self.state_handler.role in (PostgresqlRole.PRIMARY, PostgresqlRole.PROMOTED,
++                                                                   PostgresqlRole.STANDBY_LEADER,
++                                                                   PostgresqlRole.DEMOTED):
+             ret = {m.name: m.api_url for m in self.cluster.members if m.api_url}
+             if self.state_handler.name not in ret:
+                 ret[self.state_handler.name] = self.patroni.api.connection_string
+diff --git a/tests/test_ha.py b/tests/test_ha.py
+index 9657fc53..2de6dbea 100644
+--- a/tests/test_ha.py
++++ b/tests/test_ha.py
+@@ -823,6 +823,19 @@ class TestHa(PostgresInit):
+         self.p.follow.assert_called_once_with(None, PostgresqlRole.REPLICA)
+         self.assertEqual(self.ha.restart({}), (True, 'restarted successfully'))
+ 
++    def test_failsafe_topology_is_written_once_postgres_leads(self):
++        self.ha.is_failsafe_mode = true
++        self.ha.dcs.update_leader = Mock(return_value=True)
++        for role in (PostgresqlRole.REPLICA, PostgresqlRole.UNINITIALIZED):
++            self.p.set_role(role)
++            self.assertTrue(self.ha.update_lock())
++            self.assertIsNone(self.ha.dcs.update_leader.call_args[0][3], role)
++        for role in (PostgresqlRole.PROMOTED, PostgresqlRole.PRIMARY, PostgresqlRole.STANDBY_LEADER,
++                     PostgresqlRole.DEMOTED):
++            self.p.set_role(role)
++            self.assertTrue(self.ha.update_lock())
++            self.assertIn(self.p.name, self.ha.dcs.update_leader.call_args[0][3], role)
++
+     @patch('patroni.ha.time.monotonic', Mock(return_value=100))
+     def test_check_failsafe_topology(self):
+         self.ha.load_cluster_from_dcs = Mock(side_effect=DCSError('Etcd is not responding properly'))

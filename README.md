@@ -631,6 +631,9 @@ tests. They apply in order, exactly, or the build fails:
    takes no deadlines, Patroni's own behaviour is unchanged.
 5. *Etcd3: a new list of keys does not hide this client's own writes*: a primary
    always sees the leader key it has just written.
+6. *Failsafe: a member writes the topology only once its PostgreSQL leads*: a member
+   whose promotion `verify-promotion` refused leaves `/failsafe` as the last leader wrote
+   it, so the other members stay in the leader race.
 
 `patroni-drivers/flux_fence.py` is the fence's driver, outside the patches.
 `scripts/test-patroni.sh` runs Patroni's unit tests on the patched release and the
