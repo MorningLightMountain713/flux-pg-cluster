@@ -9,8 +9,9 @@ the other's Patroni does not yet run. It must not promote on its own word: the
 member that holds the row takes over once its Patroni runs, and the row is
 there.
 
-Run with --timers production: the cycle is then 5 s, time enough to stop the
-new leader's Patroni before its second one.
+Patroni learns within a second that its promotion is done, and writes /sync
+in the cycle after: each replica carries a watcher that stops its Patroni the
+moment its PostgreSQL leaves recovery, which is inside that second.
 """
 from __future__ import annotations
 
@@ -20,11 +21,18 @@ import time
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.faults import PATRONI_COMMAND_LINE
 from tests.helpers.measure import member_name, node_for_member
 from tests.helpers.waiting import wait_until
 from tests.scenarios.test_major_upgrade import _scope
 
 PSQL = "psql -X -h /var/run/postgresql -d postgres -Atc"
+# Stops Patroni as soon as this member's PostgreSQL is a primary. It runs as
+# root, which may signal Patroni, and asks PostgreSQL as the postgres user.
+FREEZE_ON_PROMOTION = (
+    f"until [ \"$(runuser -u postgres -- {PSQL} 'SELECT pg_is_in_recovery()' 2>/dev/null)\" = f ]; do sleep 0.02; done; "
+    f"kill -STOP $(pgrep -fx '{PATRONI_COMMAND_LINE}')"
+)
 
 
 def _sql(cluster, node: str, statement: str) -> tuple[int, str]:
@@ -59,12 +67,14 @@ def test_the_leader_before_a_short_lived_one_does_not_promote_on_its_own_word(cl
          if k.get("leader") == member_name(BASE_NODES[first].ip) and k.get("quorum") == 1
          and sorted((k.get("sync_standby") or "").split(",")) == names), None), timeout=180, every=2)
 
-    # The primary goes; the member that takes over has its Patroni stopped at
-    # once, so it never reaches the cycle that writes it into /sync.
+    # The primary goes; the member that takes over has its Patroni stopped
+    # before the cycle that writes it into /sync.
+    for n in others:
+        cluster._container(n).exec_run(["sh", "-c", FREEZE_ON_PROMOTION], detach=True)
     cluster._container(first).stop(timeout=30)
-    second = wait_until("another member takes over", lambda: next((n for n in others if _role(cluster, n) in ("primary", "master")), None),
-                        timeout=120, every=0.1)
-    faults.freeze_patroni(cluster._container(second).name)
+    second = wait_until("another member's PostgreSQL takes over",
+                        lambda: next((n for n in others if _sql(cluster, n, "SELECT pg_is_in_recovery()") == (0, "f")), None),
+                        timeout=120, every=0.2)
     third = next(n for n in others if n != second)
     code, out = _sql(cluster, second, "INSERT INTO short_lived_leader VALUES (2)")
     assert code == 0, f"the member that took over did not acknowledge the row: {out}"
