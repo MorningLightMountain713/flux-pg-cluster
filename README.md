@@ -690,9 +690,19 @@ For local development and testing, this repository includes a complete mock envi
    psql -h localhost -p 5432 -U postgres
    ```
 
+4. **See what the cluster does**:
+   ```bash
+   curl -sk https://localhost:8008/cluster | python3 -m json.tool    # members, roles, lag (any member's Patroni port)
+   docker compose logs -f postgres-node1
+   docker exec flux-pg-cluster-postgres-node1-1 tail -f /var/log/supervisor/patroni.err.log   # also etcd, updater, proxy
+   ```
+
+5. **Stop it**: `docker compose down` keeps the volumes, `docker compose down -v` deletes them.
+
 The local setup includes:
-- **3-node PostgreSQL cluster** with automatic failover
-- **Mock Flux API server** (FastAPI with dynamic admin control endpoints)
+- **3-node PostgreSQL cluster** with automatic failover, TLS on, settings from the repository's `.env`
+- **Mock Flux API**: nginx serving the node list and the app's specification as static JSON from `mock-api/apps/`
+  (the test suite below builds `mock-api/server.py` instead, whose admin endpoints change the list mid-test)
 - **Isolated Docker network** simulating real deployment
 - **All services** running on separate ports for testing
 

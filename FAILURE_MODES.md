@@ -21,7 +21,7 @@ etcd and the quorum both need a majority of members.
 | Members | Failures survived with writes | What the next failure does |
 |---|---|---|
 | 1 | none | no availability; data only on one volume |
-| 2 | none | either member's loss stops writes ([two-node analysis](TWO_NODE_ANALYSIS.md)) |
+| 2 | none | refused at creation: etcd needs both members for a quorum, so either one's loss would stop writes |
 | **3 (default)** | **one member** | a second concurrent loss makes the cluster read-only until a member returns; nothing acknowledged is lost |
 | 5 | any two members, the primary among them or not | a third concurrent loss makes the cluster read-only |
 

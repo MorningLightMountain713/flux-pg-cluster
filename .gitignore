@@ -35,7 +35,6 @@ htmlcov/
 # Existing documentation exclusions
 *.md
 !README.md
-!RECOVERY_CONTROLLER_PLAN.md
 !CLUSTER_SAFETY.md
 !FAILURE_MODES.md
 !bin/ETCD_BUILD.md
