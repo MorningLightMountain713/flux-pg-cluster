@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -120,7 +121,7 @@ func historyVersionFor(lineage []string) int {
 // identityAccepts reports whether an identity pinned before a major upgrade,
 // or the cluster's current one, names the cluster h describes.
 func identityAccepts(pin string, h clusterHistory) bool {
-	return pin == h.SystemID || containsString(h.Lineage, pin)
+	return pin == h.SystemID || slices.Contains(h.Lineage, pin)
 }
 
 func historyPath(dataDir string) string { return filepath.Join(dataDir, ".flux-agent", "cluster.json") }
@@ -291,11 +292,11 @@ func discoveryIPsAt(cfg *config.Config, dataDir string, discovered []string) ([]
 	if err == nil && (h.App != cfg.AppName || h.Scope != cfg.PatroniScope) {
 		return nil, errors.New("persisted membership belongs to another app/scope")
 	}
-	ips := unionIPs(discovered, candidateIPs(cfg), otherIPsFromInitialCluster(cfg.EtcdInitialCluster, ""), h.Members, splitCSV(cfg.ClusterSeedIPs), []string{cfg.MyIP})
-	retired := splitCSV(cfg.RetiredClusterIPs)
+	ips := unionIPs(discovered, candidateIPs(cfg), otherIPsFromInitialCluster(cfg.EtcdInitialCluster, ""), h.Members, config.List(cfg.ClusterSeedIPs), []string{cfg.MyIP})
+	retired := config.List(cfg.RetiredClusterIPs)
 	var active []string
 	for _, ip := range ips {
-		if ip == cfg.MyIP || !containsString(retired, ip) {
+		if ip == cfg.MyIP || !slices.Contains(retired, ip) {
 			active = append(active, ip)
 		}
 	}
@@ -565,7 +566,7 @@ func initializePostgresCluster(cfg *config.Config, mount, dataDir string) error 
 	if err := os.WriteFile(filepath.Join(dataDir, "pg_hba.conf"), []byte(strings.Join(created.lines(), "\n")+"\n"), 0600); err != nil {
 		return err
 	}
-	if err := rememberClusterAt(cfg, dataDir, unionIPs(splitCSV(cfg.ClusterSeedIPs), candidateIPs(cfg),
+	if err := rememberClusterAt(cfg, dataDir, unionIPs(config.List(cfg.ClusterSeedIPs), candidateIPs(cfg),
 		otherIPsFromInitialCluster(cfg.EtcdInitialCluster, ""))); err != nil {
 		return err
 	}

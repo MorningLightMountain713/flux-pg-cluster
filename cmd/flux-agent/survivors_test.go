@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,7 +21,7 @@ func survivorCase(t *testing.T, active []string, edit func(map[string]*nodeIdent
 	nodes := map[string]*nodeIdentity{}
 	for _, ip := range active {
 		n := recoveryIdentity(cfg, ip, true, "")
-		if containsString(fiveVoters, ip) {
+		if slices.Contains(fiveVoters, ip) {
 			n = recoveryIdentity(cfg, ip, false, "id")
 			n.EtcdVoters, n.PostgresDurableRole = fiveVoters, "replica"
 			n.PostgresTimeline, n.PostgresWALPosition = 3, "0/5000000"
@@ -117,7 +118,7 @@ func TestTheVotersOfTheLastQuorumAreKept(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "voters.json")
 	writeVoterRecord(path, fiveVoters)
 	writeVoterRecord(path, nil) // no quorum seen: nothing to record
-	if got := readVoterRecord(path); !equalStrings(got, fiveVoters) {
+	if got := readVoterRecord(path); !slices.Equal(got, fiveVoters) {
 		t.Fatalf("got %v", got)
 	}
 }

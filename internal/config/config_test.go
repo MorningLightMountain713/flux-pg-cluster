@@ -72,3 +72,25 @@ func TestDecodeShellValueSupportsLegacyUnquotedFiles(t *testing.T) {
 		t.Fatalf("legacy value = %q, want %q", got, legacy)
 	}
 }
+
+func TestAListLeavesOutEmptyEntriesAndTrimsNothing(t *testing.T) {
+	for setting, want := range map[string][]string{
+		"":            nil,
+		",":           nil,
+		"a":           {"a"},
+		"a,b":         {"a", "b"},
+		",a,,b,":      {"a", "b"},
+		"10.0.0.1, x": {"10.0.0.1", " x"},
+	} {
+		got := List(setting)
+		if len(got) != len(want) {
+			t.Errorf("%q: %q, want %q", setting, got, want)
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%q: %q, want %q", setting, got, want)
+			}
+		}
+	}
+}

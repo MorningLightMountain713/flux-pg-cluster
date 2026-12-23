@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -83,7 +84,7 @@ func localNodeIdentity(cfg *config.Config) nodeIdentity {
 		MembershipView:     membershipNames(cfg.EtcdInitialCluster),
 		FormerMembers:      formerMembers(pgDataDir()),
 	}
-	if view, ok := readPlacementView(); ok && containsString(view.IPs, cfg.MyIP) {
+	if view, ok := readPlacementView(); ok && slices.Contains(view.IPs, cfg.MyIP) {
 		identity.PlacementProtocol, identity.PlacementSource = placementProtocol, placementSource(cfg)
 		identity.PlacementIPs, identity.PlacementArmed = view.IPs, view.Armed
 	}
@@ -360,7 +361,7 @@ func evaluateFreshPeerEvidence(cfg *config.Config, results []peerIdentityResult,
 	expectedView := membershipNames(cfg.EtcdInitialCluster)
 	seen := make(map[string]bool)
 	for _, result := range results {
-		if seen[result.IP] || !containsString(otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName), result.IP) {
+		if seen[result.IP] || !slices.Contains(otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName), result.IP) {
 			return false, "duplicate or unexpected peer evidence"
 		}
 		seen[result.IP] = true
@@ -390,7 +391,7 @@ func evaluateFreshPeerEvidence(cfg *config.Config, results []peerIdentityResult,
 		if !identity.EtcdDataEmpty {
 			return false, fmt.Sprintf("peer %s has existing etcd data", result.IP)
 		}
-		if !equalStrings(identity.MembershipView, expectedView) {
+		if !slices.Equal(identity.MembershipView, expectedView) {
 			return false, fmt.Sprintf("peer %s has membership view %v, expected %v", result.IP, identity.MembershipView, expectedView)
 		}
 	}
@@ -436,7 +437,7 @@ func evaluateRecoveryAuthority(cfg *config.Config, local nodeIdentity, results [
 		if identity.NodeName != expectedName {
 			return recoveryAuthority{}, false, fmt.Sprintf("node %s identifies as %q, expected %q", result.IP, identity.NodeName, expectedName)
 		}
-		if view := presentView(identity, expectedView, silent); !equalStrings(view, expectedView) {
+		if view := presentView(identity, expectedView, silent); !slices.Equal(view, expectedView) {
 			return recoveryAuthority{}, false, fmt.Sprintf("node %s has membership view %v, expected %v", result.IP, view, expectedView)
 		}
 		if !identity.EtcdDataEmpty {
@@ -489,7 +490,7 @@ func discoverRecoveryAuthority(cfg *config.Config) (recoveryAuthority, bool, str
 	cfg = &recoveryCfg
 	// Retirement is an operator's assertion of fencing. Any live response from
 	// a retired address contradicts that assertion and blocks rebuilding DCS.
-	retired := unionIPs(splitCSV(cfg.RetiredClusterIPs))
+	retired := unionIPs(config.List(cfg.RetiredClusterIPs))
 	if len(retired) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		results := probeAllPeerIdentities(ctx, cfg, retired)
@@ -554,18 +555,6 @@ func confirmRecoveryAuthorityWithPeers(cfg *config.Config) (recoveryAuthority, b
 		"all expected nodes repeatedly confirmed %s as the PostgreSQL recovery authority", confirmed.NodeName)
 }
 
-func equalStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // confirmFreshClusterWithPeers confirms, over several cycles, that this
 // member and every peer hold no data, so a cluster may form. pinnedSource is a
 // move's pinned source identity, the one identity a member may remember.
@@ -610,8 +599,8 @@ func confirmFreshClusterWithPeers(cfg *config.Config, pinnedSource string) bool 
 			names = append(names, nodeNameFromIP(ip))
 		}
 		sort.Strings(names)
-		if err != nil || count != len(view) || !containsString(view, cfg.MyIP) ||
-			!equalStrings(names, membershipNames(cfg.EtcdInitialCluster)) {
+		if err != nil || count != len(view) || !slices.Contains(view, cfg.MyIP) ||
+			!slices.Equal(names, membershipNames(cfg.EtcdInitialCluster)) {
 			pkglog.Errorf("AUTOMATIC BOOTSTRAP BLOCKED: incomplete or changing deployment (expected=%d discovered=%d error=%v)", count, len(view), err)
 			return false
 		}

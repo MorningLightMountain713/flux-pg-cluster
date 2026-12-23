@@ -56,7 +56,7 @@ func restoreReplacementIdentity(cfg *config.Config, path string) error {
 		return errors.New("deployment identity conflicts with remembered replacement identity")
 	}
 	cfg.ExpectedSystemID = h.SystemID
-	cfg.ClusterSeedIPs = strings.Join(unionIPs(splitCSV(cfg.ClusterSeedIPs), h.Members), ",")
+	cfg.ClusterSeedIPs = strings.Join(unionIPs(config.List(cfg.ClusterSeedIPs), h.Members), ",")
 	return nil
 }
 

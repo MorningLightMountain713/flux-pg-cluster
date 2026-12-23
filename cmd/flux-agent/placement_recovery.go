@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
@@ -31,8 +32,8 @@ func readPlacementCohort(cfg *config.Config, id string) (placementCohort, bool) 
 	if err != nil || json.Unmarshal(data, &cohort) != nil ||
 		cohort.Protocol != placementProtocol || cohort.Source != placementSource(cfg) ||
 		cohort.App != cfg.AppName || cohort.Scope != cfg.PatroniScope || cohort.SystemID != id ||
-		len(cohort.Voters) < 3 || !equalStrings(cohort.Voters, unionIPs(cohort.Voters)) ||
-		!containsString(cohort.Voters, cfg.MyIP) {
+		len(cohort.Voters) < 3 || !slices.Equal(cohort.Voters, unionIPs(cohort.Voters)) ||
+		!slices.Contains(cohort.Voters, cfg.MyIP) {
 		return placementCohort{}, false
 	}
 	return cohort, true
@@ -42,7 +43,7 @@ func readPlacementCohort(cfg *config.Config, id string) (placementCohort, bool) 
 // can continue normal operation but cannot supply a placement guard proof.
 func rememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []etcdmgr.Member) {
 	view, ok := readPlacementView()
-	if !ok || !view.Armed || !containsString(view.IPs, cfg.MyIP) {
+	if !ok || !view.Armed || !slices.Contains(view.IPs, cfg.MyIP) {
 		return
 	}
 	var voters []string
@@ -57,7 +58,7 @@ func rememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []e
 		voters = append(voters, ip)
 	}
 	voters = unionIPs(voters)
-	if len(voters) < 3 || !equalStrings(voters, view.IPs) || len(voters) != len(members) {
+	if len(voters) < 3 || !slices.Equal(voters, view.IPs) || len(voters) != len(members) {
 		return
 	}
 	id, err := expectedSystemID(cfg)
@@ -66,8 +67,8 @@ func rememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []e
 	}
 	previous, known := readPlacementCohort(cfg, id)
 	remembered := otherIPsFromInitialCluster(cfg.EtcdInitialCluster, "")
-	knownCutoffs := unionIPs(previous.Covered, splitCSV(cfg.RetiredClusterIPs))
-	if known && equalStrings(previous.Voters, voters) && equalStrings(unionIPs(knownCutoffs, remembered), knownCutoffs) {
+	knownCutoffs := unionIPs(previous.Covered, config.List(cfg.RetiredClusterIPs))
+	if known && slices.Equal(previous.Voters, voters) && slices.Equal(unionIPs(knownCutoffs, remembered), knownCutoffs) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.BootstrapPeerProbeTimeout+1)*time.Second)
@@ -94,7 +95,7 @@ func rememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []e
 		covered = unionIPs(covered, p.PlacementCovered)
 	}
 	current, ok := readPlacementView()
-	if !ok || !current.Armed || current.Since != view.Since || !equalStrings(current.IPs, voters) {
+	if !ok || !current.Armed || current.Since != view.Since || !slices.Equal(current.IPs, voters) {
 		return
 	}
 	cohort := placementCohort{
@@ -102,7 +103,7 @@ func rememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []e
 		App: cfg.AppName, Scope: cfg.PatroniScope, SystemID: id, Voters: voters,
 		Covered: covered,
 	}
-	if known && equalStrings(previous.Voters, cohort.Voters) && equalStrings(previous.Covered, cohort.Covered) {
+	if known && slices.Equal(previous.Voters, cohort.Voters) && slices.Equal(previous.Covered, cohort.Covered) {
 		return
 	}
 	data, err := json.Marshal(cohort)
@@ -118,16 +119,16 @@ func rememberPlacementCohort(cfg *config.Config, ec *etcdmgr.Client, members []e
 
 func matchesPlacementView(cfg *config.Config, identity nodeIdentity, ips []string) bool {
 	return identity.PlacementProtocol == placementProtocol && identity.PlacementSource == placementSource(cfg) &&
-		equalStrings(identity.PlacementIPs, ips)
+		slices.Equal(identity.PlacementIPs, ips)
 }
 
 func verifyPlacementTransition(cfg *config.Config, cohort placementCohort, current []string) error {
-	if len(current) != len(cohort.Voters) || !containsString(current, cfg.MyIP) {
+	if len(current) != len(cohort.Voters) || !slices.Contains(current, cfg.MyIP) {
 		return fmt.Errorf("replacement view differs from the enrolled placement count")
 	}
 	survivors := 0
 	for _, ip := range cohort.Voters {
-		if containsString(current, ip) {
+		if slices.Contains(current, ip) {
 			survivors++
 		}
 	}
@@ -135,15 +136,15 @@ func verifyPlacementTransition(cfg *config.Config, cohort placementCohort, curre
 		return fmt.Errorf("automatic retirement requires that a majority of the enrolled cohort was replaced and not all of it: %d of %d remain",
 			survivors, len(cohort.Voters))
 	}
-	manualRetirements := splitCSV(cfg.RetiredClusterIPs)
+	manualRetirements := config.List(cfg.RetiredClusterIPs)
 	for _, ip := range manualRetirements {
-		if containsString(current, ip) {
+		if slices.Contains(current, ip) {
 			return fmt.Errorf("placement %s is explicitly retired", ip)
 		}
 	}
 	for _, ip := range otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName) {
-		if !containsString(current, ip) && !containsString(cohort.Covered, ip) &&
-			!containsString(manualRetirements, ip) {
+		if !slices.Contains(current, ip) && !slices.Contains(cohort.Covered, ip) &&
+			!slices.Contains(manualRetirements, ip) {
 			return fmt.Errorf("absent placement %s has no recorded write cutoff", ip)
 		}
 	}
@@ -174,9 +175,9 @@ func discoverPlacementRecovery(cfg *config.Config) (recoveryAuthority, bool, str
 	}
 
 	var omitted []string
-	for _, ip := range unionIPs(cohort.Voters, splitCSV(cfg.RetiredClusterIPs),
+	for _, ip := range unionIPs(cohort.Voters, config.List(cfg.RetiredClusterIPs),
 		otherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MyName)) {
-		if !containsString(view.IPs, ip) {
+		if !slices.Contains(view.IPs, ip) {
 			omitted = append(omitted, ip)
 		}
 	}
@@ -202,7 +203,7 @@ func discoverPlacementRecovery(cfg *config.Config) (recoveryAuthority, bool, str
 	for i := range results {
 		result := &results[i]
 		p := &result.Identity
-		if result.Err == nil && matchesPlacementView(cfg, *p, view.IPs) && containsString(cohort.Voters, result.IP) {
+		if result.Err == nil && matchesPlacementView(cfg, *p, view.IPs) && slices.Contains(cohort.Voters, result.IP) {
 			// Another survivor: which one holds the newest data is decided below.
 			if p.PGDataEmpty || p.PostgresSystemIdentifier != id {
 				return recoveryAuthority{}, false, fmt.Sprintf("survivor %s no longer holds the database", result.IP)
@@ -218,7 +219,7 @@ func discoverPlacementRecovery(cfg *config.Config) (recoveryAuthority, bool, str
 		p.MembershipView = membershipNames(filtered.EtcdInitialCluster)
 	}
 	latest, ok := readPlacementView()
-	if !ok || !latest.Armed || latest.Since != view.Since || !equalStrings(latest.IPs, view.IPs) {
+	if !ok || !latest.Armed || latest.Since != view.Since || !slices.Equal(latest.IPs, view.IPs) {
 		return recoveryAuthority{}, false, "placement view changed during recovery confirmation"
 	}
 	local := positionedIdentity(&filtered)

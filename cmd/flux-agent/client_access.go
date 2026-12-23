@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -52,7 +53,7 @@ func clientAccessMode(cfg *config.Config, dataDir string) string {
 // clientAddresses are CLIENT_ADDRESSES as networks: IPv4, as the members are.
 func clientAddresses(cfg *config.Config) []netip.Prefix {
 	var out []netip.Prefix
-	for _, entry := range splitCSV(strings.ReplaceAll(cfg.ClientAddresses, " ", "")) {
+	for _, entry := range config.List(strings.ReplaceAll(cfg.ClientAddresses, " ", "")) {
 		network, err := netip.ParsePrefix(entry)
 		if addr, addrErr := netip.ParseAddr(entry); addrErr == nil {
 			network, err = netip.PrefixFrom(addr, addr.BitLen()), nil
@@ -128,7 +129,7 @@ func (r loginRules) lines() []string {
 }
 
 func generatedRule(rule string) bool {
-	return strings.HasSuffix(rule, hbaOurs) || containsString(fixedRules, rule)
+	return strings.HasSuffix(rule, hbaOurs) || slices.Contains(fixedRules, rule)
 }
 
 // placeRules puts want where the generated rules are in existing. The owner's
@@ -140,7 +141,7 @@ func placeRules(existing, want []string) []string {
 		switch {
 		case generatedRule(rule):
 			seen = true
-		case containsString(supersededPatroniHBA, rule):
+		case slices.Contains(supersededPatroniHBA, rule):
 		case seen:
 			after = append(after, rule)
 		default:
@@ -167,14 +168,14 @@ func initialRules(cfg *config.Config, dataDir string) []string {
 func lacksRules(rules []string, tls bool) bool {
 	replicates := false
 	for _, rule := range rules {
-		if containsString(supersededPatroniHBA, rule) || tls && rule == hbaReplPlain {
+		if slices.Contains(supersededPatroniHBA, rule) || tls && rule == hbaReplPlain {
 			return true
 		}
 		if generatedRule(rule) && strings.Contains(rule, " replication ") {
 			replicates = true
 		}
 	}
-	return !replicates || !containsString(rules, hbaLocal)
+	return !replicates || !slices.Contains(rules, hbaLocal)
 }
 
 func accessAddresses(cfg *config.Config) []netip.Prefix {

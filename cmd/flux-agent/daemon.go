@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -254,7 +255,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 	for _, m := range members {
 		ip := extractHostFromURL(m.PeerURLs)
 		track := stateTrackFile + ".absent-" + strings.ReplaceAll(ip, ":", "_")
-		if ip == "" || ip == cfg.MyIP || m.Name == cfg.MyName || containsString(desiredIPs, ip) || !stable || !hasQuorum {
+		if ip == "" || ip == cfg.MyIP || m.Name == cfg.MyName || slices.Contains(desiredIPs, ip) || !stable || !hasQuorum {
 			_ = os.Remove(track)
 			continue
 		}
@@ -284,7 +285,7 @@ func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
 			continue
 		}
 		learnerIP := extractHostFromURL(m.ClientURLs)
-		if learnerIP == "" || !containsString(candidateIPs(cfg), learnerIP) {
+		if learnerIP == "" || !slices.Contains(candidateIPs(cfg), learnerIP) {
 			pkglog.Infof("skipping learner promotion for %s: ip=%q not in desired set", m.Name, learnerIP)
 			continue
 		}
@@ -879,7 +880,7 @@ func recordVoters(cfg *config.Config, members []etcdmgr.Member) {
 // presentMembers are the members a majority is counted of: etcd's voters, or
 // every remembered one until the agent has seen etcd with write quorum.
 func presentMembers(cfg *config.Config) []string {
-	if voters := splitCSV(cfg.EtcdVoters); len(voters) > 0 {
+	if voters := config.List(cfg.EtcdVoters); len(voters) > 0 {
 		return voters
 	}
 	return candidateIPs(cfg)
@@ -903,7 +904,7 @@ func voterIPs(members []etcdmgr.Member) []string {
 func patroniAPIAllowlist(etcdHosts string) string {
 	seen := map[string]bool{"127.0.0.1": true}
 	quoted := []string{"'127.0.0.1'"}
-	for _, entry := range splitCSV(etcdHosts) {
+	for _, entry := range config.List(etcdHosts) {
 		host, _, err := net.SplitHostPort(entry)
 		if err != nil || net.ParseIP(host) == nil || seen[host] {
 			continue
@@ -945,15 +946,6 @@ func reloadPatroni() {
 	proc.Signal("HUP", proc.Patroni)
 }
 
-func containsString(slice []string, s string) bool {
-	for _, v := range slice {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
 // patroniTimersValid reports whether ttl, loop_wait and retry_timeout (JSON
 // numbers or ints) keep Patroni's rule loop_wait + 2*retry_timeout <= ttl.
 func patroniTimersValid(ttl, loopWait, retryTimeout any) bool {
@@ -979,7 +971,7 @@ func patroniTimersValid(ttl, loopWait, retryTimeout any) bool {
 // moves every member to quorum commit, so no member still running the earlier
 // release acknowledges a write no replica holds while the rest are replaced.
 func applyDCSConfigThroughPeers(cfg *config.Config) {
-	for _, hostPort := range splitCSV(cfg.EtcdHosts) {
+	for _, hostPort := range config.List(cfg.EtcdHosts) {
 		host, _, err := net.SplitHostPort(hostPort)
 		if err != nil || host == cfg.MyIP {
 			continue

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
@@ -35,7 +36,7 @@ func readVoterRecord(path string) []string {
 }
 
 func writeVoterRecord(path string, ips []string) {
-	if len(ips) == 0 || equalStrings(readVoterRecord(path), ips) {
+	if len(ips) == 0 || slices.Equal(readVoterRecord(path), ips) {
 		return
 	}
 	b, err := json.Marshal(ips)
@@ -61,7 +62,7 @@ func majorityGone(survivors, active []peerIdentityResult) string {
 		if len(node.Identity.EtcdVoters) == 0 {
 			return fmt.Sprintf("node %s has no record of its last quorum", node.IP)
 		}
-		if !equalStrings(node.Identity.EtcdVoters, voters) {
+		if !slices.Equal(node.Identity.EtcdVoters, voters) {
 			return fmt.Sprintf("nodes %s and %s last voted in different memberships", survivors[0].IP, node.IP)
 		}
 	}

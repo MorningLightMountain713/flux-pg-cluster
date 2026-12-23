@@ -373,7 +373,7 @@ func restorePeers(cfg *config.Config) []string {
 	if c != nil {
 		listed = c.Members
 	}
-	return peersToAsk(listed, err, splitCSV(cfg.EtcdHosts), cfg.MyIP)
+	return peersToAsk(listed, err, config.List(cfg.EtcdHosts), cfg.MyIP)
 }
 
 func peersToAsk(listed []patroni.ClusterMember, listErr error, configured []string, myIP string) []string {

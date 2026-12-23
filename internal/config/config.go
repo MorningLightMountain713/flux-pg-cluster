@@ -515,3 +515,15 @@ func (c *Config) MoveSource() (src MoveSource, ok bool, err error) {
 	src.PGPort, src.APIPort, src.EtcdPort = ports[0], ports[1], ports[2]
 	return src, true, nil
 }
+
+// List splits a setting that lists values between commas. Empty entries are
+// left out; nothing is trimmed.
+func List(setting string) []string {
+	var out []string
+	for _, entry := range strings.Split(setting, ",") {
+		if entry != "" {
+			out = append(out, entry)
+		}
+	}
+	return out
+}

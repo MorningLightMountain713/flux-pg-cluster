@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func TestDiscoveryRemembersOmittedMembersAndSelf(t *testing.T) {
 	}
 	cfg.RetiredClusterIPs = "10.0.0.1,10.0.0.3"
 	got, err = discoveryIPsAt(cfg, dir, nil)
-	if err != nil || !containsString(got, cfg.MyIP) || containsString(got, "10.0.0.3") {
+	if err != nil || !slices.Contains(got, cfg.MyIP) || slices.Contains(got, "10.0.0.3") {
 		t.Fatalf("retirement/self guard: %v %v", got, err)
 	}
 }

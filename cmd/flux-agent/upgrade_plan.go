@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -280,7 +281,7 @@ func upgradeBlocked(v upgradeView) string {
 		if !ok {
 			return fmt.Sprintf("%s has not advertised its image", m)
 		}
-		if !containsString(a.Majors, v.Plan.UpgradeTo) {
+		if !slices.Contains(a.Majors, v.Plan.UpgradeTo) {
 			return fmt.Sprintf("%s runs an image without PostgreSQL %s", m, v.Plan.UpgradeTo)
 		}
 		if a.DataMajor != v.Plan.Run {

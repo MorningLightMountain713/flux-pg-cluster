@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -69,7 +70,7 @@ func TestPartialPlacementViewPreservesListingsWithoutAuthorizingRecovery(t *test
 	}))
 	defer srv.Close()
 	ips, complete := fetchPlacementView(context.Background(), fluxapi.New(srv.URL), "myapp")
-	if complete || !equalStrings(ips, []string{"10.0.0.1", "10.0.0.2"}) {
+	if complete || !slices.Equal(ips, []string{"10.0.0.1", "10.0.0.2"}) {
 		t.Fatalf("partial view = %v, complete = %v", ips, complete)
 	}
 }

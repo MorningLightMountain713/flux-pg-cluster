@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -424,7 +425,7 @@ func TestMergePatroniRecoveryConfigPreservesCustomSettings(t *testing.T) {
 	if pg["use_pg_rewind"] != true || len(pg["pg_hba"].([]interface{})) != len(initialRules(cfg, pgDataDir()))+1 {
 		t.Fatal("recovery invariants were not applied")
 	}
-	if !containsString(interfaceStrings(pg["pg_hba"].([]interface{})), "local all postgres peer") {
+	if !slices.Contains(interfaceStrings(pg["pg_hba"].([]interface{})), "local all postgres peer") {
 		t.Fatal("local peer authentication for credential reconciliation was not restored")
 	}
 	if pg["pg_hba"].([]interface{})[0] != "local all custom peer" {
@@ -605,7 +606,7 @@ func TestReplicationIsAcceptedOnlyOverTLS(t *testing.T) {
 			t.Fatalf("a certificate rule refuses the replication login before TLS password authentication: %v", hba)
 		}
 	}
-	if !containsString(hba, "hostssl replication replicator 0.0.0.0/0 md5") || !containsString(hba, "host app app 10.0.0.0/8 md5") {
+	if !slices.Contains(hba, "hostssl replication replicator 0.0.0.0/0 md5") || !slices.Contains(hba, "host app app 10.0.0.0/8 md5") {
 		t.Fatalf("got %v", hba)
 	}
 
@@ -618,7 +619,7 @@ func TestReplicationIsAcceptedOnlyOverTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	hba = interfaceStrings(got["postgresql"].(map[string]interface{})["pg_hba"].([]interface{}))
-	if !containsString(hba, "host replication replicator 0.0.0.0/0 md5") {
+	if !slices.Contains(hba, "host replication replicator 0.0.0.0/0 md5") {
 		t.Fatalf("without TLS replication needs its host rule: %v", hba)
 	}
 }

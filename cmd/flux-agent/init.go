@@ -596,7 +596,7 @@ func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir s
 		"__PG_HBA__":                        strings.Join(hbaLines, "\n"),
 		"__CLIENT_SSL__":                    clientSSL,
 		"__PATRONI_SCOPE__":                 escapeYAMLSingle(cfg.PatroniScope),
-		"__PATRONI_THREAD_POOL_SIZE__":      strconv.Itoa(patroniThreadPoolSize(len(splitCSV(cfg.EtcdHosts)))),
+		"__PATRONI_THREAD_POOL_SIZE__":      strconv.Itoa(patroniThreadPoolSize(len(config.List(cfg.EtcdHosts)))),
 		"__MY_NAME__":                       cfg.MyName,
 		"__MY_IP__":                         cfg.MyIP,
 		"__PATRONI_ETCD_HOSTS__":            cfg.PatroniEtcdHosts,

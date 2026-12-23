@@ -102,7 +102,7 @@ func candidateIPs(cfg *config.Config) []string {
 		return nil
 	}
 	var ips []string
-	for _, h := range splitCSV(hosts) {
+	for _, h := range config.List(hosts) {
 		if i := indexByte(h, ':'); i > 0 {
 			ips = append(ips, h[:i])
 		} else if h != "" {
@@ -110,25 +110,6 @@ func candidateIPs(cfg *config.Config) []string {
 		}
 	}
 	return ips
-}
-
-func splitCSV(s string) []string {
-	var out []string
-	cur := ""
-	for i := 0; i < len(s); i++ {
-		if s[i] == ',' {
-			if cur != "" {
-				out = append(out, cur)
-			}
-			cur = ""
-			continue
-		}
-		cur += string(s[i])
-	}
-	if cur != "" {
-		out = append(out, cur)
-	}
-	return out
 }
 
 func indexByte(s string, b byte) int {

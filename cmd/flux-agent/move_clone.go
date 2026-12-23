@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -122,7 +123,7 @@ func connstringHosts(conn string) []string {
 // and a replica's clone names this cluster's standby leader instead.
 func connectsToSource(conn string, sourceIPs []string) bool {
 	for _, h := range connstringHosts(conn) {
-		if containsString(sourceIPs, h) {
+		if slices.Contains(sourceIPs, h) {
 			return true
 		}
 	}

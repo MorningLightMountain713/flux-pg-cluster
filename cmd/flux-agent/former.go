@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
@@ -24,7 +25,7 @@ func recordFormerMembers(ctx context.Context, cfg *config.Config, ec *etcdmgr.Cl
 	return updateHistory(dataDir, func(h *clusterHistory) {
 		absent := absentMembers(h.Members, members, listed)
 		h.Former = intersect(h.Former, absent)
-		if equalStrings(h.Former, absent) {
+		if slices.Equal(h.Former, absent) {
 			return
 		}
 		// The primary is asked after the member list was read: what it holds
@@ -72,7 +73,7 @@ func absentMembers(ips []string, members []etcdmgr.Member, listed []string) []st
 	}
 	var absent []string
 	for _, ip := range unionIPs(ips) {
-		if !containsString(present, ip) {
+		if !slices.Contains(present, ip) {
 			absent = append(absent, ip)
 		}
 	}
@@ -82,7 +83,7 @@ func absentMembers(ips []string, members []etcdmgr.Member, listed []string) []st
 func intersect(a, b []string) []string {
 	var both []string
 	for _, s := range a {
-		if containsString(b, s) {
+		if slices.Contains(b, s) {
 			both = append(both, s)
 		}
 	}
@@ -153,7 +154,7 @@ func hasReached(replica, primary *patroni.NodeInfo) bool {
 func silentFormers(local nodeIdentity, results []peerIdentityResult) map[string]bool {
 	silent := map[string]bool{}
 	for _, r := range results {
-		if r.Err != nil && containsString(local.FormerMembers, r.IP) {
+		if r.Err != nil && slices.Contains(local.FormerMembers, r.IP) {
 			silent[nodeNameFromIP(r.IP)] = true
 		}
 	}
@@ -163,7 +164,7 @@ func silentFormers(local nodeIdentity, results []peerIdentityResult) map[string]
 		}
 		former := nodeNames(r.Identity.FormerMembers)
 		for _, name := range r.Identity.MembershipView {
-			if !containsString(former, name) {
+			if !slices.Contains(former, name) {
 				delete(silent, name)
 			}
 		}
@@ -177,7 +178,7 @@ func presentView(node nodeIdentity, expected []string, silent map[string]bool) [
 	former := nodeNames(node.FormerMembers)
 	var view []string
 	for _, name := range node.MembershipView {
-		if !silent[name] && (containsString(expected, name) || !containsString(former, name)) {
+		if !silent[name] && (slices.Contains(expected, name) || !slices.Contains(former, name)) {
 			view = append(view, name)
 		}
 	}

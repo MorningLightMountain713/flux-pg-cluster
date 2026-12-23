@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -586,7 +587,7 @@ func carryAgentState(cfg *config.Config, oldDir, newDir, oldSID, newSID string) 
 	if err != nil {
 		return err
 	}
-	if !containsString(h.Lineage, oldSID) {
+	if !slices.Contains(h.Lineage, oldSID) {
 		h.Lineage = append(h.Lineage, oldSID)
 	}
 	h.Version, h.SystemID = historyVersionFor(h.Lineage), newSID

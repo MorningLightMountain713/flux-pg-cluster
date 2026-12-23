@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -169,7 +170,7 @@ func (w *proxyWatch) ask(ctx context.Context) {
 	// one remembers.
 	w.view.members = presentMembers(&cfg)
 	for ip := range w.view.answers {
-		if !containsString(ips, ip) {
+		if !slices.Contains(ips, ip) {
 			delete(w.view.answers, ip)
 		}
 	}

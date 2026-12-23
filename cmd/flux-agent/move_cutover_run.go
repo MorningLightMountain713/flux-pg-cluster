@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -126,7 +127,7 @@ func (m *moveCutover) standbyLeader(host string) string {
 	for _, ip := range m.targets {
 		out, err := peerSQL(m.cfg, ip, "SELECT coalesce((SELECT sender_host FROM pg_stat_wal_receiver WHERE status = 'streaming'), '')")
 		out = strings.TrimSpace(out)
-		if err == nil && out != "" && (out == host || host == "" && containsString(m.cfg.MoveFromIPs, out)) {
+		if err == nil && out != "" && (out == host || host == "" && slices.Contains(m.cfg.MoveFromIPs, out)) {
 			return ip
 		}
 	}

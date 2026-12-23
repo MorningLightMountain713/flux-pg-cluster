@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -160,7 +161,7 @@ func runSupervise() {
 		case err := <-exited:
 			pkglog.Fatalf("supervisor exited: %v", err)
 		case current := <-observations:
-			included := containsString(current.ips, cfg.MyIP)
+			included := slices.Contains(current.ips, cfg.MyIP)
 			if included {
 				// Do not renew a deadline that has already expired.
 				if deadline := runningDeadline.Load(); deadline > 0 && current.at >= time.Duration(deadline) {
@@ -184,7 +185,7 @@ func runSupervise() {
 				_ = os.Remove(placementViewFile)
 				break
 			}
-			if !equalStrings(view.IPs, current.ips) {
+			if !slices.Equal(view.IPs, current.ips) {
 				view.Since = current.at
 			}
 			view.IPs, view.Observed = current.ips, current.at
