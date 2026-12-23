@@ -58,6 +58,8 @@ EXTRA_NODES = {
 }
 
 NETWORK_NAME = f"{PROJECT}_cluster_network"
+# What an extra member started with keep_data keeps across containers: the paths a compose member has volumes for.
+KEPT_VOLUMES = {"data": "/var/lib/postgresql/data", "etcd": "/var/lib/etcd", "certs": "/etc/ssl/cluster"}
 
 
 HEALTHY_STATES = {"running", "streaming", "in archive recovery"}
@@ -262,7 +264,9 @@ class ClusterManager:
     def unpause_node(self, node_name: str) -> None:
         self._container(node_name).unpause()
 
-    def spawn_fresh_node(self, node_name: str, base_env_from: str = "postgres-node1", *, unset_env: tuple[str, ...] = (), image_ref: str | None = None, env_overrides: dict[str, str] | None = None) -> None:
+    def spawn_fresh_node(self, node_name: str, base_env_from: str = "postgres-node1", *, unset_env: tuple[str, ...] = (), image_ref: str | None = None, env_overrides: dict[str, str] | None = None, keep_data: bool = False) -> None:
+        """Start an extra member. With ``keep_data`` its PostgreSQL data, etcd and certificates are in volumes of
+        its own, as a compose member's are, and a later call with ``keep_data`` starts a new container on them."""
         cfg = self._config_for(node_name)
         base_container = self._container(base_env_from)
         image = base_container.image
@@ -289,6 +293,8 @@ class ClusterManager:
             name=cfg.container_name,
             hostname=cfg.container_name,
             environment=env,
+            volumes={f"{cfg.container_name}-{kind}": {"bind": path, "mode": "rw"}
+                     for kind, path in KEPT_VOLUMES.items()} if keep_data else None,
         )
         # Disconnect from the default bridge network before starting so that
         # `hostname -i` inside the container returns only the cluster network IP.
@@ -339,6 +345,11 @@ class ClusterManager:
             container.remove(force=True)
         except NotFound:
             pass
+        for kind in KEPT_VOLUMES:
+            try:
+                self.docker_client.volumes.get(f"{cfg.container_name}-{kind}").remove(force=True)
+            except NotFound:
+                pass
         self.dynamic_nodes.discard(node_name)
 
     def cleanup_dynamic(self) -> None:

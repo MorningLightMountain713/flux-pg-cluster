@@ -52,7 +52,7 @@ def remove_target(cluster, test_name: str) -> None:
         cluster.remove_fresh_node(n)
 
 
-def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None) -> str:
+def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None, keep_data: bool = False) -> str:
     """Deploy the target app's three members, moving from the compose cluster; returns the source's app name."""
     env = _env(cluster, "postgres-node1")
     source_app = env.get("APP_NAME", "postgres-cluster")
@@ -61,7 +61,7 @@ def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None) ->
     mock_api.set_app_nodes(TARGET_APP, [EXTRA_NODES[n].ip for n in TARGET_NODES])
     for n in TARGET_NODES:
         cluster.spawn_fresh_node(n, env_overrides={"APP_NAME": TARGET_APP, "MOVE_FROM": source_app,
-                                                   "MOVE_FROM_PORTS": ports, **(extra_env or {})})
+                                                   "MOVE_FROM_PORTS": ports, **(extra_env or {})}, keep_data=keep_data)
     return source_app
 
 
@@ -197,6 +197,66 @@ def test_a_cutover_loses_no_acknowledged_write(cut_over_source, mock_api, pg_pas
     finally:
         stop.set()
         remove_target(cluster, "cutover")
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 2400)
+def test_the_source_follows_a_target_redeployed_without_move_from(cut_over_source, mock_api, pg_password):
+    """After the cutover the owner takes MOVE_FROM out of the target's spec and its members are redeployed one by
+    one, each on its data. The source's members show the source's certificate, and still stream from the target."""
+    cluster = cut_over_source
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_ledger (v bigint PRIMARY KEY)")
+    target_ips = {EXTRA_NODES[n].ip for n in TARGET_NODES}
+
+    def target_roles() -> dict[str, str]:
+        return {n: (cluster.patroni_status(n) or {}).get("role", "") for n in TARGET_NODES}
+
+    def wait_target_serving() -> str:
+        deadline = time.time() + 600
+        while time.time() < deadline:
+            roles, states = target_roles(), {n: (cluster.patroni_status(n) or {}).get("state", "") for n in TARGET_NODES}
+            if sorted(r.replace("master", "primary") for r in roles.values()) == ["primary", "replica", "replica"] and \
+                    all(s in ("streaming", "running") for s in states.values()):
+                return next(n for n, r in roles.items() if r in ("primary", "master"))
+            time.sleep(5)
+        raise AssertionError(f"the target does not serve: {target_roles()}")
+
+    def followers() -> dict[str, str]:
+        return {n: _local_sql(cluster, n, "SELECT coalesce((SELECT sender_host FROM pg_stat_wal_receiver "
+                                          "WHERE status = 'streaming'), '')") for n in BASE_NODES}
+
+    try:
+        deploy_target(cluster, mock_api, keep_data=True)
+        wait_following(cluster)
+        leader = next(n for n, r in target_roles().items() if r == "standby_leader")
+        result = cluster._container(leader).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])
+        assert result.exit_code == 0, f"cutover failed:\n{result.output.decode(errors='replace')[-3000:]}"
+        primary = wait_target_serving()
+        deadline = time.time() + 300
+        while not any(v in target_ips for v in followers().values()):
+            assert time.time() < deadline, f"no source member follows the target after the cutover: {followers()}"
+            time.sleep(5)
+
+        for n in [m for m in TARGET_NODES if m != primary] + [primary]:
+            cluster._container(n).stop(timeout=60)
+            cluster.spawn_fresh_node(n, env_overrides={"APP_NAME": TARGET_APP}, keep_data=True)
+            primary_now = wait_target_serving()
+        assert not any("MOVE_FROM" in _env(cluster, n) for n in TARGET_NODES)
+
+        # Every connection from here on meets a target member that started without MOVE_FROM.
+        inserted = _local_sql(cluster, primary_now, "INSERT INTO move_ledger VALUES (-2) RETURNING v").splitlines()
+        assert inserted[:1] == ["-2"], f"the redeployed target does not take writes: {inserted}"
+        deadline = time.time() + 300
+        arrived: dict[str, str] = {}
+        while time.time() < deadline:
+            arrived = {n: _local_sql(cluster, n, "SELECT v FROM move_ledger WHERE v = -2") for n in BASE_NODES}
+            if "-2" in arrived.values() and any(v in target_ips for v in followers().values()):
+                break
+            time.sleep(5)
+        assert "-2" in arrived.values() and any(v in target_ips for v in followers().values()), \
+            f"no source member streams from the redeployed target: rows {arrived}, senders {followers()}"
+    finally:
+        remove_target(cluster, "without-move-from")
 
 
 def _target_log_count(cluster, needle: str) -> int:
