@@ -10,7 +10,8 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 )
 
 // Under quorum commit Patroni's /sync key names the leader and the members
@@ -128,8 +129,7 @@ func promotionAloneRefused(member string, state syncState, held string, mine wal
 // member's position from its own Patroni, and the other members' only when
 // the first two call for them.
 func refusePromotionAlone(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (string, error) {
-	scope := "/patroni/" + cfg.PatroniScope
-	key, err := ec.GetRevisioned(ctx, scope+"/sync")
+	key, err := ec.GetRevisioned(ctx, keys.PatroniSync(cfg.PatroniScope))
 	if err != nil {
 		return "", fmt.Errorf("read Patroni's /sync: %w", err)
 	}
@@ -137,7 +137,7 @@ func refusePromotionAlone(ctx context.Context, cfg *config.Config, ec *etcdmgr.C
 	if !ok || state.Leader != cfg.MyName {
 		return "", nil
 	}
-	events, err := ec.KeyHistory(ctx, scope+"/leader", key.ModRev+1)
+	events, err := ec.KeyHistory(ctx, keys.PatroniLeader(cfg.PatroniScope), key.ModRev+1)
 	if err != nil {
 		return "", fmt.Errorf("read the leader key's history: %w", err)
 	}
@@ -145,7 +145,7 @@ func refusePromotionAlone(ctx context.Context, cfg *config.Config, ec *etcdmgr.C
 	if held == "" {
 		return "", nil
 	}
-	own := patroni.New(cfg.SSLEnabled, cfg.PatroniAPIPort)
+	own := member.Patroni(cfg)
 	defer own.Close()
 	var mine walAt
 	info, err := own.GetInfo(ctx, "127.0.0.1")
@@ -162,7 +162,7 @@ func refusePromotionAlone(ctx context.Context, cfg *config.Config, ec *etcdmgr.C
 func otherMembersAnswers(ctx context.Context, cfg *config.Config) []peerAnswer {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	peers := patroni.New(cfg.SSLEnabled, cfg.HostPatroniAPIPort)
+	peers := member.PeerPatroni(cfg)
 	defer peers.Close()
 	var answers []peerAnswer
 	var mu sync.Mutex
