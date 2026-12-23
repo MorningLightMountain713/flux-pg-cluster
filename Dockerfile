@@ -4,7 +4,7 @@ WORKDIR /src
 COPY go.mod ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X main.version=$(cat VERSION)" -o /out/flux-agent ./cmd/flux-agent
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w -X github.com/RunOnFlux/flux-pg-cluster/internal/version.Number=$(cat VERSION)" -o /out/flux-agent ./cmd/flux-agent
 
 # Build an isolated Python environment; installation tools stay out of runtime.
 FROM ubuntu:24.04 AS pythonbuild

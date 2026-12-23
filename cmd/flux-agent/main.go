@@ -9,9 +9,8 @@ import (
 
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/version"
 )
-
-var version = "dev"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `flux-agent — Flux PostgreSQL cluster agent (version %s)
@@ -32,7 +31,7 @@ Subcommands:
   on-role-change  Patroni's on_role_change callback: a new primary starts a new WAL segment
   version      Print version and exit
   help         Print this help message
-`, version)
+`, version.Number)
 }
 
 func main() {
@@ -81,7 +80,7 @@ func main() {
 	case "healthcheck":
 		runHealthcheck()
 	case "version", "--version", "-v":
-		fmt.Println(version)
+		fmt.Println(version.Number)
 	case "help", "--help", "-h":
 		usage()
 	default:

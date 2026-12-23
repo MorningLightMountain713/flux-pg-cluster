@@ -12,6 +12,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/version"
 )
 
 // memberAdvert is what each member's daemon publishes about its image and data.
@@ -56,7 +57,7 @@ func decodeEtcdJSON(raw string, v any) error {
 }
 
 func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan, links map[string]int) {
-	v, err := encodeEtcdJSON(memberAdvert{Version: version, Majors: availablePostgresMajors(paths.PostgresRoot),
+	v, err := encodeEtcdJSON(memberAdvert{Version: version.Number, Majors: availablePostgresMajors(paths.PostgresRoot),
 		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.SSLEnabled, PGClientCert: cfg.SSLEnabled,
 		LayoutConvert: true, RootLayout: rootLayout(), Links: links,
 		ClusterSettings: clusterSettings(cfg)})

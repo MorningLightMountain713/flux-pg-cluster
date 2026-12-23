@@ -17,6 +17,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/version"
 )
 
 // A commit waits for the nearest synchronous_node_count replicas, so a primary
@@ -338,7 +339,7 @@ func gatherPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client
 			return v, false
 		}
 		// Another image or a major upgrade is on its way through the members.
-		if adv.Version != version || adv.Target != "" || adv.RootLayout {
+		if adv.Version != version.Number || adv.Target != "" || adv.RootLayout {
 			return v, false
 		}
 		v.RTT[m.Name] = adv.Links
