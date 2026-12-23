@@ -1,0 +1,388 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
+	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
+)
+
+// agent is what the cycle's program holds for as long as it runs: the
+// member's settings, the Flux API, and what one cycle leaves for the next.
+type agent struct {
+	cfg   *config.Config
+	flux  *fluxapi.Client
+	marks cycleMarks
+	// forceNewClusterEvery is the least time, in seconds, between two hints to
+	// form etcd anew.
+	forceNewClusterEvery int
+	placement            *placementState
+	links                *sharedLinks
+	moveInit             *initObservation
+}
+
+// cycleMarks are the files in which the cycle counts across its runs and
+// leaves its hint for the etcd start. They outlive a restart of the agent in
+// a running container.
+type cycleMarks struct {
+	DesiredState        string // how long Flux's list has stood still; files beside it count a member's failed probes
+	NoQuorum            string // cycles in a row without a write quorum
+	Unavailable         string // cycles in a row in which no etcd answered here
+	ForceNewCluster     string // the hint to the etcd start
+	ForceNewClusterLast string // when the hint was last given
+}
+
+// containerMarks are the marks at their places in a member's container.
+func containerMarks() cycleMarks {
+	return cycleMarks{DesiredState: paths.DesiredState, NoQuorum: paths.NoQuorumCount, Unavailable: paths.EtcdUnavailableCount,
+		ForceNewCluster: paths.ForceNewCluster, ForceNewClusterLast: paths.ForceNewClusterLast}
+}
+
+// cycle is what one run of the cycle has observed so far. Each step reads
+// what the steps before it found.
+type cycle struct {
+	*agent
+	desired  []string         // the addresses Flux lists for the app
+	stable   bool             // that list has stood still for the configured number of cycles
+	etcd     *etcdmgr.Client  // the etcd that answers for this member
+	quorum   bool             // a write went through
+	noQuorum int              // cycles in a row without quorum, this one counted
+	specs    agreement        // the members' settings, read with quorum
+	members  []etcdmgr.Member // etcd's member list
+}
+
+// need is what a step waits for.
+type need int
+
+const (
+	always     need = iota
+	withQuorum      // a write to etcd went through in this cycle
+)
+
+// step is one thing the cycle does. run reports whether the cycle ends there.
+type step struct {
+	name  string
+	needs need
+	run   func(c *cycle) (end bool)
+}
+
+// during wraps a step that never ends the cycle.
+func during(run func(c *cycle)) func(c *cycle) bool {
+	return func(c *cycle) bool { run(c); return false }
+}
+
+// cycleSteps are the cycle's steps in their order. A step that needs a quorum
+// is passed over in a cycle without one.
+func cycleSteps() []step {
+	return []step{
+		{"desired members", always, (*cycle).readDesiredMembers},
+		{"remember the membership", always, (*cycle).rememberMembership},
+		{"find etcd", always, (*cycle).findEtcd},
+		{"quorum probe", always, during((*cycle).probeQuorum)},
+		{"major upgrade", withQuorum, func(c *cycle) bool { return reconcileMajorUpgrade(c.cfg, c.etcd, c.links) }},
+		{"count cycles without quorum", always, during((*cycle).countNoQuorum)},
+		{"record the cluster's ttl", withQuorum, during(func(c *cycle) { recordClusterTTL(paths.PatroniTTL, pgDataDir(), time.Now()) })},
+		{"Patroni's configuration", withQuorum, during((*cycle).reconcilePatroniConfiguration)},
+		{"a move's stranded initialize key", withQuorum, during(func(c *cycle) { reconcileMoveInitialize(c.cfg, c.etcd, c.moveInit) })},
+		{"a move's source members", withQuorum, during(func(c *cycle) { reconcileMoveSourceHosts(c.cfg, c.etcd) })},
+		{"follow the app this cluster moved to", withQuorum, during(func(c *cycle) { reconcileMovedTo(c.cfg, c.etcd) })},
+		{"a stuck replica", withQuorum, during(func(c *cycle) { reconcileStuckReplica(c.cfg) })},
+		{"the timeline's first segment", withQuorum, during(func(c *cycle) { reconcileTimelineSegment(c.cfg) })},
+		{"etcd's leader off the primary", withQuorum, during(func(c *cycle) { moveEtcdLeaderOffPrimary(c.cfg, c.etcd) })},
+		{"the REST API's certificate rule", withQuorum, during(func(c *cycle) { reconcileRESTAccess(c.cfg, c.etcd) })},
+		{"who may log in", withQuorum, during(func(c *cycle) { reconcileClientAccess(c.cfg, c.etcd, c.specs) })},
+		{"the data directory's layout", withQuorum, during(func(c *cycle) { reconcileLayout(c.cfg, c.etcd, c.stable) })},
+		{"the roles' passwords", withQuorum, during(func(c *cycle) { reconcilePostgresCredentials(c.cfg) })},
+		{"the primary's placement", withQuorum, during(func(c *cycle) { reconcilePrimaryPlacement(c.cfg, c.etcd, c.stable, c.placement) })},
+		{"Patroni's control-plane identity", withQuorum, during((*cycle).reconcileControlPlaneIdentity)},
+		{"rejoin an etcd rebuilt without this member", always, (*cycle).rejoinRebuiltEtcd},
+		{"recover without quorum", always, (*cycle).recoverWithoutQuorum},
+		{"etcd's members", always, (*cycle).listMembers},
+		{"the placement cohort and etcd's voters", withQuorum, during(func(c *cycle) {
+			rememberPlacementCohort(c.cfg, c.etcd, c.members)
+			recordVoters(c.cfg, c.members)
+		})},
+		{"remember the committed members", always, (*cycle).rememberCommittedMembers},
+		{"former members", withQuorum, during((*cycle).recordFormerMembers)},
+		{"the initialize key", always, during(func(c *cycle) { checkPatroniSystemID(c.cfg, c.etcd) })},
+		{"remove absent members", always, during((*cycle).removeAbsentMembers)},
+		{"promote learners", always, during((*cycle).promoteLearners)},
+		{"note an unsettled membership", always, during((*cycle).noteUnsettled)},
+	}
+}
+
+// run takes the steps in order until one ends the cycle.
+func (c *cycle) run(steps []step) {
+	for _, s := range steps {
+		if s.needs == withQuorum && !c.quorum {
+			continue
+		}
+		if s.run(c) {
+			return
+		}
+	}
+}
+
+// runCycle is one iteration of the agent's loop.
+func (a *agent) runCycle() {
+	(&cycle{agent: a}).run(cycleSteps())
+}
+
+// readDesiredMembers asks Flux where the app runs and counts how long the
+// answer has stood still.
+func (c *cycle) readDesiredMembers() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	desiredIPs, err := c.flux.ListIPs(ctx, c.cfg.AppName)
+	cancel()
+	if err != nil {
+		pkglog.Warnf("flux API error: %v — skipping cycle", err)
+		return true
+	}
+	if len(desiredIPs) == 0 {
+		pkglog.Warnf("empty Flux view: preserving committed membership")
+	}
+	c.desired = desiredIPs
+	var stableCount int
+	c.stable, stableCount = updateStateTracker(c.marks.DesiredState, strings.Join(desiredIPs, ","), c.cfg.DesiredStateStabilityCycles)
+	pkglog.Infof("desired IPs (%d): %v — stable=%v (%d/%d)", len(desiredIPs), desiredIPs, c.stable, stableCount, c.cfg.DesiredStateStabilityCycles)
+	return false
+}
+
+// rememberMembership keeps the cluster environment and Patroni's
+// configuration on Flux's latest list, whatever its stability and etcd's
+// health: a member that starts while the list changes, or while etcd is
+// down, has the right peers at its next etcd start.
+func (c *cycle) rememberMembership() bool {
+	if err := updateClusterEnv(c.cfg, c.desired); err != nil {
+		pkglog.Errorf("membership update blocked: %v", err)
+		return true
+	}
+	if err := rememberClusterAt(c.cfg, pgDataDir(), candidateIPs(c.cfg)); err != nil {
+		pkglog.Errorf("cluster identity blocked: %v", err)
+		return true
+	}
+	if err := dropReturnedMembers(pgDataDir(), c.desired); err != nil {
+		pkglog.Errorf("former members: %v", err)
+		return true
+	}
+	return false
+}
+
+// findEtcd picks the etcd that answers for this member: on the container's
+// port, or on this member's published port, where etcd listens too.
+func (c *cycle) findEtcd() bool {
+	localEndpoint := fmt.Sprintf("%s://127.0.0.1:%d", c.cfg.EtcdProtocol(), c.cfg.EtcdClientPort)
+	externalEndpoint := fmt.Sprintf("%s://%s:%d", c.cfg.EtcdProtocol(), c.cfg.MyIP, c.cfg.HostEtcdClientPort)
+	endpoint := pickHealthyEtcdEndpoint(c.cfg, localEndpoint, externalEndpoint)
+	if endpoint == "" {
+		pkglog.Warnf("etcd not reachable on local or external endpoint")
+		c.handleEtcdUnreachable()
+		return true
+	}
+	pkglog.Infof("using etcd endpoint: %s", endpoint)
+	_ = os.WriteFile(c.marks.Unavailable, []byte("0"), 0o644)
+	c.etcd = etcdmgr.New(endpoint, member.EtcdTLS(c.cfg))
+	return false
+}
+
+// probeQuorum writes to etcd: a write that goes through had a quorum.
+func (c *cycle) probeQuorum() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c.quorum = c.etcd.SetWithTTL(ctx, keys.QuorumProbe, "1", 1) == nil
+	cancel()
+	pkglog.Infof("etcd write-quorum: %v", c.quorum)
+}
+
+func (c *cycle) countNoQuorum() {
+	if data, err := os.ReadFile(c.marks.NoQuorum); err == nil {
+		c.noQuorum, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+	}
+	if c.quorum {
+		_ = os.WriteFile(c.marks.NoQuorum, []byte("0"), 0o644)
+		return
+	}
+	c.noQuorum++
+	_ = os.WriteFile(c.marks.NoQuorum, []byte(strconv.Itoa(c.noQuorum)), 0o644)
+	pkglog.Infof("no-quorum count: %d/%d", c.noQuorum, c.cfg.DesiredStateStabilityCycles)
+	c.placement.hold = placementHold{}
+}
+
+// reconcilePatroniConfiguration reads the members' settings and brings
+// Patroni's configuration in etcd to what they agree on. The settings it
+// could read stay for the steps after it.
+func (c *cycle) reconcilePatroniConfiguration() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	specs, err := memberSpecs(ctx, c.cfg, c.etcd)
+	cancel()
+	c.specs = specs
+	if err != nil {
+		pkglog.Warnf("read the members' settings: %v", err)
+		return
+	}
+	reconcilePatroniDCSConfig(c.cfg, c.etcd, specs)
+}
+
+func (c *cycle) reconcileControlPlaneIdentity() {
+	if err := reconcilePatroniDCSEpoch(c.cfg, c.etcd, paths.PatroniDCSIdentity, func() error {
+		pkglog.Warnf("verified control-plane identity changed — restarting Patroni to reset its cached Raft term")
+		return proc.Restart(proc.Patroni)
+	}); err != nil {
+		pkglog.Warnf("Patroni control-plane identity reconciliation: %v", err)
+	}
+}
+
+// sustainedNoQuorum reports whether etcd has been without quorum for the
+// configured number of cycles.
+func (c *cycle) sustainedNoQuorum() bool {
+	return !c.quorum && c.noQuorum >= c.cfg.DesiredStateStabilityCycles
+}
+
+// rejoinRebuiltEtcd restarts this member's etcd when the others rebuilt the
+// cluster without it: the etcd start then joins with its identity checked.
+func (c *cycle) rejoinRebuiltEtcd() bool {
+	if !c.sustainedNoQuorum() || !etcdRestartCooldownExpired() {
+		return false
+	}
+	peer := rebuiltWithoutUs(c.cfg)
+	if peer == "" {
+		return false
+	}
+	pkglog.Warnf("the cluster was rebuilt from %s without this member; restarting etcd for an identity-checked rejoin", peer)
+	markEtcdRestart()
+	proc.Restart(proc.Etcd)
+	return true
+}
+
+// recoverWithoutQuorum forms etcd anew around this member's data when it is
+// the one authority. Never because it has data: during an ordinary quorum
+// loss every replica has. Recovery needs authenticated agreement on either a
+// sole copy of the data or, after the loss of all of etcd, one durable primary
+// among matching replicas.
+func (c *cycle) recoverWithoutQuorum() bool {
+	if !c.cfg.DeadClusterRecovery || !c.sustainedNoQuorum() || !c.stable || !files.DirExists(filepath.Join(pgDataDir(), "global")) {
+		return false
+	}
+	authority, safe, reason := confirmRecoveryAuthorityWithPeers(c.cfg)
+	if !safe {
+		pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: %s", reason)
+	} else if authority.IP != c.cfg.MyIP {
+		pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: sole authority is %s, not this node", authority.NodeName)
+	} else if shouldFNFNow(c.marks.ForceNewClusterLast, c.forceNewClusterEvery) {
+		pkglog.Warnf("automatic recovery authorized: %s", reason)
+		triggerForceNewCluster(c.cfg, member.EtcdTLS(c.cfg), authority.SystemID, c.marks.ForceNewCluster, c.marks.ForceNewClusterLast, c.marks.NoQuorum)
+		return true
+	}
+	return false
+}
+
+func (c *cycle) listMembers() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	members, err := c.etcd.MemberList(ctx)
+	cancel()
+	if err != nil {
+		pkglog.Warnf("member list error: %v — skipping rest of cycle", err)
+		return true
+	}
+	c.members = members
+	return false
+}
+
+// rememberCommittedMembers keeps etcd's committed members among the known
+// ones, also where Flux's first list was incomplete: a cluster that comes
+// from a release without a membership history.
+func (c *cycle) rememberCommittedMembers() bool {
+	known := unionIPs(candidateIPs(c.cfg), membersIPs(c.members, c.cfg.HostEtcdClientPort))
+	if err := updateClusterEnv(c.cfg, known); err != nil {
+		pkglog.Errorf("remember committed membership: %v", err)
+		return true
+	}
+	if err := rememberClusterAt(c.cfg, pgDataDir(), candidateIPs(c.cfg)); err != nil {
+		pkglog.Errorf("remember committed membership: %v", err)
+		return true
+	}
+	return false
+}
+
+func (c *cycle) recordFormerMembers() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := recordFormerMembers(ctx, c.cfg, c.etcd, pgDataDir(), c.members, c.desired); err != nil {
+		pkglog.Warnf("record the former members: %v", err)
+	}
+	cancel()
+}
+
+// removeAbsentMembers removes a member from etcd only with a write quorum, a
+// settled list, and repeated direct failures to reach it. A member Flux no
+// longer lists but that answers stays, and this member never removes itself.
+func (c *cycle) removeAbsentMembers() {
+	for _, m := range c.members {
+		ip := extractHostFromURL(m.PeerURLs)
+		track := c.marks.DesiredState + ".absent-" + strings.ReplaceAll(ip, ":", "_")
+		if ip == "" || ip == c.cfg.MyIP || m.Name == c.cfg.MyName || slices.Contains(c.desired, ip) || !c.stable || !c.quorum {
+			_ = os.Remove(track)
+			continue
+		}
+		if clusterMemberReachable(c.cfg, ip) {
+			_ = os.Remove(track)
+			continue
+		}
+		failed, _ := updateStateTracker(track, ip, c.cfg.DesiredStateStabilityCycles)
+		if !failed {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := c.etcd.MemberRemove(ctx, m.ID); err != nil {
+			pkglog.Warnf("remove failed member %s: %v", ip, err)
+		}
+		cancel()
+	}
+}
+
+// promoteLearners makes a voter of each learner among the wanted members that
+// answers its health check. A learner refuses the member-list call, so it is
+// asked over HTTP; etcd refuses a promotion while the learner is behind, and
+// the next cycle asks again.
+func (c *cycle) promoteLearners() {
+	for _, m := range c.members {
+		if !m.IsLearner || m.Name == "" {
+			continue
+		}
+		learnerIP := extractHostFromURL(m.ClientURLs)
+		if learnerIP == "" || !slices.Contains(candidateIPs(c.cfg), learnerIP) {
+			pkglog.Infof("skipping learner promotion for %s: ip=%q not in desired set", m.Name, learnerIP)
+			continue
+		}
+		healthEndpoint := fmt.Sprintf("%s://%s:%d", c.cfg.EtcdProtocol(), learnerIP, c.cfg.HostEtcdClientPort)
+		if !etcdHealthReachable(healthEndpoint, c.cfg) {
+			pkglog.Infof("learner %s (%s) not yet healthy — will retry promotion", m.Name, learnerIP)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := c.etcd.MemberPromote(ctx, m.ID); err != nil {
+			pkglog.Warnf("promote learner %s (id=%s): %v — will retry", m.Name, m.ID, err)
+		} else {
+			pkglog.Infof("promoted learner %s (id=%s) to full voter", m.Name, m.ID)
+		}
+		cancel()
+	}
+}
+
+func (c *cycle) noteUnsettled() {
+	if !c.stable {
+		pkglog.Infof("state not stable — skipping disruptive reconciliation")
+	}
+}

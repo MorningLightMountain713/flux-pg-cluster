@@ -704,7 +704,7 @@ func runPatroniStart() {
 	if plan, err := currentPostgresPlan(); err != nil {
 		pkglog.Warnf("advertise image: %v", err)
 	} else {
-		advertiseImage(cfg, ec, plan)
+		advertiseImage(cfg, ec, plan, &sharedLinks{})
 	}
 	// PostgreSQL inherits Patroni's stdin. A backend whose synchronous-commit
 	// wait ends with the postmaster's death reads its next command from stdin

@@ -126,7 +126,11 @@ type placementHold struct {
 	last  time.Time // the last check that found it so
 }
 
-var primaryHold placementHold
+// placementState is what the cycle keeps about this primary's placement.
+type placementState struct {
+	hold        placementHold
+	handingOver atomic.Bool // while a hand-over is under way
+}
 
 // observe takes one check and reports whether a hand-over is due: worse placed
 // at every check that could tell since hold ago, and none of those more than
@@ -175,12 +179,9 @@ func placementDue(record string, now time.Time, interval time.Duration) bool {
 	return age >= interval || age < -interval
 }
 
-// handingOver is set while a hand-over is under way.
-var handingOver atomic.Bool
-
 // reconcilePrimaryPlacement hands this primary over to a better placed member.
-func reconcilePrimaryPlacement(cfg *config.Config, ec *etcdmgr.Client, stable bool) {
-	if !cfg.PrimaryPlacement || handingOver.Load() {
+func reconcilePrimaryPlacement(cfg *config.Config, ec *etcdmgr.Client, stable bool, st *placementState) {
+	if !cfg.PrimaryPlacement || st.handingOver.Load() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -190,7 +191,7 @@ func reconcilePrimaryPlacement(cfg *config.Config, ec *etcdmgr.Client, stable bo
 		c = checkPlacement(ctx, cfg, ec)
 	}
 	interval := time.Duration(cfg.UpdateIntervalSeconds) * time.Second
-	if !primaryHold.observe(time.Now(), c, cfg.PrimaryPlacementHold, 3*interval+time.Minute) {
+	if !st.hold.observe(time.Now(), c, cfg.PrimaryPlacementHold, 3*interval+time.Minute) {
 		return
 	}
 	key := keys.PrimaryPlacement(cfg.PatroniScope)
@@ -210,13 +211,13 @@ func reconcilePrimaryPlacement(cfg *config.Config, ec *etcdmgr.Client, stable bo
 	}
 	pkglog.Infof("primary placement: a commit waited %d ms here for %s and would wait at most %d ms elsewhere; handing over",
 		c.here, cfg.PrimaryPlacementHold, c.there)
-	primaryHold = placementHold{}
+	st.hold = placementHold{}
 	// Beside the reconcile loop: filling the WAL segment takes minutes over a
 	// slow link.
-	handingOver.Store(true)
+	st.handingOver.Store(true)
 	own := *cfg
 	go func() {
-		defer handingOver.Store(false)
+		defer st.handingOver.Store(false)
 		handOver(&own, ec)
 	}()
 }

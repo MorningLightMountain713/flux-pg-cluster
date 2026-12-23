@@ -54,8 +54,6 @@ type sharedLinks struct {
 	ms map[string]int
 }
 
-var memberLinks sharedLinks
-
 func (s *sharedLinks) set(ms map[string]int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -145,7 +143,7 @@ func (e linkEdge) message(electionMS int) string {
 // watchMemberLinks logs each of this member's links once when its round trip
 // becomes too long for etcd's election timeout, and once when it fits again. It
 // runs beside the reconcile loop, which an unreachable peer must not hold up.
-func watchMemberLinks(cfg *config.Config, sslOpts []string) {
+func watchMemberLinks(cfg *config.Config, seen *sharedLinks) {
 	_, electionMS := etcdTimers(cfg.EtcdHeartbeatIntervalMS, cfg.EtcdElectionTimeoutMS)
 	limit := time.Duration(electionMS) * time.Millisecond / electionRoundTrips
 	ec := member.Etcd(cfg)
@@ -169,7 +167,7 @@ func watchMemberLinks(cfg *config.Config, sslOpts []string) {
 				pkglog.Infof("%s", e.message(electionMS))
 			}
 		}
-		memberLinks.set(links.roundTrips())
+		seen.set(links.roundTrips())
 		cancel()
 	}
 }

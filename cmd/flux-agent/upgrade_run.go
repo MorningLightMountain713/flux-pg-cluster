@@ -44,13 +44,13 @@ func decodeEtcdJSON(raw string, v any) error {
 // reconcileMajorUpgrade advertises this member's image, then takes this
 // member's next step of a major upgrade. It reports whether an upgrade is in
 // flight, when the rest of the daemon's cycle must stand aside.
-func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client) bool {
+func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client, links *sharedLinks) bool {
 	plan, err := currentPostgresPlan()
 	if err != nil {
 		pkglog.Errorf("major upgrade: %v", err)
 		return false
 	}
-	advertiseImage(cfg, ec, plan)
+	advertiseImage(cfg, ec, plan, links)
 	view, raw, err := gatherUpgradeView(cfg, ec, plan)
 	if err != nil {
 		pkglog.Warnf("major upgrade: %v", err)
@@ -69,10 +69,10 @@ func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client) bool {
 	return upgradeActive(view.Record) || act == actBegin
 }
 
-func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) {
+func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan, links *sharedLinks) {
 	v, err := encodeEtcdJSON(memberAdvert{Version: version, Majors: availablePostgresMajors(paths.PostgresRoot),
 		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.SSLEnabled, PGClientCert: cfg.SSLEnabled,
-		LayoutConvert: true, RootLayout: rootLayout(), Links: memberLinks.roundTrips(),
+		LayoutConvert: true, RootLayout: rootLayout(), Links: links.roundTrips(),
 		ClusterSettings: clusterSettings(cfg)})
 	if err != nil {
 		return

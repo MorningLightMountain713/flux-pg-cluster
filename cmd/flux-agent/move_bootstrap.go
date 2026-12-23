@@ -37,11 +37,9 @@ func initializeKeyStranded(prev, cur initObservation) bool {
 	return stranded(prev) && stranded(cur) && prev.ModRev == cur.ModRev
 }
 
-var lastInitObservation initObservation
-
 // reconcileMoveInitialize releases a moving cluster's initialize key left by a
 // copier that is gone, so the next Patroni cycle races to copy again.
-func reconcileMoveInitialize(cfg *config.Config, ec *etcdmgr.Client) {
+func reconcileMoveInitialize(cfg *config.Config, ec *etcdmgr.Client, last *initObservation) {
 	if _, moving, _ := cfg.MoveSource(); !moving {
 		return
 	}
@@ -56,8 +54,8 @@ func reconcileMoveInitialize(cfg *config.Config, ec *etcdmgr.Client) {
 		return
 	}
 	cur := initObservation{Exists: init.ModRev != 0, Value: init.Value, ModRev: init.ModRev, LeaseAlive: lease.ModRev != 0}
-	prev := lastInitObservation
-	lastInitObservation = cur
+	prev := *last
+	*last = cur
 	if !initializeKeyStranded(prev, cur) {
 		return
 	}

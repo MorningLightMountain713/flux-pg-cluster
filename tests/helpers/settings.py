@@ -91,5 +91,4 @@ INTERNAL = {
     "MY_IP": "the test harness's address; FluxOS's is found through the API",
     "PATRONI_SCOPE": "a key prefix in the cluster's own etcd; a second value is never needed",
     "FNF_COOLDOWN_SECS": "shortened by the test harness",
-    "PG_WIPE_COOLDOWN_SECS": "shortened by the test harness",
 }

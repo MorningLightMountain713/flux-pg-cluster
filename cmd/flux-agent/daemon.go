@@ -4,13 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,21 +27,10 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
-// runDaemon implements the long-running reconciliation loop from
-// update-cluster.sh. It polls the Flux API for the desired cluster membership,
-// removes departed members from etcd, triggers force-new-cluster recovery when
-// quorum is lost for a sustained period, cleans up ghost members, and keeps
-// /etc/cluster_env and patroni.yml in sync.
+// runDaemon is the agent's loop: every UPDATE_INTERVAL_SECONDS one cycle, which
+// keeps the member's etcd, Patroni and PostgreSQL in line with where Flux
+// places the app and with what the members agree on.
 func runDaemon(args []string) {
-	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
-	stateTrackFile := fs.String("state-file", "/tmp/desired-state-tracker", "desired-state stability tracker file")
-	noQuorumFile := fs.String("noquorum-file", "/tmp/etcd-no-quorum-count", "no-quorum cycle counter")
-	unavailFile := fs.String("unavail-file", "/tmp/etcd-unavailable-count", "etcd unavailable counter")
-	fnfCooldownFile := fs.String("fnf-cooldown-file", "/tmp/force-new-cluster-last-triggered", "FNF cooldown timestamp")
-	fnfFlagFile := fs.String("fnf-flag", "/tmp/force-new-cluster", "force-new-cluster flag file written for etcd-start")
-	pgWipeCooldownFile := fs.String("pg-wipe-cooldown-file", "/tmp/pg-wipe-last-triggered", "PG data wipe cooldown timestamp")
-	_ = fs.Parse(args)
-
 	pkglog.Section("CLUSTER UPDATE DAEMON STARTING (Go agent)")
 	pkglog.Infof("time: %s", time.Now().Format(time.RFC3339))
 
@@ -54,18 +41,16 @@ func runDaemon(args []string) {
 	pkglog.Infof("MY_NAME=%s MY_IP=%s SSL=%v UPDATE_INTERVAL=%ds STABILITY=%d",
 		cfg.MyName, cfg.MyIP, cfg.SSLEnabled, cfg.UpdateIntervalSeconds, cfg.DesiredStateStabilityCycles)
 
-	fnfCooldownSecs := envIntOr("FNF_COOLDOWN_SECS", 300)
-	pgWipeCooldownSecs := envIntOr("PG_WIPE_COOLDOWN_SECS", 300)
+	a := &agent{cfg: cfg, flux: fluxapi.New(cfg.FluxAPIURL), marks: containerMarks(),
+		forceNewClusterEvery: envIntOr("FNF_COOLDOWN_SECS", 300),
+		placement:            &placementState{}, links: &sharedLinks{}, moveInit: &initObservation{}}
 
-	sslOpts := member.EtcdTLS(cfg)
-	fc := fluxapi.New(cfg.FluxAPIURL)
-
-	go watchMemberLinks(cfg, sslOpts)
+	go watchMemberLinks(cfg, a.links)
 	go watchOutsideLogins()
 
 	for {
 		pkglog.Section(fmt.Sprintf("CLUSTER UPDATE CYCLE - %s", time.Now().Format(time.RFC3339)))
-		runReconcile(cfg, fc, sslOpts, *stateTrackFile, *noQuorumFile, *unavailFile, *fnfCooldownFile, *fnfFlagFile, fnfCooldownSecs, *pgWipeCooldownFile, pgWipeCooldownSecs)
+		a.runCycle()
 		pkglog.Infof("sleeping for %d seconds", cfg.UpdateIntervalSeconds)
 		time.Sleep(time.Duration(cfg.UpdateIntervalSeconds) * time.Second)
 	}
@@ -81,234 +66,6 @@ func envIntOr(key string, def int) int {
 		return def
 	}
 	return n
-}
-
-// runReconcile is one iteration of the daemon loop. Extracted to keep it
-// testable and to make each cycle's flow easier to follow.
-func runReconcile(cfg *config.Config, fc *fluxapi.Client, sslOpts []string,
-	stateTrackFile, noQuorumFile, unavailFile, fnfCooldownFile, fnfFlagFile string, fnfCooldownSecs int,
-	pgWipeCooldownFile string, pgWipeCooldownSecs int) {
-
-	// 1. Get desired state from Flux API
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	desiredIPs, err := fc.ListIPs(ctx, cfg.AppName)
-	cancel()
-	if err != nil {
-		pkglog.Warnf("flux API error: %v — skipping cycle", err)
-		return
-	}
-	if len(desiredIPs) == 0 {
-		pkglog.Warnf("empty Flux view: preserving committed membership")
-	}
-	desiredSignature := strings.Join(desiredIPs, ",")
-	stable, stableCount := updateStateTracker(stateTrackFile, desiredSignature, cfg.DesiredStateStabilityCycles)
-	pkglog.Infof("desired IPs (%d): %v — stable=%v (%d/%d)", len(desiredIPs), desiredIPs, stable, stableCount, cfg.DesiredStateStabilityCycles)
-
-	// Always update cluster_env and patroni.yml with the latest peer list from
-	// Flux API, regardless of stability or etcd health. This ensures a node
-	// that starts while the list is in flux (or while etcd is down) always has
-	// the correct ETCD_INITIAL_CLUSTER / etcd hosts on its next etcd restart.
-	if err := updateClusterEnv(cfg, desiredIPs); err != nil {
-		pkglog.Errorf("membership update blocked: %v", err)
-		return
-	}
-	if err := rememberClusterAt(cfg, pgDataDir(), candidateIPs(cfg)); err != nil {
-		pkglog.Errorf("cluster identity blocked: %v", err)
-		return
-	}
-	if err := dropReturnedMembers(pgDataDir(), desiredIPs); err != nil {
-		pkglog.Errorf("former members: %v", err)
-		return
-	}
-
-	// 2. Probe local etcd health (write-quorum probe)
-	// Local etcd listens on ETCD_CLIENT_PORT (container-internal port).
-	// Use the external IP with HOST_ETCD_CLIENT_PORT as a fallback — etcd
-	// also binds 0.0.0.0, so the external IP works from inside the container.
-	localEndpoint := fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort)
-	externalEndpoint := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), cfg.MyIP, cfg.HostEtcdClientPort)
-	endpoint := pickHealthyEtcdEndpoint(cfg, localEndpoint, externalEndpoint)
-
-	if endpoint == "" {
-		pkglog.Warnf("etcd not reachable on local or external endpoint")
-		handleEtcdUnreachable(cfg, sslOpts, desiredIPs, stable, unavailFile,
-			fnfFlagFile, fnfCooldownFile, noQuorumFile, fnfCooldownSecs)
-		return
-	}
-	pkglog.Infof("using etcd endpoint: %s", endpoint)
-	_ = os.WriteFile(unavailFile, []byte("0"), 0o644)
-
-	ec := etcdmgr.New(endpoint, sslOpts)
-
-	// 3. Quorum probe (write-test)
-	qctx, qcancel := context.WithTimeout(context.Background(), 5*time.Second)
-	hasQuorum := ec.SetWithTTL(qctx, keys.QuorumProbe, "1", 1) == nil
-	qcancel()
-	pkglog.Infof("etcd write-quorum: %v", hasQuorum)
-
-	// A major upgrade stops Patroni on purpose and replaces data directories;
-	// the rest of the cycle stands aside while one is in flight.
-	if hasQuorum && reconcileMajorUpgrade(cfg, ec) {
-		return
-	}
-
-	noQuorumCount := 0
-	if data, err := os.ReadFile(noQuorumFile); err == nil {
-		noQuorumCount, _ = strconv.Atoi(strings.TrimSpace(string(data)))
-	}
-	if !hasQuorum {
-		noQuorumCount++
-		_ = os.WriteFile(noQuorumFile, []byte(strconv.Itoa(noQuorumCount)), 0o644)
-		pkglog.Infof("no-quorum count: %d/%d", noQuorumCount, cfg.DesiredStateStabilityCycles)
-		primaryHold = placementHold{}
-	} else {
-		_ = os.WriteFile(noQuorumFile, []byte("0"), 0o644)
-		recordClusterTTL(paths.PatroniTTL, pgDataDir(), time.Now())
-		sctx, scancel := context.WithTimeout(context.Background(), 15*time.Second)
-		specs, err := memberSpecs(sctx, cfg, ec)
-		scancel()
-		if err != nil {
-			pkglog.Warnf("read the members' settings: %v", err)
-		} else {
-			reconcilePatroniDCSConfig(cfg, ec, specs)
-		}
-		reconcileMoveInitialize(cfg, ec)
-		reconcileMoveSourceHosts(cfg, ec)
-		reconcileMovedTo(cfg, ec)
-		reconcileStuckReplica(cfg)
-		reconcileTimelineSegment(cfg)
-		moveEtcdLeaderOffPrimary(cfg, ec)
-		reconcileRESTAccess(cfg, ec)
-		reconcileClientAccess(cfg, ec, specs)
-		reconcileLayout(cfg, ec, stable)
-		reconcilePostgresCredentials(cfg)
-		reconcilePrimaryPlacement(cfg, ec, stable)
-		if err := reconcilePatroniDCSEpoch(cfg, ec, paths.PatroniDCSIdentity, func() error {
-			pkglog.Warnf("verified control-plane identity changed — restarting Patroni to reset its cached Raft term")
-			return proc.Restart(proc.Patroni)
-		}); err != nil {
-			pkglog.Warnf("Patroni control-plane identity reconciliation: %v", err)
-		}
-	}
-
-	// 4. Force-new-cluster check. Never choose a survivor merely because it has
-	// PGDATA: during an ordinary quorum loss every replica has PGDATA. Automatic
-	// recovery requires authenticated agreement on either a sole data copy or,
-	// after total DCS loss, one durable primary among matching replicas.
-	if !hasQuorum && noQuorumCount >= cfg.DesiredStateStabilityCycles && etcdRestartCooldownExpired() {
-		if peer := rebuiltWithoutUs(cfg); peer != "" {
-			pkglog.Warnf("the cluster was rebuilt from %s without this member; restarting etcd for an identity-checked rejoin", peer)
-			markEtcdRestart()
-			proc.Restart(proc.Etcd)
-			return
-		}
-	}
-	if cfg.DeadClusterRecovery && !hasQuorum && noQuorumCount >= cfg.DesiredStateStabilityCycles && stable && files.DirExists(filepath.Join(pgDataDir(), "global")) {
-		authority, safe, reason := confirmRecoveryAuthorityWithPeers(cfg)
-		if !safe {
-			pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: %s", reason)
-		} else if authority.IP != cfg.MyIP {
-			pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: sole authority is %s, not this node", authority.NodeName)
-		} else if shouldFNFNow(fnfCooldownFile, fnfCooldownSecs) {
-			pkglog.Warnf("automatic recovery authorized: %s", reason)
-			triggerForceNewCluster(cfg, sslOpts, authority.SystemID, fnfFlagFile, fnfCooldownFile, noQuorumFile)
-			return
-		}
-	}
-
-	// 5. Member list, ghost cleanup, mismatch detection, etc.
-	mctx, mcancel := context.WithTimeout(context.Background(), 5*time.Second)
-	members, err := ec.MemberList(mctx)
-	mcancel()
-	if err != nil {
-		pkglog.Warnf("member list error: %v — skipping rest of cycle", err)
-		return
-	}
-
-	if hasQuorum {
-		rememberPlacementCohort(cfg, ec, members)
-		recordVoters(cfg, members)
-	}
-
-	// Preserve committed peers even when the initial Flux view was incomplete
-	// during migration from a release without durable membership history.
-	known := unionIPs(candidateIPs(cfg), membersIPs(members, cfg.HostEtcdClientPort))
-	if err := updateClusterEnv(cfg, known); err != nil {
-		pkglog.Errorf("remember committed membership: %v", err)
-		return
-	}
-	if err := rememberClusterAt(cfg, pgDataDir(), candidateIPs(cfg)); err != nil {
-		pkglog.Errorf("remember committed membership: %v", err)
-		return
-	}
-	if hasQuorum {
-		fctx, fcancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := recordFormerMembers(fctx, cfg, ec, pgDataDir(), members, desiredIPs); err != nil {
-			pkglog.Warnf("record the former members: %v", err)
-		}
-		fcancel()
-	}
-	// Membership size is not authority. Repair stale initialization metadata
-	// only toward the pinned identity; conflicting PGDATA is never deleted.
-	checkPatroniSystemID(cfg, ec, desiredIPs, pgWipeCooldownFile, pgWipeCooldownSecs)
-
-	// Remove absent members only with write quorum and repeated direct failures.
-	// A stable API omission never overrides a reachable member, or removes self.
-	for _, m := range members {
-		ip := extractHostFromURL(m.PeerURLs)
-		track := stateTrackFile + ".absent-" + strings.ReplaceAll(ip, ":", "_")
-		if ip == "" || ip == cfg.MyIP || m.Name == cfg.MyName || slices.Contains(desiredIPs, ip) || !stable || !hasQuorum {
-			_ = os.Remove(track)
-			continue
-		}
-		if clusterMemberReachable(cfg, ip) {
-			_ = os.Remove(track)
-			continue
-		}
-		failed, _ := updateStateTracker(track, ip, cfg.DesiredStateStabilityCycles)
-		if !failed {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := ec.MemberRemove(ctx, m.ID); err != nil {
-			pkglog.Warnf("remove failed member %s: %v", ip, err)
-		}
-		cancel()
-	}
-
-	// 7. Promote any learner members that are in the desired set and have caught up.
-	// Learners join without disrupting quorum; the daemon promotes them once they
-	// are reachable. etcd returns an error if the learner is not yet in sync —
-	// we log a warning and retry on the next reconcile cycle.
-	// NOTE: learners return "rpc not supported for learner" for MemberList gRPC
-	// calls, so we use the HTTP /health endpoint to check liveness instead.
-	for _, m := range members {
-		if !m.IsLearner || m.Name == "" {
-			continue
-		}
-		learnerIP := extractHostFromURL(m.ClientURLs)
-		if learnerIP == "" || !slices.Contains(candidateIPs(cfg), learnerIP) {
-			pkglog.Infof("skipping learner promotion for %s: ip=%q not in desired set", m.Name, learnerIP)
-			continue
-		}
-		healthEndpoint := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), learnerIP, cfg.HostEtcdClientPort)
-		if !etcdHealthReachable(healthEndpoint, cfg) {
-			pkglog.Infof("learner %s (%s) not yet healthy — will retry promotion", m.Name, learnerIP)
-			continue
-		}
-		pctx, pcancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := ec.MemberPromote(pctx, m.ID); err != nil {
-			pkglog.Warnf("promote learner %s (id=%s): %v — will retry", m.Name, m.ID, err)
-		} else {
-			pkglog.Infof("promoted learner %s (id=%s) to full voter", m.Name, m.ID)
-		}
-		pcancel()
-	}
-
-	if !stable {
-		pkglog.Infof("state not stable — skipping disruptive reconciliation")
-		return
-	}
 }
 
 // pickHealthyEtcdEndpoint tries local then external endpoint via the /health
@@ -641,7 +398,7 @@ ALTER ROLE admin WITH PASSWORD %s;
 }
 
 // checkPatroniSystemID repairs only stale DCS metadata toward the pinned identity.
-func checkPatroniSystemID(cfg *config.Config, ec *etcdmgr.Client, _ []string, _ string, _ int) {
+func checkPatroniSystemID(cfg *config.Config, ec *etcdmgr.Client) {
 	expected, err := expectedSystemID(cfg)
 	if err != nil {
 		pkglog.Errorf("system-ID reconciliation blocked: %v", err)
@@ -726,24 +483,23 @@ func membersIPs(members []etcdmgr.Member, clientPort int) []string {
 	return out
 }
 
-func handleEtcdUnreachable(cfg *config.Config, sslOpts, desiredIPs []string, desiredStable bool,
-	unavailFile, fnfFlagFile, fnfCooldownFile, noQuorumFile string, fnfCooldownSecs int) {
+func (c *cycle) handleEtcdUnreachable() {
 	count := 0
-	if data, err := os.ReadFile(unavailFile); err == nil {
+	if data, err := os.ReadFile(c.marks.Unavailable); err == nil {
 		count, _ = strconv.Atoi(strings.TrimSpace(string(data)))
 	}
 	count++
-	_ = os.WriteFile(unavailFile, []byte(strconv.Itoa(count)), 0o644)
-	pkglog.Infof("etcd unavailable counter: %d/%d", count, cfg.EtcdUnavailableRecoveryCycles)
+	_ = os.WriteFile(c.marks.Unavailable, []byte(strconv.Itoa(count)), 0o644)
+	pkglog.Infof("etcd unavailable counter: %d/%d", count, c.cfg.EtcdUnavailableRecoveryCycles)
 
 	// Check peer evidence to decide action
 	reachable, knowUs, dontKnowUs := 0, 0, 0
-	for _, ip := range candidateIPs(cfg) {
-		if ip == cfg.MyIP {
+	for _, ip := range candidateIPs(c.cfg) {
+		if ip == c.cfg.MyIP {
 			continue
 		}
-		endpoint := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdClientPort)
-		ec := etcdmgr.New(endpoint, sslOpts)
+		endpoint := fmt.Sprintf("%s://%s:%d", c.cfg.EtcdProtocol(), ip, c.cfg.HostEtcdClientPort)
+		ec := etcdmgr.New(endpoint, member.EtcdTLS(c.cfg))
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		members, err := ec.MemberList(ctx)
 		cancel()
@@ -751,7 +507,7 @@ func handleEtcdUnreachable(cfg *config.Config, sslOpts, desiredIPs []string, des
 			continue
 		}
 		reachable++
-		if etcdmgr.FindByName(members, cfg.MyName) != nil {
+		if etcdmgr.FindByName(members, c.cfg.MyName) != nil {
 			knowUs++
 		} else {
 			dontKnowUs++
@@ -763,15 +519,15 @@ func handleEtcdUnreachable(cfg *config.Config, sslOpts, desiredIPs []string, des
 	// working endpoint. Recover only after the Flux membership is stable and
 	// every authenticated identity endpoint agrees on a safe authority. This
 	// blocks force-new during partitions and ambiguous multi-primary states.
-	if count >= cfg.EtcdUnavailableRecoveryCycles && desiredStable && cfg.DeadClusterRecovery && reachable == 0 {
-		authority, safe, reason := confirmRecoveryAuthorityWithPeers(cfg)
+	if count >= c.cfg.EtcdUnavailableRecoveryCycles && c.stable && c.cfg.DeadClusterRecovery && reachable == 0 {
+		authority, safe, reason := confirmRecoveryAuthorityWithPeers(c.cfg)
 		if !safe {
 			pkglog.Errorf("AUTOMATIC DEAD-CLUSTER RECOVERY BLOCKED: %s", reason)
-		} else if authority.IP == cfg.MyIP {
-			if shouldFNFNow(fnfCooldownFile, fnfCooldownSecs) {
+		} else if authority.IP == c.cfg.MyIP {
+			if shouldFNFNow(c.marks.ForceNewClusterLast, c.forceNewClusterEvery) {
 				pkglog.Warnf("automatic dead-cluster recovery authorized: %s", reason)
-				triggerForceNewCluster(cfg, sslOpts, authority.SystemID,
-					fnfFlagFile, fnfCooldownFile, noQuorumFile)
+				triggerForceNewCluster(c.cfg, member.EtcdTLS(c.cfg), authority.SystemID,
+					c.marks.ForceNewCluster, c.marks.ForceNewClusterLast, c.marks.NoQuorum)
 			}
 			return
 		} else {
@@ -785,7 +541,7 @@ func handleEtcdUnreachable(cfg *config.Config, sslOpts, desiredIPs []string, des
 		}
 	}
 
-	if count >= cfg.EtcdUnavailableRecoveryCycles && reachable > 0 {
+	if count >= c.cfg.EtcdUnavailableRecoveryCycles && reachable > 0 {
 		if dontKnowUs > knowUs {
 			if !etcdRestartCooldownExpired() {
 				return
@@ -803,7 +559,7 @@ func handleEtcdUnreachable(cfg *config.Config, sslOpts, desiredIPs []string, des
 			pkglog.Infof("peers know us — restarting etcd")
 			markEtcdRestart()
 			proc.Restart(proc.Etcd)
-			_ = os.WriteFile(unavailFile, []byte("0"), 0o644)
+			_ = os.WriteFile(c.marks.Unavailable, []byte("0"), 0o644)
 			return
 		}
 	}
