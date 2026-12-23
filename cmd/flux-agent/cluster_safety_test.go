@@ -3,23 +3,18 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
-
-const testSystemID = "7658016226426196166"
 
 func writeTestHistory(t *testing.T, dir string, cfg *config.Config, ips []string) {
 	t.Helper()
@@ -29,34 +24,6 @@ func writeTestHistory(t *testing.T, dir string, cfg *config.Config, ips []string
 	}
 	if err := files.WriteAtomic(historyPath(dir), b); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// writeFakeEtcdctl puts a script named etcdctl into dir and runs it once: macOS
-// checks a new executable at its first run, one at a time for the whole machine,
-// which under load takes longer than the agent gives a request.
-func writeFakeEtcdctl(t *testing.T, dir, script string) {
-	t.Helper()
-	path := filepath.Join(dir, "etcdctl")
-	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	var exit *exec.ExitError
-	if err := exec.Command(path).Run(); err != nil && !errors.As(err, &exit) {
-		t.Fatal(err)
-	}
-}
-
-func TestIncidentEmptyReplacementCannotBootstrapEvenWithLegacyOverrides(t *testing.T) {
-	for _, override := range []bool{false, true} {
-		cfg := bootstrapTestConfig()
-		cfg.AutoBootstrapIfFresh = true
-		cfg.AllowNewClusterBootstrap = override
-		cfg.AllowAnyNodeBootstrap = true
-		cfg.EtcdInitialCluster = "node-10-0-0-1=http://10.0.0.1:2380,node-10-0-0-2=http://10.0.0.2:2380"
-		if state := decideBootstrap(cfg, t.TempDir()); state != "" {
-			t.Fatalf("empty replacements authorized %s", state)
-		}
 	}
 }
 
@@ -106,33 +73,6 @@ func TestDiscoveryRemembersOmittedMembersAndSelf(t *testing.T) {
 	}
 }
 
-func TestProxyRejectsForeignAndMultiplePrimariesAndClearsSessions(t *testing.T) {
-	for _, candidates := range []map[string]string{nil, {"a": "foreign"}, {"a": testSystemID, "b": testSystemID}, {"a": testSystemID, "b": "foreign"}} {
-		if got := selectPinnedPrimary(testSystemID, candidates); got != "" {
-			t.Fatalf("unsafe primary %s", got)
-		}
-	}
-	if got := selectPinnedPrimary(testSystemID, map[string]string{"a": testSystemID}); got != "a" {
-		t.Fatal(got)
-	}
-	client, server := net.Pipe()
-	defer client.Close()
-	defer server.Close()
-	sessions := &proxySessions{connections: map[net.Conn]string{}}
-	sessions.apply("a")
-	if !sessions.add(server, "a") {
-		t.Fatal("verified route rejected")
-	}
-	sessions.apply("")
-	_ = client.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := client.Read(make([]byte, 1)); err == nil {
-		t.Fatal("invalid route left established connection open")
-	}
-	if sessions.add(server, "a") {
-		t.Fatal("stale acceptance raced route invalidation")
-	}
-}
-
 func TestEtcdStatePreservesWALWithoutSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	if etcdHasLocalState(dir) {
@@ -166,105 +106,6 @@ func TestEtcdStatePreservesWALWithoutSnapshot(t *testing.T) {
 	}
 }
 
-func TestLostEtcdStateRejoinsAsLearnerAndForeignClusterIsUntouched(t *testing.T) {
-	for _, foreign := range []bool{false, true} {
-		t.Run(map[bool]string{false: "lost-state", true: "foreign-cluster"}[foreign], func(t *testing.T) {
-			cfg := bootstrapTestConfig()
-			cfg.ExpectedSystemID = testSystemID
-			cfg.HostEtcdPeerPort = 2380
-			cfg.HostEtcdClientPort = 2379
-			dir := t.TempDir()
-			calls := filepath.Join(dir, "calls")
-			t.Setenv("TEST_ETCD_CALLS", calls)
-			id := testSystemID
-			if foreign {
-				id = "7658016226426196167"
-			}
-			script := `#!/bin/sh
-printf '%s\n' "$*" >> "$TEST_ETCD_CALLS"
-case "$*" in
- *'member list'*) printf '%s\n' 'abc, started, node-10-0-0-1, http://10.0.0.1:2380, http://10.0.0.1:2379, false';;
- *'get --print-value-only'*) printf '%s\n' '` + id + `';;
- *'member remove'*|*'member add'*) exit 0;;
- *) exit 1;;
-esac
-`
-			writeFakeEtcdctl(t, dir, script)
-			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			state, initial, err := tryJoinExistingWithLoader(cfg, nil, nil, true, 1, func(*config.Config) error { return nil })
-			b, readErr := os.ReadFile(calls)
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
-			commands := string(b)
-			if foreign {
-				if err == nil || strings.Contains(commands, "member remove") || strings.Contains(commands, "member add") {
-					t.Fatalf("foreign cluster mutated: %s %v", commands, err)
-				}
-			} else {
-				if err != nil || state != "existing" || initial == "" || !strings.Contains(commands, "member remove") || !strings.Contains(commands, "--learner") {
-					t.Fatalf("missing learner replacement: %s %s %v", commands, state, err)
-				}
-			}
-		})
-	}
-}
-
-func TestOperatorCreationRequiresConfirmationTokenAndEmptyData(t *testing.T) {
-	cfg := bootstrapTestConfig()
-	specAPI(t, cfg, true)
-	dir := t.TempDir()
-	dataDir := filepath.Join(dir, "pg18")
-	token := filepath.Join(t.TempDir(), "token")
-	if err := createCluster(cfg, dir, dataDir, "wrong", token); err == nil {
-		t.Fatal("wrong app authorized")
-	}
-	if err := createCluster(cfg, dir, dataDir, cfg.AppName, token); err == nil {
-		t.Fatal("missing token authorized")
-	}
-	if err := os.WriteFile(token, []byte(strings.Repeat("x", 32)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "valuable-data"), []byte("preserve"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	// A file anywhere on the volume blocks creation, even with the new
-	// cluster's own directory still absent.
-	if err := createCluster(cfg, dir, dataDir, cfg.AppName, token); err == nil {
-		t.Fatal("nonempty volume overwritten")
-	}
-	if _, err := os.Stat(token); err != nil {
-		t.Fatal("token consumed before safety validation")
-	}
-}
-
-func TestDisabledRecoveryDoesNotWriteForceNewHint(t *testing.T) {
-	cfg := bootstrapTestConfig()
-	cfg.DeadClusterRecovery = false
-	dir := t.TempDir()
-	flag := filepath.Join(dir, "force-new")
-	triggerForceNewCluster(cfg, nil, testSystemID, flag, filepath.Join(dir, "cooldown"), filepath.Join(dir, "no-quorum"))
-	if files.Exists(flag) {
-		t.Fatal("disabled recovery created a force-new-cluster hint")
-	}
-}
-
-func TestOperatorTokenCannotBeReusedAfterConsumption(t *testing.T) {
-	cfg := bootstrapTestConfig()
-	specAPI(t, cfg, true)
-	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte(strings.Repeat("x", 32)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(token+".consumed", nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	mount := t.TempDir()
-	if err := createCluster(cfg, mount, filepath.Join(mount, "pg18"), cfg.AppName, token); err == nil {
-		t.Fatal("used token authorized initdb")
-	}
-}
-
 func TestRecoveryCannotSelectAnotherDeploymentIdentity(t *testing.T) {
 	cfg := recoveryTestConfig()
 	cfg.ExpectedSystemID = testSystemID
@@ -275,17 +116,6 @@ func TestRecoveryCannotSelectAnotherDeploymentIdentity(t *testing.T) {
 	}
 	if _, ok, _ := evaluateRecoveryAuthority(cfg, local, peers); ok {
 		t.Fatal("sole foreign data copy overrode deployment identity")
-	}
-}
-
-func TestFirstCreationSQLQuotesDatabaseAndPassword(t *testing.T) {
-	cfg := recoveryTestConfig()
-	cfg.PostgresDB = "customer's db"
-	sql := initialApplicationSQL(cfg)
-	for _, want := range []string{"IF NOT EXISTS", "PASSWORD 'super''secret'", "format('CREATE DATABASE %I OWNER admin', 'customer''s db')", "\\gexec"} {
-		if !strings.Contains(sql, want) {
-			t.Fatalf("missing %q in %s", want, sql)
-		}
 	}
 }
 

@@ -9,8 +9,6 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 )
 
-const upgradedSystemID = "7658016226426199999"
-
 func writeHistory(t *testing.T, dir string, h clusterHistory) {
 	t.Helper()
 	b, err := json.Marshal(h)
