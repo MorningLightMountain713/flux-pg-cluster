@@ -9,7 +9,6 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
@@ -31,11 +30,6 @@ import (
 // layoutLeaseStale is how old a lease may be before another member takes it:
 // its holder died and did not come back to clear it.
 const layoutLeaseStale = 30 * time.Minute
-
-// rootLayout reports whether this member's cluster is at the volume's root.
-func rootLayout() bool {
-	return pgDataDir() == paths.PostgresMount && files.Exists(filepath.Join(paths.PostgresMount, "PG_VERSION"))
-}
 
 type layoutAction string
 

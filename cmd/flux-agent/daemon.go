@@ -2,14 +2,9 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"encoding/json"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -56,18 +51,6 @@ func runDaemon(args []string) {
 	}
 }
 
-func envIntOr(key string, def int) int {
-	v := os.Getenv(key)
-	if v == "" {
-		return def
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil {
-		return def
-	}
-	return n
-}
-
 // pickHealthyEtcdEndpoint tries local then external endpoint via the /health
 // HTTP endpoint (200 or 503 both mean the process is up). Returns the first
 // reachable endpoint or empty string.
@@ -78,53 +61,6 @@ func pickHealthyEtcdEndpoint(cfg *config.Config, local, external string) string 
 		}
 	}
 	return ""
-}
-
-func etcdHealthReachable(endpoint string, cfg *config.Config) bool {
-	// Append /health to the endpoint as-is; the port is already correct
-	// (EtcdClientPort for local, HostEtcdClientPort for external peers).
-	url := strings.TrimRight(endpoint, "/") + "/health"
-
-	code, err := httpStatus(url, etcdClientTLS(cfg), 5*time.Second)
-	if err != nil {
-		return false
-	}
-	return code == 200 || code == 503
-}
-
-// etcdClientTLS is the TLS configuration for this member's requests to etcd.
-func etcdClientTLS(cfg *config.Config) *tls.Config {
-	tlsCfg := &tls.Config{InsecureSkipVerify: true} //nolint:gosec
-	if cfg.SSLEnabled {
-		// etcd has --client-cert-auth; we must present a client certificate or
-		// the TLS handshake will be rejected (making the process look "down").
-		if cert, err := tls.LoadX509KeyPair(
-			paths.EtcdClientCert,
-			paths.EtcdClientKey,
-		); err == nil {
-			tlsCfg.Certificates = []tls.Certificate{cert}
-		}
-	}
-	return tlsCfg
-}
-
-// httpStatus does a minimal GET and returns HTTP status code.
-func httpStatus(url string, tlsCfg *tls.Config, timeout time.Duration) (int, error) {
-	tr := &http.Transport{TLSClientConfig: tlsCfg, TLSHandshakeTimeout: 2 * time.Second}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: timeout}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode, nil
 }
 
 // updateStateTracker reads/writes the stability tracker file and returns
@@ -217,132 +153,6 @@ func triggerForceNewCluster(cfg *config.Config, sslOpts []string, systemID, flag
 		cancel()
 	}
 	pkglog.Infof("quorum recovery complete — new nodes can now join")
-}
-
-// mergePatroniRecoveryConfig repairs settings that are otherwise applied only
-// by Patroni's first bootstrap. A physical restore preserves PGDATA but may be
-// paired with an older or incomplete DCS snapshot, so these invariants must be
-// continuously reconciled.
-//
-// The settings a cluster has one value of are the spec's (cluster_settings.go).
-// specs is how the members' compare: where they differ nothing is written, and
-// what an earlier image left to the cluster's creation needs every member's
-// agreement.
-func mergePatroniRecoveryConfig(raw string, cfg *config.Config, specs agreement) (string, bool, error) {
-	root := map[string]interface{}{}
-	if strings.TrimSpace(raw) != "" {
-		if err := json.Unmarshal([]byte(raw), &root); err != nil {
-			return "", false, fmt.Errorf("decode Patroni DCS config: %w", err)
-		}
-	}
-	before, err := json.Marshal(root)
-	if err != nil {
-		return "", false, fmt.Errorf("encode original Patroni DCS config: %w", err)
-	}
-
-	setDefault := func(key string, value interface{}) {
-		if _, ok := root[key]; !ok {
-			root[key] = value
-		}
-	}
-	set := func(key string, value interface{}) { root[key] = value }
-	agreed, undisputed := setDefault, setDefault
-	if specs == specsAgree {
-		agreed = set
-	}
-	if specs != specsDiffer {
-		undisputed = set
-	}
-	timers := agreed
-	if problem := timersProblem(cfg); problem != "" {
-		pkglog.Warnf("the spec's Patroni timers are not applied: %s", problem)
-		timers = setDefault
-	}
-	timers("ttl", cfg.PatroniTTL)
-	timers("loop_wait", cfg.PatroniLoopWait)
-	timers("retry_timeout", cfg.PatroniRetryTimeout)
-	// Patroni requires loop_wait + 2*retry_timeout <= ttl and otherwise cuts
-	// loop_wait to 1 s; timers that break the rule take the spec's.
-	if !patroniTimersValid(root["ttl"], root["loop_wait"], root["retry_timeout"]) && timersProblem(cfg) == "" {
-		root["ttl"], root["loop_wait"], root["retry_timeout"] = cfg.PatroniTTL, cfg.PatroniLoopWait, cfg.PatroniRetryTimeout
-	}
-	agreed("maximum_lag_on_failover", cfg.PatroniMaxLag)
-	agreed("failsafe_mode", cfg.PatroniFailsafeMode)
-	agreed("primary_stop_timeout", cfg.PatroniMasterStopTimeout)
-	// A cluster created under another replication mode, or by an earlier image,
-	// is moved to the spec's by the first member that runs it.
-	undisputed("synchronous_mode", cfg.PatroniSynchronousModeValue())
-	undisputed("synchronous_mode_strict", cfg.PatroniSynchronousModeStrict)
-	undisputed("synchronous_node_count", synchronousNodeCount(cfg))
-	// How long a crash recovery may run before failover.
-	undisputed("primary_start_timeout", cfg.PatroniMasterStartTimeout)
-
-	postgresql, ok := root["postgresql"].(map[string]interface{})
-	if !ok {
-		postgresql = map[string]interface{}{}
-		root["postgresql"] = postgresql
-	}
-	postgresql["use_pg_rewind"] = true
-	if _, ok := postgresql["use_slots"]; !ok || specs != specsDiffer {
-		postgresql["use_slots"] = cfg.PatroniUseSlots
-	}
-	params, ok := postgresql["parameters"].(map[string]interface{})
-	if !ok {
-		params = map[string]interface{}{}
-		postgresql["parameters"] = params
-	}
-	if _, ok := params["wal_keep_size"]; !ok {
-		params["wal_keep_size"] = "1GB"
-	}
-	if _, ok := params["max_slot_wal_keep_size"]; !ok {
-		params["max_slot_wal_keep_size"] = "2GB"
-	}
-	if _, ok := params["archive_mode"]; !ok {
-		params["archive_mode"] = "always"
-	}
-	if _, ok := params["archive_command"]; !ok {
-		params["archive_command"] = "/app/flux-agent wal-archive %p %f"
-	}
-	if _, ok := params["password_encryption"]; !ok {
-		params["password_encryption"] = passwordEncryption
-	}
-	if existing := hbaOf(root); lacksRules(existing, cfg.SSLEnabled) {
-		postgresql["pg_hba"] = placeRules(existing, initialRules(cfg, pgDataDir()))
-	}
-
-	encoded, err := json.Marshal(root)
-	if err != nil {
-		return "", false, fmt.Errorf("encode Patroni DCS config: %w", err)
-	}
-	if string(before) == string(encoded) {
-		return raw, false, nil
-	}
-	return string(encoded), true, nil
-}
-
-func reconcilePatroniDCSConfig(cfg *config.Config, ec patroniConfigStore, specs agreement) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	written, err := updatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
-		if strings.TrimSpace(raw) == "" {
-			// Patroni writes /config from its bootstrap and dynamic settings; one
-			// built here would carry no PostgreSQL parameters, and Patroni would
-			// apply its defaults to every member.
-			return "", false, nil
-		}
-		merged, changed, err := mergePatroniRecoveryConfig(raw, cfg, specs)
-		if err != nil {
-			return "", false, fmt.Errorf("Patroni DCS recovery reconciliation blocked: %w", err)
-		}
-		return merged, changed, nil
-	})
-	if err != nil {
-		pkglog.Warnf("reconcile Patroni DCS config: %v", err)
-		return
-	}
-	if written {
-		pkglog.Infof("reconciled Patroni's configuration with the spec")
-	}
 }
 
 // reconcilePostgresCredentials runs once per container lifetime, and only on
@@ -442,47 +252,6 @@ func checkPatroniSystemID(cfg *config.Config, ec *etcdmgr.Client) {
 	// legacy ALLOW_PG_DATA_WIPE flag authorizes deleting a different database.
 }
 
-// readLocalPGControlData reads durable PostgreSQL identity and recovery
-// progress, and the binaries of its version, without starting PostgreSQL. This remains available while etcd and
-// Patroni are down during control-plane recovery.
-func readLocalPGControlData() (control pg.Control, binDir string, err error) {
-	binDir, err = discoverPostgresBinDir()
-	if err != nil {
-		return control, "", err
-	}
-	control, err = pg.ReadControl(binDir, pgDataDir())
-	if err != nil {
-		return control, "", err
-	}
-	if control.SystemID == "" {
-		return control, "", fmt.Errorf("system identifier not found in pg_controldata output")
-	}
-	return control, binDir, nil
-}
-
-// readLocalPGSystemID reads the PostgreSQL system identifier from pg_controldata.
-func readLocalPGSystemID() (string, error) {
-	control, _, err := readLocalPGControlData()
-	if err != nil {
-		return "", err
-	}
-	return control.SystemID, nil
-}
-
-func membersIPs(members []etcdmgr.Member, clientPort int) []string {
-	var out []string
-	for _, m := range members {
-		if m.ClientURLs == "" {
-			continue
-		}
-		ip := extractHostFromURL(m.ClientURLs)
-		if ip != "" {
-			out = append(out, ip)
-		}
-	}
-	return out
-}
-
 func (c *cycle) handleEtcdUnreachable() {
 	count := 0
 	if data, err := os.ReadFile(c.marks.Unavailable); err == nil {
@@ -565,24 +334,6 @@ func (c *cycle) handleEtcdUnreachable() {
 	}
 }
 
-const etcdRestartCooldownSecs = 90
-
-func etcdRestartCooldownExpired() bool {
-	data, err := os.ReadFile(paths.EtcdLastRestart)
-	if err != nil {
-		return true
-	}
-	t, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-	if err != nil {
-		return true
-	}
-	return time.Now().Unix()-t > etcdRestartCooldownSecs
-}
-
-func markEtcdRestart() {
-	_ = os.WriteFile(paths.EtcdLastRestart, []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o644)
-}
-
 // updateClusterEnv keeps /etc/cluster_env and patroni.yml in sync with the
 // desired IPs so a Patroni restart picks up the right hosts.
 func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
@@ -629,134 +380,5 @@ func recordVoters(cfg *config.Config, members []etcdmgr.Member) {
 	if reload {
 		updatePatroniYAMLMembers(paths.PatroniConfig, hosts,
 			patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts))
-	}
-}
-
-// presentMembers are the members a majority is counted of: etcd's voters, or
-// every remembered one until the agent has seen etcd with write quorum.
-func presentMembers(cfg *config.Config) []string {
-	if voters := config.List(cfg.EtcdVoters); len(voters) > 0 {
-		return voters
-	}
-	return candidateIPs(cfg)
-}
-
-// voterIPs are the addresses of the started voting members: a learner serves
-// neither linearizable reads nor leases.
-func voterIPs(members []etcdmgr.Member) []string {
-	var ips []string
-	for _, m := range members {
-		if ip := extractHostFromURL(m.ClientURLs); ip != "" && !m.IsLearner && !m.Unstarted {
-			ips = append(ips, ip)
-		}
-	}
-	sort.Strings(ips)
-	return ips
-}
-
-// patroniAPIAllowlist is the REST API allowlist: this member's agent and every
-// member in etcdHosts (comma-separated host:port), as a YAML flow sequence.
-func patroniAPIAllowlist(etcdHosts string) string {
-	seen := map[string]bool{"127.0.0.1": true}
-	quoted := []string{"'127.0.0.1'"}
-	for _, entry := range config.List(etcdHosts) {
-		host, _, err := net.SplitHostPort(entry)
-		if err != nil || net.ParseIP(host) == nil || seen[host] {
-			continue
-		}
-		seen[host] = true
-		quoted = append(quoted, "'"+host+"'")
-	}
-	return "[" + strings.Join(quoted, ", ") + "]"
-}
-
-// updatePatroniYAMLMembers rewrites Patroni's etcd hosts and REST API access
-// and has Patroni reload them.
-func updatePatroniYAMLMembers(path, hosts string, access restAccess) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	out := []string{}
-	for _, line := range strings.Split(string(data), "\n") {
-		switch {
-		case strings.HasPrefix(strings.TrimSpace(line), "hosts:"):
-			out = append(out, "  hosts: "+hosts)
-		case strings.HasPrefix(strings.TrimSpace(line), "allowlist:"):
-			out = append(out, "  allowlist: "+access.Allowlist)
-		case strings.HasPrefix(strings.TrimSpace(line), "allowlist_include_members:"):
-			out = append(out, "  allowlist_include_members: "+access.IncludeMembers)
-		case strings.HasPrefix(strings.TrimSpace(line), "verify_client:"):
-			out = append(out, "  verify_client: "+access.VerifyClient)
-		default:
-			out = append(out, line)
-		}
-	}
-	_ = os.WriteFile(path, []byte(strings.Join(out, "\n")), 0o644)
-	reloadPatroni()
-}
-
-// reloadPatroni has supervisord signal Patroni to reload its configuration.
-func reloadPatroni() {
-	proc.Signal("HUP", proc.Patroni)
-}
-
-// patroniTimersValid reports whether ttl, loop_wait and retry_timeout (JSON
-// numbers or ints) keep Patroni's rule loop_wait + 2*retry_timeout <= ttl.
-func patroniTimersValid(ttl, loopWait, retryTimeout any) bool {
-	num := func(v any) (float64, bool) {
-		switch n := v.(type) {
-		case int:
-			return float64(n), true
-		case float64:
-			return n, true
-		}
-		return 0, false
-	}
-	t, ok1 := num(ttl)
-	l, ok2 := num(loopWait)
-	r, ok3 := num(retryTimeout)
-	return ok1 && ok2 && ok3 && l+2*r <= t
-}
-
-// applyDCSConfigThroughPeers reconciles Patroni's DCS config through the
-// other members' etcd as this member starts, before its own etcd and Patroni
-// run. Members already running then take the spec's replication mode within
-// a loop: the first member of a release rolled onto an asynchronous cluster
-// moves every member to quorum commit, so no member still running the earlier
-// release acknowledges a write no replica holds while the rest are replaced.
-func applyDCSConfigThroughPeers(cfg *config.Config) {
-	for _, hostPort := range config.List(cfg.EtcdHosts) {
-		host, _, err := net.SplitHostPort(hostPort)
-		if err != nil || host == cfg.MyIP {
-			continue
-		}
-		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), hostPort), member.EtcdTLS(cfg))
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		specs, err := memberSpecs(ctx, cfg, ec)
-		if err != nil {
-			cancel()
-			pkglog.Warnf("the members' settings through %s: %v", hostPort, err)
-			continue
-		}
-		if specs == specsAgree {
-			specs = specsUnknown // this member has not advertised its own: the others' reconcile decides
-		}
-		written, err := updatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
-			if strings.TrimSpace(raw) == "" {
-				return "", false, nil // no cluster config yet: Patroni writes it at bootstrap
-			}
-			return mergePatroniRecoveryConfig(raw, cfg, specs)
-		})
-		cancel()
-		if err != nil {
-			pkglog.Warnf("Patroni DCS config through %s: %v", hostPort, err)
-			continue
-		}
-		if !written {
-			return
-		}
-		pkglog.Infof("applied this release's Patroni DCS config through %s", hostPort)
-		return
 	}
 }

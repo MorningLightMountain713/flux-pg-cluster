@@ -85,44 +85,6 @@ func serveProxy(ctx context.Context, listener net.Listener, cfg *config.Config, 
 	}
 }
 
-// patroniProbeTarget returns the host and port to use when polling Patroni.
-func patroniProbeTarget(cfg *config.Config, ip string) (host string, port int) {
-	host = ip
-	port = cfg.HostPatroniAPIPort
-	if cfg.MyIP != "" && ip == cfg.MyIP {
-		host = "127.0.0.1"
-		port = cfg.PatroniAPIPort
-	}
-	return host, port
-}
-
-// candidateIPs derives the list of candidate node IPs from ETCD_HOSTS.
-// Format: "IP:PORT,IP:PORT" — we split and strip ports.
-func candidateIPs(cfg *config.Config) []string {
-	hosts := cfg.EtcdHosts
-	if hosts == "" {
-		return nil
-	}
-	var ips []string
-	for _, h := range config.List(hosts) {
-		if i := indexByte(h, ':'); i > 0 {
-			ips = append(ips, h[:i])
-		} else if h != "" {
-			ips = append(ips, h)
-		}
-	}
-	return ips
-}
-
-func indexByte(s string, b byte) int {
-	for i := 0; i < len(s); i++ {
-		if s[i] == b {
-			return i
-		}
-	}
-	return -1
-}
-
 // handleProxyConn dials the current primary and bidirectionally copies bytes.
 // When the primary is this node, dial via localhost and the container Postgres
 // port to avoid hairpin NAT failures on the public IP.

@@ -346,39 +346,6 @@ func mayEvaluateBootstrap(isDeterministicCandidate, mayFormAroundData, hasPGData
 	return isDeterministicCandidate || (mayFormAroundData && hasPGData)
 }
 
-// otherIPsFromInitialCluster parses "name=URL,name=URL" and returns the IPs of
-// members whose name is NOT myName.
-func otherIPsFromInitialCluster(initial, myName string) []string {
-	var out []string
-	for _, part := range strings.Split(initial, ",") {
-		part = strings.TrimSpace(part)
-		name, url, ok := strings.Cut(part, "=")
-		if !ok {
-			continue
-		}
-		if name == myName {
-			continue
-		}
-		ip := extractHostFromURL(url)
-		if ip != "" {
-			out = append(out, ip)
-		}
-	}
-	return out
-}
-
-// extractHostFromURL strips scheme:// prefix and :port suffix from a URL like
-// "https://1.2.3.4:2380".
-func extractHostFromURL(u string) string {
-	if i := strings.Index(u, "://"); i >= 0 {
-		u = u[i+3:]
-	}
-	if i := strings.LastIndex(u, ":"); i > 0 {
-		u = u[:i]
-	}
-	return u
-}
-
 // tryJoinExisting attempts to contact each known peer and register via member add.
 // Returns (state, rebuiltInitialCluster, error). joinedInitial is the new
 // ETCD_INITIAL_CLUSTER string derived from actual registered members (needed
@@ -664,19 +631,6 @@ func etcdCompactionArgs(retention string) []string {
 		"--auto-compaction-mode=periodic",
 		"--auto-compaction-retention=" + retention,
 	}
-}
-
-// maxEtcdElectionTimeoutMS is the longest election timeout etcd accepts.
-const maxEtcdElectionTimeoutMS = 50000
-
-// etcdTimers are the raft timers etcd runs with. Values etcd would refuse (not
-// positive, an election timeout under five heartbeats or over 50 s) fall back
-// to the defaults rather than stop etcd from starting.
-func etcdTimers(heartbeatMS, electionMS int) (heartbeat, election int) {
-	if heartbeatMS <= 0 || electionMS < 5*heartbeatMS || electionMS > maxEtcdElectionTimeoutMS {
-		return config.DefaultEtcdHeartbeatIntervalMS, config.DefaultEtcdElectionTimeoutMS
-	}
-	return heartbeatMS, electionMS
 }
 
 func etcdTimerArgs(heartbeatMS, electionMS int) []string {

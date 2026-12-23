@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,23 +23,6 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
-// Values are base64 JSON: the etcd transactions take no quotes.
-func encodeEtcdJSON(v any) (string, error) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(b), nil
-}
-
-func decodeEtcdJSON(raw string, v any) error {
-	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, v)
-}
-
 // reconcileMajorUpgrade advertises this member's image, then takes this
 // member's next step of a major upgrade. It reports whether an upgrade is in
 // flight, when the rest of the daemon's cycle must stand aside.
@@ -50,7 +32,7 @@ func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client, links *shared
 		pkglog.Errorf("major upgrade: %v", err)
 		return false
 	}
-	advertiseImage(cfg, ec, plan, links)
+	advertiseImage(cfg, ec, plan, links.roundTrips())
 	view, raw, err := gatherUpgradeView(cfg, ec, plan)
 	if err != nil {
 		pkglog.Warnf("major upgrade: %v", err)
@@ -67,28 +49,6 @@ func reconcileMajorUpgrade(cfg *config.Config, ec *etcdmgr.Client, links *shared
 		}
 	}
 	return upgradeActive(view.Record) || act == actBegin
-}
-
-func advertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan, links *sharedLinks) {
-	v, err := encodeEtcdJSON(memberAdvert{Version: version, Majors: availablePostgresMajors(paths.PostgresRoot),
-		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.SSLEnabled, PGClientCert: cfg.SSLEnabled,
-		LayoutConvert: true, RootLayout: rootLayout(), Links: links.roundTrips(),
-		ClusterSettings: clusterSettings(cfg)})
-	if err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := ec.SetWithTTL(ctx, keys.Image(cfg.PatroniScope, cfg.MyName), v, advertTTL(cfg)); err != nil {
-		pkglog.Warnf("advertise image: %v", err)
-	}
-}
-
-// advertTTL outlives the member's Patroni key by three agent cycles: a member
-// that stops leaves Patroni's member list before its advert expires, so a
-// member listed as running without an advert runs an image that writes none.
-func advertTTL(cfg *config.Config) int {
-	return promiseSeconds(cfg, pgDataDir(), paths.PatroniTTL) + 3*cfg.UpdateIntervalSeconds + 10
 }
 
 func gatherUpgradeView(cfg *config.Config, ec *etcdmgr.Client, plan postgresMajorPlan) (upgradeView, string, error) {
@@ -341,72 +301,6 @@ func stopReplicaAtStopLSN(cfg *config.Config, ec *etcdmgr.Client, r upgradeRecor
 		return err
 	}
 	return setAck(cfg, ec, "stopped")
-}
-
-// patroniPaused reports whether Patroni's cluster-wide pause is set in the DCS.
-func patroniPaused(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (bool, error) {
-	raw, err := ec.Get(ctx, keys.PatroniConfig(cfg.PatroniScope))
-	if err != nil {
-		return false, fmt.Errorf("read Patroni DCS config: %w", err)
-	}
-	if strings.TrimSpace(raw) == "" {
-		return false, nil
-	}
-	var root map[string]any
-	if err := json.Unmarshal([]byte(raw), &root); err != nil {
-		return false, fmt.Errorf("Patroni DCS config unreadable: %w", err)
-	}
-	return root["pause"] == true, nil
-}
-
-// standbyClusterIn reports whether a Patroni config makes its cluster a
-// standby of another.
-func standbyClusterIn(raw string) (bool, error) {
-	if strings.TrimSpace(raw) == "" {
-		return false, nil
-	}
-	var root map[string]any
-	if err := json.Unmarshal([]byte(raw), &root); err != nil {
-		return false, fmt.Errorf("Patroni DCS config unreadable: %w", err)
-	}
-	_, ok := root["standby_cluster"].(map[string]any)
-	return ok, nil
-}
-
-// patroniStandbyCluster reports whether this cluster follows another: a move's
-// target until its cutover, its source after.
-func patroniStandbyCluster(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (bool, error) {
-	raw, err := ec.Get(ctx, keys.PatroniConfig(cfg.PatroniScope))
-	if err != nil {
-		return false, fmt.Errorf("read Patroni DCS config: %w", err)
-	}
-	return standbyClusterIn(raw)
-}
-
-// setPatroniPause sets or clears Patroni's cluster-wide pause: while it is
-// set no member's Patroni fails over, starts or stops PostgreSQL.
-func setPatroniPause(cfg *config.Config, ec patroniConfigStore, pause bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_, err := updatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
-		root := map[string]any{}
-		if strings.TrimSpace(raw) != "" {
-			if err := json.Unmarshal([]byte(raw), &root); err != nil {
-				return "", false, fmt.Errorf("Patroni DCS config unreadable: %w", err)
-			}
-		}
-		if (root["pause"] == true) == pause {
-			return "", false, nil
-		}
-		if pause {
-			root["pause"] = true
-		} else {
-			delete(root, "pause")
-		}
-		encoded, err := json.Marshal(root)
-		return string(encoded), err == nil, err
-	})
-	return err
 }
 
 // upgradeLeader stops the leader's Patroni, checks the new major against the

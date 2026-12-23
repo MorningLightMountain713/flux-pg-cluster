@@ -11,13 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 )
@@ -385,42 +383,6 @@ func tryGetHostInfoAppName(ctx context.Context) string {
 	return rest[:end]
 }
 
-func discoverClusterIPs(cfg *config.Config) ([]string, error) {
-	return discoverAppIPs(cfg, cfg.AppName)
-}
-
-// discoverAppIPs reads appName's member addresses from the Flux API.
-func discoverAppIPs(cfg *config.Config, appName string) ([]string, error) {
-	// Retry with backoff: at container start the Flux API container may not
-	// yet be accepting connections. Without this retry we fall back to MY_IP
-	// only, causing a 1-node etcd bootstrap that fights with co-booting peers.
-	c := fluxapi.New(cfg.FluxAPIURL)
-	var lastErr error
-	deadline := time.Now().Add(60 * time.Second)
-	delay := 1 * time.Second
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		ips, err := c.ListIPs(ctx, appName)
-		cancel()
-		if err == nil && len(ips) > 0 {
-			return ips, nil
-		}
-		lastErr = err
-		if time.Now().After(deadline) {
-			return nil, lastErr
-		}
-		pkglog.Infof("Flux API retry in %s (last error: %v)", delay, lastErr)
-		time.Sleep(delay)
-		if delay < 5*time.Second {
-			delay += 1 * time.Second
-		}
-	}
-}
-
-func nodeNameFromIP(ip string) string {
-	return "node-" + strings.ReplaceAll(ip, ".", "-")
-}
-
 func buildEtcdConfig(cfg *config.Config) {
 	ips := make([]string, len(cfg.ClusterIPs))
 	copy(ips, cfg.ClusterIPs)
@@ -441,18 +403,6 @@ func buildEtcdConfig(cfg *config.Config) {
 
 	cfg.EtcdHosts, cfg.EtcdInitialCluster = buildEtcdTopology(cfg, ips)
 	cfg.PatroniEtcdHosts = patroniEtcdHosts(cfg, ips)
-}
-
-func buildEtcdTopology(cfg *config.Config, ips []string) (string, string) {
-	var hostsParts, initialParts []string
-	for _, ip := range ips {
-		name := nodeNameFromIP(ip)
-		clientURL := fmt.Sprintf("%s:%d", ip, cfg.HostEtcdClientPort)
-		peerURL := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdPeerPort)
-		hostsParts = append(hostsParts, clientURL)
-		initialParts = append(initialParts, name+"="+peerURL)
-	}
-	return strings.Join(hostsParts, ","), strings.Join(initialParts, ",")
 }
 
 // patroniOtherEtcds is how many other members' etcds Patroni may use. Patroni
@@ -482,68 +432,6 @@ func patroniEtcdHosts(cfg *config.Config, ips []string) string {
 		hosts = append(hosts, fmt.Sprintf("%s:%d", ip, cfg.HostEtcdClientPort))
 	}
 	return strings.Join(hosts, ",")
-}
-
-// peerCAs are the CAs a member's outgoing connections trust: its own
-// cluster's, the source's while it moves, the target's once it moved away.
-func peerCAs(cfg *config.Config) []string {
-	cas := []string{paths.ClusterCerts + "/ca/ca.crt"}
-	if files.Exists(paths.SourceCerts + "/ca/ca.crt") {
-		cas = append(cas, paths.SourceCerts+"/ca/ca.crt")
-	}
-	if files.Exists(paths.TargetCerts + "/ca/ca.crt") {
-		cas = append(cas, paths.TargetCerts+"/ca/ca.crt")
-	}
-	return cas
-}
-
-// memberClientCert is what this member shows PostgreSQL servers of its own
-// cluster and of the one it moves from. A server drops a connection whose
-// certificate it cannot verify. The source knows its own CA alone, and this
-// cluster knows both (peerCAs), so a moving member shows the source's.
-func memberClientCert(cfg *config.Config) (cert, key string) {
-	dir := paths.ClusterCerts
-	if _, moving, _ := cfg.MoveSource(); moving {
-		dir = paths.SourceCerts
-	}
-	return dir + "/postgres/client.crt", dir + "/postgres/client.key"
-}
-
-// writePeerCABundle writes the CA certificates cas into out, in order.
-func writePeerCABundle(out string, cas ...string) error {
-	var bundle []byte
-	for _, ca := range cas {
-		b, err := os.ReadFile(ca)
-		if err != nil {
-			return err
-		}
-		bundle = append(bundle, b...)
-		if len(b) > 0 && b[len(b)-1] != '\n' {
-			bundle = append(bundle, '\n')
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(out, bundle, 0o644)
-}
-
-// runCertsScript derives appName's certificates into certDir.
-func runCertsScript(script string, cfg *config.Config, appName, certDir string) error {
-	cmd := exec.Command(script)
-	cmd.Env = append(os.Environ(),
-		"SSL_PASSPHRASE="+cfg.SSLPassphrase,
-		"SSL_CERT_VALIDITY_DAYS="+strconv.Itoa(cfg.SSLCertValidityDays),
-		"APP_NAME="+appName,
-		"CERT_DIR="+certDir,
-		"MY_IP="+cfg.MyIP,
-		// The members name the server certificates; only init has discovered
-		// ClusterIPs, the agent's later runs read them from ETCD_HOSTS.
-		"CLUSTER_IPS="+strings.Join(unionIPs(cfg.ClusterIPs, candidateIPs(cfg), []string{cfg.MyIP}), " "),
-	)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
 }
 
 // renderPatroniConfig reads the legacy "__VAR__" placeholder template and
@@ -587,77 +475,6 @@ func patroniThreadPoolSize(members int) int {
 		members = 1
 	}
 	return 5 + 4*(members-1)
-}
-
-func renderPatroniConfig(in, out string, cfg *config.Config, pgBinDir, dataDir string) error {
-	data, err := os.ReadFile(in)
-	if err != nil {
-		return err
-	}
-	postgresSSL := "off"
-	if cfg.SSLEnabled {
-		postgresSSL = "on"
-	}
-	hbaLines := make([]string, 0)
-	for _, rule := range initialRules(cfg, dataDir) {
-		hbaLines = append(hbaLines, "  - "+rule)
-	}
-	// With TLS on, a member's replication and superuser connections require
-	// TLS and a server certificate signed by the cluster's CA, and show one.
-	clientSSL := "      sslmode: prefer"
-	if cfg.SSLEnabled {
-		cert, key := memberClientCert(cfg)
-		clientSSL = "      sslmode: verify-ca\n      sslrootcert: " + paths.PeerCABundle + "\n      sslcert: " + cert + "\n      sslkey: " + key
-	}
-	access := patroniRESTAccess(cfg.SSLEnabled && restClientCertEnforced(), cfg.EtcdHosts)
-	standby, moveMethod, err := moveBootstrap(cfg)
-	if err != nil {
-		return err
-	}
-	replacements := map[string]string{
-		"__STANDBY_CLUSTER__":               standby,
-		"__MOVE_REPLICA_METHOD__":           moveMethod,
-		"__PG_HBA__":                        strings.Join(hbaLines, "\n"),
-		"__CLIENT_SSL__":                    clientSSL,
-		"__PATRONI_SCOPE__":                 escapeYAMLSingle(cfg.PatroniScope),
-		"__PATRONI_THREAD_POOL_SIZE__":      strconv.Itoa(patroniThreadPoolSize(len(config.List(cfg.EtcdHosts)))),
-		"__MY_NAME__":                       cfg.MyName,
-		"__MY_IP__":                         cfg.MyIP,
-		"__PATRONI_ETCD_HOSTS__":            cfg.PatroniEtcdHosts,
-		"__ETCD_PROTOCOL__":                 cfg.EtcdProtocol(),
-		"__HOST_POSTGRES_PORT__":            strconv.Itoa(cfg.HostPostgresPort),
-		"__HOST_PATRONI_API_PORT__":         strconv.Itoa(cfg.HostPatroniAPIPort),
-		"__POSTGRES_PORT__":                 strconv.Itoa(cfg.PostgresPort),
-		"__PATRONI_API_PORT__":              strconv.Itoa(cfg.PatroniAPIPort),
-		"__PATRONI_API_ALLOWLIST__":         access.Allowlist,
-		"__PATRONI_API_INCLUDE_MEMBERS__":   access.IncludeMembers,
-		"__PATRONI_API_VERIFY_CLIENT__":     access.VerifyClient,
-		"__PATRONI_CTL__":                   patroniCtlSection(cfg),
-		"__POSTGRES_DB__":                   cfg.PostgresDB,
-		"__POSTGRES_SUPERUSER_PASSWORD__":   escapeYAMLSingle(cfg.PostgresSuperuserPassword),
-		"__POSTGRES_REPLICATION_PASSWORD__": escapeYAMLSingle(cfg.PostgresReplicationPassword),
-		"__SSL_ENABLED__":                   postgresSSL,
-		"__SYNCHRONOUS_MODE__":              fmt.Sprint(cfg.PatroniSynchronousModeValue()),
-		"__SYNCHRONOUS_MODE_STRICT__":       strconv.FormatBool(cfg.PatroniSynchronousModeStrict),
-		"__SYNCHRONOUS_NODE_COUNT__":        strconv.Itoa(synchronousNodeCount(cfg)),
-		"__PATRONI_FAILSAFE_MODE__":         strconv.FormatBool(cfg.PatroniFailsafeMode),
-		"__PATRONI_TTL__":                   strconv.Itoa(cfg.PatroniTTL),
-		"__PATRONI_LOOP_WAIT__":             strconv.Itoa(cfg.PatroniLoopWait),
-		"__PATRONI_RETRY_TIMEOUT__":         strconv.Itoa(cfg.PatroniRetryTimeout),
-		"__PATRONI_MAX_LAG__":               strconv.Itoa(cfg.PatroniMaxLag),
-		"__PATRONI_MASTER_START_TIMEOUT__":  strconv.Itoa(cfg.PatroniMasterStartTimeout),
-		"__PATRONI_MASTER_STOP_TIMEOUT__":   strconv.Itoa(cfg.PatroniMasterStopTimeout),
-		"__PATRONI_USE_SLOTS__":             strconv.FormatBool(cfg.PatroniUseSlots),
-		"__PATRONI_LOG_LEVEL__":             cfg.PatroniLogLevel,
-		"__POSTGRES_BIN_DIR__":              pgBinDir,
-		"__POSTGRES_DATA_DIR__":             dataDir,
-		"__LOCAL_ARCHIVE_MODE__":            localArchiveMode(dataDir),
-	}
-	s := string(data)
-	for k, v := range replacements {
-		s = strings.ReplaceAll(s, k, v)
-	}
-	return os.WriteFile(out, []byte(s), 0o644)
 }
 
 func escapeYAMLSingle(s string) string {
