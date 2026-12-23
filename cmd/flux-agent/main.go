@@ -6,6 +6,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 )
@@ -34,7 +36,19 @@ Subcommands:
 `, version)
 }
 
+// outliveClosedLog keeps a write to a closed standard output or error from
+// ending the agent. PostgreSQL runs wal-archive and wal-restore with its own
+// log as their output, and the supervisor closes that log when Patroni ends
+// while PostgreSQL stays up. Go ends a program on such a write unless the
+// program takes SIGPIPE itself, and PostgreSQL ends recovery when its
+// restore_command is ended by a signal. Programs the agent starts keep
+// SIGPIPE's default.
+func outliveClosedLog() {
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+}
+
 func main() {
+	outliveClosedLog()
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
