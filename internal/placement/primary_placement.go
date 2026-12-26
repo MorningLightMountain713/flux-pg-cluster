@@ -229,23 +229,12 @@ func ReconcilePrimaryPlacement(cfg *config.Config, ec *etcdmgr.Client, stable bo
 	if !st.Hold.observe(time.Now(), c, cfg.PrimaryPlacementWorseFor, 3*interval+time.Minute) {
 		return
 	}
-	key := keys.PrimaryPlacement(cfg.PatroniScope)
-	last, err := ec.Get(ctx, key)
-	if last = strings.TrimSpace(last); err != nil || !placementDue(last, time.Now(), cfg.PrimaryPlacementBetweenHandovers) {
+	last, err := ec.Get(ctx, keys.PrimaryPlacement(cfg.PatroniScope))
+	if err != nil || !placementDue(strings.TrimSpace(last), time.Now(), cfg.PrimaryPlacementBetweenHandovers) {
 		return
 	}
-	record := fmt.Sprintf("%s@%d", cfg.MemberName, time.Now().Unix())
-	if last == "" {
-		err = ec.CreateIfAbsent(ctx, key, record)
-	} else {
-		err = ec.CompareAndSwap(ctx, key, last, record)
-	}
-	if err != nil {
-		pkglog.Warnf("primary placement: record the hand-over: %v", err)
-		return
-	}
-	pkglog.Infof("primary placement: a commit waited %d ms here for %s and would wait at most %d ms elsewhere; handing over",
-		c.here, cfg.PrimaryPlacementWorseFor, c.there)
+	pkglog.Infof("primary placement: a commit waited %d ms here for %s and would wait at most %d ms elsewhere; "+
+		"filling the WAL segment before the hand-over", c.here, cfg.PrimaryPlacementWorseFor, c.there)
 	st.Hold = PlacementHold{}
 	// Beside the reconcile loop: filling the WAL segment takes minutes over a
 	// slow link.
@@ -268,20 +257,68 @@ func checkPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client)
 	return placementCheck{known: true, gain: gain, here: here, there: there, view: v}
 }
 
+const (
+	// confirmTries and confirmPause bound the look after the WAL segment is
+	// filled: a check that cannot tell is asked again that often, that far apart.
+	confirmTries = 24
+	confirmPause = 5 * time.Second
+)
+
+// confirmGain is the look after the WAL segment is filled: the first check
+// that can tell decides. One that cannot, for a replica that has fallen behind
+// the filling or an answer that did not come, is asked again, as in the hold:
+// the minutes spent filling are not thrown away for it.
+func confirmGain(check func() placementCheck, pause func(time.Duration), tries int) (c placementCheck, why string) {
+	for range tries {
+		if c = check(); c.known {
+			if !c.gain {
+				return c, "a commit would no longer wait enough less on every other member"
+			}
+			return c, ""
+		}
+		pause(confirmPause)
+	}
+	return c, "the cluster could not be read"
+}
+
 // handOver fills the current WAL segment, checks once more that the cluster is
-// healthy and a commit still waits longer here, and asks Patroni for a
-// switchover. The clients were weighed over the hold.
+// healthy and a commit still waits longer here, records the hand-over and asks
+// Patroni for a switchover. The clients were weighed over the hold. The record
+// is what allows one hand-over an interval, so it is written only for a
+// switchover that is asked for.
 func handOver(cfg *config.Config, ec *etcdmgr.Client) {
-	ctx, cancel := context.WithTimeout(context.Background(), segmentFillBudget+time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), segmentFillBudget+5*time.Minute)
 	defer cancel()
 	if err := fillSegment(ctx, func(q string) (string, error) { return pg.LocalQuery(cfg.PostgresPort, q) }, time.Sleep); err != nil {
 		pkglog.Warnf("primary placement: fill the WAL segment: %v; not handing over", err)
 		return
 	}
-	if c := checkPlacement(ctx, cfg, ec); !c.known || !c.gain {
-		pkglog.Infof("primary placement: no longer healthy or worse placed; not handing over")
+	c, why := confirmGain(func() placementCheck {
+		checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return checkPlacement(checkCtx, cfg, ec)
+	}, time.Sleep, confirmTries)
+	if why != "" {
+		pkglog.Infof("primary placement: not handing over: %s", why)
 		return
 	}
+	key := keys.PrimaryPlacement(cfg.PatroniScope)
+	last, err := ec.Get(ctx, key)
+	if last = strings.TrimSpace(last); err != nil || !placementDue(last, time.Now(), cfg.PrimaryPlacementBetweenHandovers) {
+		pkglog.Infof("primary placement: not handing over: another hand-over was recorded meanwhile")
+		return
+	}
+	record := fmt.Sprintf("%s@%d", cfg.MemberName, time.Now().Unix())
+	if last == "" {
+		err = ec.CreateIfAbsent(ctx, key, record)
+	} else {
+		err = ec.CompareAndSwap(ctx, key, last, record)
+	}
+	if err != nil {
+		pkglog.Warnf("primary placement: record the hand-over: %v", err)
+		return
+	}
+	pkglog.Infof("primary placement: a commit waits %d ms here and would wait at most %d ms elsewhere; handing over", c.here, c.there)
 	// Patroni answers once the new primary leads.
 	pc := patroni.NewPatient(cfg.TLSEnabled, cfg.PatroniAPIPort, time.Minute)
 	defer pc.Close()

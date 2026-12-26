@@ -153,6 +153,30 @@ func TestTheHold(t *testing.T) {
 	}
 }
 
+func TestTheLookAfterTheSegmentIsFilled(t *testing.T) {
+	yes, no, unknown := placementCheck{known: true, gain: true, here: 165, there: 20}, placementCheck{known: true}, placementCheck{}
+	for name, c := range map[string]struct {
+		checks []placementCheck
+		goes   bool
+		asked  int
+	}{
+		"the gain is still there":          {[]placementCheck{yes}, true, 1},
+		"the gain is gone":                 {[]placementCheck{no, yes}, false, 1},
+		"two checks cannot tell, then yes": {[]placementCheck{unknown, unknown, yes}, true, 3},
+		"cannot tell, then gone":           {[]placementCheck{unknown, no}, false, 2},
+		"never readable":                   {[]placementCheck{unknown}, false, 4},
+	} {
+		asked, pauses := 0, 0
+		got, why := confirmGain(func() placementCheck {
+			asked++
+			return c.checks[min(asked, len(c.checks))-1]
+		}, func(time.Duration) { pauses++ }, 4)
+		if (why == "") != c.goes || asked != c.asked || (c.goes && !got.gain) {
+			t.Errorf("%s: goes %v (%q) after %d checks, want %v after %d", name, why == "", why, asked, c.goes, c.asked)
+		}
+	}
+}
+
 // walSegment is a primary's current segment and its slowest replica, moved by fillSegment's queries.
 type walSegment struct {
 	at, flushed, size int64
