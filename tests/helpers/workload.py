@@ -12,6 +12,7 @@ Every timestamp is ``time.time()`` on the runner, the clock the timeline uses.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import threading
 import time
 from dataclasses import dataclass, field
@@ -44,7 +45,7 @@ def dsn(hosts: Iterable[str], port: int, password: str, *, dbname: str = "postgr
 
 
 def ensure_table(conninfo: str) -> None:
-    with psycopg2.connect(conninfo) as conn:
+    with closing(psycopg2.connect(conninfo)) as conn:
         conn.autocommit = True
         with conn.cursor() as cur:
             cur.execute(
@@ -139,7 +140,7 @@ class Workload:
             writer.join(timeout=30)
 
     def analyse(self, conninfo: str) -> dict[str, WriterResult]:
-        with psycopg2.connect(conninfo) as conn:
+        with closing(psycopg2.connect(conninfo)) as conn:
             with conn.cursor() as cur:
                 cur.execute(f"SELECT writer, seq FROM {TABLE}")
                 present: dict[str, set[int]] = {}

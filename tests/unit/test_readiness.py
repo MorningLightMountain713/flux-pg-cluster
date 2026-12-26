@@ -27,9 +27,13 @@ class Cursor:
 class Connection:
     def __init__(self, writable):
         self.writable = writable
+        self.closed = False
 
     def cursor(self):
         return nullcontext(Cursor(self.writable))
+
+    def close(self):
+        self.closed = True
 
 
 @pytest.mark.parametrize("writable,live_count,healthy", [(True, 3, True), (False, 3, False), (True, 1, False)])
@@ -46,7 +50,8 @@ def test_readiness_requires_writable_primary_and_direct_live_members(monkeypatch
         {"state": "running", "patroni": {"name": names[nodes.index(node)]}}
         if nodes.index(node) < live_count else None
     ))
-    monkeypatch.setattr(helpers.psycopg2, "connect", lambda **kwargs: nullcontext(Connection(writable)))
+    opened = []
+    monkeypatch.setattr(helpers.psycopg2, "connect", lambda **kwargs: opened.append(Connection(writable)) or opened[-1])
     # A cluster whose replication mode lets it fail over; that check reads etcd in the containers.
     monkeypatch.setattr(manager, "_failover_ready", lambda: True)
     now = [0]
@@ -57,6 +62,8 @@ def test_readiness_requires_writable_primary_and_direct_live_members(monkeypatch
     else:
         with pytest.raises(TimeoutError):
             manager.wait_for_healthy(timeout=1)
+    # A connection left open is a client beside the primary to the agent.
+    assert opened and all(connection.closed for connection in opened)
 
 
 @pytest.fixture

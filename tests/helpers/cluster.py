@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import re
@@ -217,7 +218,7 @@ class ClusterManager:
                     # this check, exec_sql would target the dead cached leader.
                     leader_ip = leader_name.replace("node-", "").replace("-", ".")
                     try:
-                        with psycopg2.connect(
+                        with closing(psycopg2.connect(
                             host=leader_ip,
                             port=5432,
                             dbname="postgres",
@@ -225,7 +226,7 @@ class ClusterManager:
                             password="supersecretpassword",
                             connect_timeout=5,
                             sslmode="require",
-                        ) as conn:
+                        )) as conn:
                             conn.autocommit = True
                             with conn.cursor() as cur:
                                 cur.execute("SELECT pg_is_in_recovery(), current_setting('transaction_read_only')")
@@ -513,7 +514,7 @@ class ClusterManager:
 
             leader_ip = leader_name.replace("node-", "").replace("-", ".")
             try:
-                with psycopg2.connect(
+                with closing(psycopg2.connect(
                     host=leader_ip,
                     port=5432,
                     dbname=dbname,
@@ -521,7 +522,7 @@ class ClusterManager:
                     password="supersecretpassword",
                     connect_timeout=10,
                     sslmode="require",
-                ) as connection:
+                )) as connection:
                     connection.autocommit = True
                     with connection.cursor() as cursor:
                         cursor.execute(query)

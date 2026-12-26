@@ -10,6 +10,7 @@ serial order explains, and so on.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import itertools
 import os
 import random
@@ -31,7 +32,7 @@ def build_elle_image() -> None:
 
 
 def ensure_table(conninfo: str) -> None:
-    with psycopg2.connect(conninfo) as conn:
+    with closing(psycopg2.connect(conninfo)) as conn:
         conn.autocommit = True
         with conn.cursor() as cur:
             cur.execute(f"CREATE TABLE IF NOT EXISTS {TABLE} (k int PRIMARY KEY, v int[] NOT NULL DEFAULT '{{}}')")
