@@ -320,7 +320,7 @@ class ClusterManager:
 
     def retire_fenced_nodes(self, ips: list[str]) -> None:
         """Operator action: caller has stopped/fenced every listed node."""
-        addition = "\nRETIRED_CLUSTER_IPS='" + ",".join(ips) + "'\n"
+        addition = "\nFENCED_FORMER_MEMBER_ADDRESSES='" + ",".join(ips) + "'\n"
         script = (
             "from pathlib import Path; p=Path('/etc/cluster_env'); "
             "p.write_text(p.read_text()+" + repr(addition) + ")"
