@@ -150,6 +150,7 @@ Key Points:
   - Add these ports to the `Cont. Ports` field: `[5432,5433,8008,2379,2380]`.
   - Using the `Ports` field, map those ports to new ones, for example: `[15432,15433,18008,12379,12380]`.
   - For the `Domains` field, add this: `["","","","",""]`.
+  - Turn `Static IP` on. A member is known by its node's address: a node whose address changes holds a different member, which copies the whole database again. A node with a fixed address also holds back, for up to an hour, an app that did not ask for one.
   - Use the following sample to set the environment variables for the PostgreSQL component:
 
    ```json
