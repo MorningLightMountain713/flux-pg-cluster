@@ -2,6 +2,7 @@ package etcdboot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,9 +36,9 @@ func RunInit(args []string) {
 
 	cfg := config.FromEnv()
 	initSettingNames()
-	initAppName(cfg)
+	node := initAppName(cfg)
 	initRefuseUnsafeSpec(cfg)
-	initMembers(cfg)
+	initMembers(cfg, node)
 	initClusterSettings(cfg)
 	if cfg.TLSEnabled {
 		initCertificates(cfg)
@@ -95,22 +96,24 @@ func initVolume() {
 // Otherwise Flux's hostinfo is asked until it answers: its service may not be
 // up when the container starts, and one failed look would put the fallback
 // name into the cluster environment, where the members' identity signatures
-// would then disagree.
-func initAppName(cfg *config.Config) {
+// would then disagree. It returns hostinfo's answer, empty where it was not
+// asked or did not answer.
+func initAppName(cfg *config.Config) hostInfo {
 	if explicitAppName := config.GivenAppName(); explicitAppName != "" {
 		cfg.AppName = explicitAppName
 		pkglog.Infof("APP_NAME from environment: %s", cfg.AppName)
-	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		appName := discoverHostInfoAppName(ctx, time.Second, 5*time.Second)
-		cancel()
-		if appName != "" {
-			cfg.AppName = appName
-			pkglog.Infof("APP_NAME resolved from hostinfo API: %s", appName)
-		} else {
-			pkglog.Warnf("hostinfo APP_NAME discovery timed out — using fallback: %s", cfg.AppName)
-		}
+		return hostInfo{}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	node := discoverHostInfo(ctx, time.Second, 5*time.Second)
+	cancel()
+	if node.AppName != "" {
+		cfg.AppName = node.AppName
+		pkglog.Infof("APP_NAME resolved from hostinfo API: %s", node.AppName)
+	} else {
+		pkglog.Warnf("hostinfo APP_NAME discovery timed out — using fallback: %s", cfg.AppName)
+	}
+	return node
 }
 
 // initRefuseUnsafeSpec ends the start for a spec that is not private or whose
@@ -130,9 +133,9 @@ func initRefuseUnsafeSpec(cfg *config.Config) {
 
 // initMembers finds this member's address and the cluster's members: Flux's
 // list, joined with the members the data remembers.
-func initMembers(cfg *config.Config) {
+func initMembers(cfg *config.Config, node hostInfo) {
 	pkglog.Section("IP DISCOVERY")
-	memberAddress, err := discoverMemberAddress(cfg)
+	memberAddress, err := discoverMemberAddress(node)
 	if err != nil {
 		pkglog.Fatalf("could not discover MEMBER_ADDRESS: %v", err)
 	}
@@ -285,37 +288,59 @@ func initDirectories() {
 	}
 }
 
-// discoverMemberAddress is this member's address: MEMBER_ADDRESS when the deployment sets it
-// (the test harness gives each member its container address), otherwise the
-// public address external echo services report.
-func discoverMemberAddress(cfg *config.Config) (string, error) {
+// memberAddressEchoes are services on the internet that answer a caller with
+// the address its request came from.
+var memberAddressEchoes = []string{"http://ifconfig.me", "http://ipinfo.io/ip"}
+
+// hostInfoAddressWait is how long Flux's hostinfo is asked for the address
+// alone, where the app's name was given and hostinfo not yet asked.
+var hostInfoAddressWait = 20 * time.Second
+
+// discoverMemberAddress is this member's address. MEMBER_ADDRESS decides where
+// the deployment sets it. On Flux it is the address the node is listed at,
+// which Flux's hostinfo gives and the member list holds: node is hostinfo's
+// answer when it was asked for the app's name. The address a request to the
+// internet leaves from can be another one (a second uplink, an outbound VPN),
+// so an echo service is asked only where hostinfo does not answer, a
+// deployment outside Flux; last comes the first interface's address.
+func discoverMemberAddress(node hostInfo) (string, error) {
 	if ip := config.GivenMemberAddress(); ip != "" {
 		if net.ParseIP(ip) == nil {
 			return "", fmt.Errorf("MEMBER_ADDRESS=%q is not an address", ip)
 		}
 		return ip, nil
 	}
-	// Production: query external echo services
-	for _, url := range []string{"http://ifconfig.me", "http://ipinfo.io/ip"} {
+	if node.AppName == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), hostInfoAddressWait)
+		node = discoverHostInfo(ctx, time.Second, 5*time.Second)
+		cancel()
+	}
+	if net.ParseIP(node.IP) != nil {
+		pkglog.Infof("MEMBER_ADDRESS from Flux's hostinfo, the address the node is listed at")
+		return node.IP, nil
+	}
+	for _, url := range memberAddressEchoes {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		resp, err := http.DefaultClient.Do(req)
-		cancel()
 		if err != nil {
+			cancel()
 			continue
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 		resp.Body.Close()
+		cancel()
 		ip := strings.TrimSpace(string(body))
 		if net.ParseIP(ip) != nil {
+			pkglog.Infof("MEMBER_ADDRESS from %s: Flux's hostinfo gave none", url)
 			return ip, nil
 		}
 	}
-	// Fall back to first non-loopback
 	if ip := pickFirstNonLoopbackIP(); ip != "" {
+		pkglog.Warnf("MEMBER_ADDRESS is the first interface's: neither Flux's hostinfo nor an echo service gave one")
 		return ip, nil
 	}
-	return "", errors.New("no IP discovered (production mode)")
+	return "", errors.New("no address found: set MEMBER_ADDRESS")
 }
 
 func pickFirstNonLoopbackIP() string {
@@ -339,11 +364,21 @@ func pickFirstNonLoopbackIP() string {
 	return ""
 }
 
-// discoverHostInfoAppName retries the Flux node hostinfo API until it returns
-// an app name or the overall startup deadline expires.
-var hostInfoAppNameProbe = tryGetHostInfoAppName
+// hostInfo is what a Flux node tells an app's container about itself.
+type hostInfo struct {
+	AppName string // the app this container belongs to
+	IP      string // the address the node is listed at on the Flux network
+}
 
-func discoverHostInfoAppName(ctx context.Context, initialDelay, maxDelay time.Duration) string {
+// hostInfoURL is where FluxOS serves hostinfo to an app's containers.
+var hostInfoURL = "http://fluxnode.service:16101/hostinfo"
+
+// hostInfoProbe asks hostinfo once.
+var hostInfoProbe = tryGetHostInfo
+
+// discoverHostInfo asks Flux's hostinfo until it names the app or ctx ends:
+// its service may not be up when the container starts.
+func discoverHostInfo(ctx context.Context, initialDelay, maxDelay time.Duration) hostInfo {
 	if initialDelay <= 0 {
 		initialDelay = time.Second
 	}
@@ -353,20 +388,20 @@ func discoverHostInfoAppName(ctx context.Context, initialDelay, maxDelay time.Du
 	delay := initialDelay
 	for {
 		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		appName := hostInfoAppNameProbe(probeCtx)
+		node := hostInfoProbe(probeCtx)
 		cancel()
-		if appName != "" {
-			return appName
+		if node.AppName != "" {
+			return node
 		}
 
-		pkglog.Infof("Flux hostinfo APP_NAME unavailable; retrying in %s", delay)
+		pkglog.Infof("Flux hostinfo unavailable; retrying in %s", delay)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			if !timer.Stop() {
 				<-timer.C
 			}
-			return ""
+			return hostInfo{}
 		case <-timer.C:
 		}
 		if delay < maxDelay {
@@ -378,27 +413,26 @@ func discoverHostInfoAppName(ctx context.Context, initialDelay, maxDelay time.Du
 	}
 }
 
-// tryGetHostInfoAppName performs one Flux node hostinfo request.
-func tryGetHostInfoAppName(ctx context.Context) string {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://fluxnode.service:16101/hostinfo", nil)
+// tryGetHostInfo performs one hostinfo request. An answer that is not a
+// success, as while the node does not know its address yet, is empty.
+func tryGetHostInfo(ctx context.Context) hostInfo {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, hostInfoURL, nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return ""
+		return hostInfo{}
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	// crude parse: look for "appName":"VAL"
-	s := string(body)
-	idx := strings.Index(s, `"appName":"`)
-	if idx < 0 {
-		return ""
+	var answer struct {
+		Status string `json:"status"`
+		Data   struct {
+			AppName string `json:"appName"`
+			IP      string `json:"ip"`
+		} `json:"data"`
 	}
-	rest := s[idx+len(`"appName":"`):]
-	end := strings.Index(rest, `"`)
-	if end <= 0 {
-		return ""
+	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer) != nil || answer.Status != "success" {
+		return hostInfo{}
 	}
-	return rest[:end]
+	return hostInfo{AppName: answer.Data.AppName, IP: answer.Data.IP}
 }
 
 func buildEtcdConfig(cfg *config.Config) {
