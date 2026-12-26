@@ -164,8 +164,7 @@ Key Points:
       "POSTGRES_DB=your-app-database",
       "TLS_ENABLED=true",
       "TLS_CA_SECRET=your-ssl-passphrase",
-      "CREATE_CLUSTER_WHEN_EMPTY=true",
-      "ALLOW_PG_DATA_WIPE=false"
+      "CREATE_CLUSTER_WHEN_EMPTY=true"
    ]
    ```
 
