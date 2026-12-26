@@ -34,6 +34,15 @@ func cluster(me string, links map[[2]string]int) primaryView {
 	return v
 }
 
+// betterPlaced is one view's verdict: the commit gain, and clients that do not keep the primary.
+func (v primaryView) betterPlaced() (better bool, here, there int) {
+	gain, here, there := v.commitGain()
+	if !gain || v.clientsKeep() != "" {
+		return false, here, 0
+	}
+	return true, here, there
+}
+
 func overseas(me string) primaryView {
 	return cluster(me, map[[2]string]int{{"a", "b"}: 20, {"a", "c"}: 165, {"b", "c"}: 180})
 }
@@ -97,19 +106,38 @@ func TestWhatDoesNotKeepAPrimary(t *testing.T) {
 func TestTheHold(t *testing.T) {
 	const hold, gap = time.Hour, 4 * time.Minute
 	start := time.Unix(1_800_000_000, 0)
-	yes, no, unknown := placementCheck{true, true, 165, 20}, placementCheck{known: true}, placementCheck{}
+	with := func(clients map[string]int) placementCheck {
+		v := overseas("c")
+		v.Clients = clients
+		return placementCheck{known: true, gain: true, here: 165, there: 20, view: v}
+	}
+	yes, no, unknown := with(nil), placementCheck{known: true}, placementCheck{}
+	// One client beside the primary and one near the others, the second there with a third or without.
+	thin, full := with(map[string]int{"c": 1, "a": 1}), with(map[string]int{"c": 1, "a": 2})
+	if thin.view.clientsKeep() == "" || full.view.clientsKeep() != "" {
+		t.Fatal("the two client checks do not differ: the cases below prove nothing")
+	}
+	pick := func(first bool, a, b placementCheck) placementCheck {
+		if first {
+			return a
+		}
+		return b
+	}
 	for name, c := range map[string]struct {
 		at   func(minute int) placementCheck
 		want int
 	}{
 		"always":                      {func(int) placementCheck { return yes }, 60},
 		"never":                       {func(int) placementCheck { return no }, -1},
-		"one check against":           {func(m int) placementCheck { return map[bool]placementCheck{true: no, false: yes}[m == 30] }, 91},
-		"every fourth could not tell": {func(m int) placementCheck { return map[bool]placementCheck{true: unknown, false: yes}[m%4 == 3] }, 60},
-		"not due on one that can't":   {func(m int) placementCheck { return map[bool]placementCheck{true: unknown, false: yes}[m == 60] }, 61},
+		"one check without the gain":  {func(m int) placementCheck { return pick(m == 30, no, yes) }, 91},
+		"every fourth could not tell": {func(m int) placementCheck { return pick(m%4 == 3, unknown, yes) }, 60},
+		"not due on one that can't":   {func(m int) placementCheck { return pick(m == 60, unknown, yes) }, 61},
 		"ten minutes without an answer": {func(m int) placementCheck {
-			return map[bool]placementCheck{true: unknown, false: yes}[m >= 30 && m < 40]
+			return pick(m >= 30 && m < 40, unknown, yes)
 		}, 100},
+		"a client there at every second check":  {func(m int) placementCheck { return pick(m%2 == 0, thin, full) }, 60},
+		"that client there at one check in ten": {func(m int) placementCheck { return pick(m%10 == 0, full, thin) }, -1},
+		"its clients here, then gone":           {func(m int) placementCheck { return pick(m <= 60, thin, yes) }, 121},
 	} {
 		var h PlacementHold
 		got := -1
@@ -200,8 +228,8 @@ func TestNoisyLinksDoNotMoveThePrimaryBack(t *testing.T) {
 	for i := range 30 * 24 * 60 {
 		now := start.Add(time.Duration(i) * time.Minute)
 		v := cluster(me, map[[2]string]int{{"a", "b"}: noisy(20), {"a", "c"}: noisy(165), {"b", "c"}: noisy(180)})
-		better, here, there := v.betterPlaced()
-		if h.observe(now, placementCheck{true, better, here, there}, time.Hour, 4*time.Minute) && placementDue(last, now, 24*time.Hour) {
+		gain, here, there := v.commitGain()
+		if h.observe(now, placementCheck{known: true, gain: gain, here: here, there: there, view: v}, time.Hour, 4*time.Minute) && placementDue(last, now, 24*time.Hour) {
 			last = fmt.Sprintf("%s@%d", me, now.Unix())
 			me, h = []string{"a", "b"}[r.IntN(2)], PlacementHold{}
 			moves++

@@ -439,10 +439,14 @@ when, for an hour, every check finds that:
 
 - a commit there waits at least 50 ms more, and at least twice as long, as on
   every other member;
-- the members its clients connect through would on average not be further from
-  the new primary, and most clients come from known members;
 - every member runs this image, streams and is in the quorum, and no upgrade,
-  move, layout conversion or maintenance pause is under way.
+  move, layout conversion or maintenance pause is under way;
+
+and, over the client connections of all those checks together, the members its
+clients connect through would not be further from the new primary and most
+clients come from known members. Together, because a client that connects for
+each request is among the connections at some checks and not at others. A primary
+its clients keep starts a new hour.
 
 A check that cannot tell, because a replica is not streaming at that moment, does
 not restart the hour. Before the switchover the primary fills its current 16 MB WAL

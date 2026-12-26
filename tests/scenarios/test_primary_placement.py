@@ -5,6 +5,13 @@ clients connect beside the primary it must stay. Once the only clients come in
 through a near member's proxy, it must hand over to one of the near pair, lose
 no acknowledged write, make commits faster, and stay there.
 
+A client that connects for each statement is among the primary's connections at
+some of the agent's checks and not at others. With one steady client beside the
+far primary, and one steady client and such a writer near the others, the
+clients are nearer the others over any minute and nearer the primary at the
+checks that meet the writer between two connections: it must hand over at the
+end of its first hold.
+
 Run with --timers production and
 --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
 (the interval so short that only the rule itself can keep it from moving on).
@@ -67,6 +74,12 @@ def _commit_ms(cluster, node: str) -> float:
     times = sorted(float(t) for t in re.findall(r"Time: ([0-9.]+) ms", out))
     assert len(times) >= 11, out
     return times[len(times) // 2]
+
+
+def _stop_clients(cluster) -> None:
+    """End the clients a case of this module started in the members, and what they left."""
+    for name in BASE_NODES:
+        _sh(cluster, name, "pkill -f 'pg_slee[p].3000' ; pkill -f 'insert into placemen[t]' ; rm -f /tmp/stop /tmp/acked")
 
 
 def _off(request) -> bool:
@@ -145,6 +158,61 @@ def test_a_far_primary_hands_over_once_and_not_away_from_its_clients(request, cl
         assert gap < 25, f"{gap:.0f} s without an acknowledged write"
         assert after < before - 100, f"a commit took {before:.0f} ms before and {after:.0f} ms after"
     finally:
+        _stop_clients(cluster)
         for name in BASE_NODES:
-            _sh(cluster, name, "touch /tmp/stop")
+            faults.heal(BASE_NODES[name].container_name)
+
+
+def _connections_from(cluster, node: str, address: str) -> int:
+    return int(_sql(cluster, node, "select count(*) from pg_stat_activity where backend_type = 'client backend' "
+                                   f"and host(client_addr) = '{address}'"))
+
+
+@pytest.mark.timeout(2700)
+def test_a_client_that_connects_per_statement_does_not_keep_a_far_primary(request, cluster, faults, pg_password):
+    if _off(request):
+        pytest.skip("PRIMARY_PLACEMENT=off")
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    far = node_for_member(cluster.get_leader())
+    near = [n for n in BASE_NODES if n != far]
+    password = f"export PGPASSWORD='{pg_password}'; "
+    try:
+        _stop_clients(cluster)
+        logged = len(_out(cluster, far, "cat /var/log/supervisor/updater.out.log"))
+        shape_topology(faults, {"a": near[0], "b": near[1], "c": far}, TOPOLOGIES["near-and-overseas"])
+        _sql(cluster, far, "create table if not exists placement (n int primary key)")
+        _sql(cluster, far, "truncate placement")
+        # A backend in pg_sleep outlives its client.
+        _sql(cluster, far, "select pg_terminate_backend(pid) from pg_stat_activity where query like '%pg_sleep(3000)%' "
+                           "and pid <> pg_backend_pid()")
+        time.sleep(2)
+        left = _sql(cluster, far, "select count(*) from pg_stat_activity where query like '%pg_sleep(3000)%' "
+                                  "and pid <> pg_backend_pid()").strip()
+        assert left == "0", f"{left} clients of an earlier case are still connected: the case proves nothing"
+        _sh(cluster, far, password + "exec psql -h 127.0.0.1 -U postgres -c 'select pg_sleep(3000)' -c x", detach=True)
+        proxied = password + "export PGHOST=127.0.0.1 PGPORT=5433 PGUSER=postgres PGCONNECT_TIMEOUT=5; "
+        _sh(cluster, near[0], proxied + "while true; do psql -c 'select pg_sleep(3000)'; sleep 1; done", detach=True)
+        _sh(cluster, near[0], proxied + "for i in $(seq 100000); do [ -e /tmp/stop ] && break; "
+            "timeout 20 psql -X -q -v ON_ERROR_STOP=1 -c \"insert into placement values ($i)\"; sleep 1; done", detach=True)
+
+        seen = set()
+        deadline = time.monotonic() + SETTLE_SECONDS + 60 + FILL_SECONDS
+        while cluster.get_leader() == member_name(BASE_NODES[far].ip):
+            assert time.monotonic() < deadline, "the far primary did not hand over"
+            try:
+                seen.add(_connections_from(cluster, far, BASE_NODES[near[0]].ip))
+            except AssertionError:  # it is shutting down for the switchover
+                pass
+            time.sleep(2)
+        assert 1 in seen and max(seen) >= 2, \
+            f"the writer was not seen both connected and between two connections ({sorted(seen)}): the case proves nothing"
+        cluster.wait_for_healthy(expected_members=3, timeout=300)
+        assert node_for_member(cluster.get_leader()) in near
+        log = _out(cluster, far, "cat /var/log/supervisor/updater.out.log")[logged:]
+        assert log.count(HANDED_OVER) == 1
+        kept = [line for line in log.splitlines() if "primary placement: this member stays primary" in line]
+        assert not kept, "the hold did not last:\n" + "\n".join(kept)
+    finally:
+        _stop_clients(cluster)
+        for name in BASE_NODES:
             faults.heal(BASE_NODES[name].container_name)

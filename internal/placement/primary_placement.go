@@ -86,28 +86,21 @@ func (v primaryView) clientRTT(on string) int {
 	return sum
 }
 
-// betterPlaced reports whether every other member would make the better
-// primary, with the commit round trips here and on the worst of them. Every
-// one, because Patroni's switchover without a named candidate, the only kind
-// that compares WAL and counts votes, may promote any that has caught up.
-func (v primaryView) betterPlaced() (better bool, here, there int) {
+// commitGain reports whether every other member would take enough off a
+// commit's wait, with the commit round trips here and on the worst of them.
+// Every one, because Patroni's switchover without a named candidate, the only
+// kind that compares WAL and counts votes, may promote any that has caught up.
+func (v primaryView) commitGain() (gain bool, here, there int) {
 	here, ok := v.commitRTT(v.Me)
 	if !ok {
 		return false, 0, 0
-	}
-	known := 0
-	for _, n := range v.Clients {
-		known += n
-	}
-	if v.Elsewhere > known {
-		return false, here, 0
 	}
 	for _, m := range v.Members {
 		if m == v.Me {
 			continue
 		}
 		rtt, ok := v.commitRTT(m)
-		if !ok || here-rtt < placementGainMS || here < placementGainFactor*rtt || v.clientRTT(m) > v.clientRTT(v.Me) {
+		if !ok || here-rtt < placementGainMS || here < placementGainFactor*rtt {
 			return false, here, 0
 		}
 		there = max(there, rtt)
@@ -115,17 +108,41 @@ func (v primaryView) betterPlaced() (better bool, here, there int) {
 	return true, here, there
 }
 
-// placementCheck is what one reconcile found.
-type placementCheck struct {
-	known       bool // the cluster was healthy and could be read
-	better      bool // every other member would be the better primary
-	here, there int  // commit round trips in ms: here, and at most elsewhere
+// clientsKeep is why the view's clients keep this primary where it is, or ""
+// when they do not: most of them come from no member, or their round trips
+// would sum to more with another member primary.
+func (v primaryView) clientsKeep() string {
+	known := 0
+	for _, n := range v.Clients {
+		known += n
+	}
+	if v.Elsewhere > known {
+		return fmt.Sprintf("%d of its client connections came from no member and %d from members", v.Elsewhere, known)
+	}
+	here := v.clientRTT(v.Me)
+	for _, m := range v.Members {
+		if there := v.clientRTT(m); m != v.Me && there > here {
+			return fmt.Sprintf("its clients' round trips sum to %d ms here and would to %d ms with %s primary", here, there, m)
+		}
+	}
+	return ""
 }
 
-// PlacementHold is how long this primary has been worse placed.
+// placementCheck is what one reconcile found.
+type placementCheck struct {
+	known       bool        // the cluster was healthy and could be read
+	gain        bool        // every other member would take enough off a commit's wait
+	here, there int         // commit round trips in ms: here, and at most elsewhere
+	view        primaryView // the links, and the clients connected at this check
+}
+
+// PlacementHold is how long a commit has waited longer on this primary, and
+// the clients its checks found in that time.
 type PlacementHold struct {
-	since time.Time
-	last  time.Time // the last check that found it so
+	since     time.Time
+	last      time.Time      // the last check that found it so
+	clients   map[string]int // client connections by member, summed over the checks
+	elsewhere int            // and those from anywhere else
 }
 
 // PlacementState is what the cycle keeps about this primary's placement.
@@ -134,17 +151,20 @@ type PlacementState struct {
 	handingOver atomic.Bool // while a hand-over is under way
 }
 
-// observe takes one check and reports whether a hand-over is due: worse placed
-// at every check that could tell since hold ago, and none of those more than
-// maxGap apart. A check that could not tell, for a member that does not stream
-// or an answer that did not come, decides nothing: over a lossy link some always
-// fail. It logs when the hold begins and when it ends.
+// observe takes one check and reports whether a hand-over is due. The hold
+// lasts while every check that could tell finds the commit gain, none of them
+// more than maxGap apart. A check that could not tell, for a member that does
+// not stream or an answer that did not come, decides nothing: over a lossy
+// link some always fail. Once the gain has lasted hold, the clients of all its
+// checks together decide: a client that connects per request is in some checks
+// and not in others. Kept by them, the hold ends and the next check begins
+// another. It logs when a hold begins and why it ends.
 func (h *PlacementHold) observe(now time.Time, c placementCheck, hold, maxGap time.Duration) bool {
 	end := func(why string) {
 		if !h.since.IsZero() {
 			pkglog.Infof("primary placement: this member stays primary: %s", why)
 		}
-		h.since = time.Time{}
+		*h = PlacementHold{}
 	}
 	if !h.since.IsZero() && now.Sub(h.last) > maxGap {
 		end("the cluster was not healthy for " + now.Sub(h.last).Round(time.Second).String())
@@ -152,17 +172,30 @@ func (h *PlacementHold) observe(now time.Time, c placementCheck, hold, maxGap ti
 	if !c.known {
 		return false
 	}
-	if !c.better {
-		end("another would not be better placed, for commits and clients both")
+	if !c.gain {
+		end("a commit would not wait enough less on every other member")
 		return false
 	}
 	h.last = now
 	if h.since.IsZero() {
-		h.since = now
+		h.since, h.clients = now, map[string]int{}
 		pkglog.Infof("primary placement: a commit waits %d ms here and at most %d ms on any other member; "+
-			"handing over if that lasts %s", c.here, c.there, hold)
+			"handing over if that lasts %s and its clients in that time are no further from another member", c.here, c.there, hold)
 	}
-	return now.Sub(h.since) >= hold
+	for from, n := range c.view.Clients {
+		h.clients[from] += n
+	}
+	h.elsewhere += c.view.Elsewhere
+	if now.Sub(h.since) < hold {
+		return false
+	}
+	over := c.view
+	over.Clients, over.Elsewhere = h.clients, h.elsewhere
+	if why := over.clientsKeep(); why != "" {
+		end("over the last " + now.Sub(h.since).Round(time.Second).String() + " " + why)
+		return false
+	}
+	return true
 }
 
 // placementDue reports whether the last hand-over, "member@unix time" in etcd,
@@ -231,12 +264,13 @@ func checkPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client)
 	if !ok {
 		return placementCheck{}
 	}
-	better, here, there := v.betterPlaced()
-	return placementCheck{known: true, better: better, here: here, there: there}
+	gain, here, there := v.commitGain()
+	return placementCheck{known: true, gain: gain, here: here, there: there, view: v}
 }
 
-// handOver fills the current WAL segment, checks once more, and asks Patroni
-// for a switchover.
+// handOver fills the current WAL segment, checks once more that the cluster is
+// healthy and a commit still waits longer here, and asks Patroni for a
+// switchover. The clients were weighed over the hold.
 func handOver(cfg *config.Config, ec *etcdmgr.Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), segmentFillBudget+time.Minute)
 	defer cancel()
@@ -244,7 +278,7 @@ func handOver(cfg *config.Config, ec *etcdmgr.Client) {
 		pkglog.Warnf("primary placement: fill the WAL segment: %v; not handing over", err)
 		return
 	}
-	if c := checkPlacement(ctx, cfg, ec); !c.better {
+	if c := checkPlacement(ctx, cfg, ec); !c.known || !c.gain {
 		pkglog.Infof("primary placement: no longer healthy or worse placed; not handing over")
 		return
 	}
