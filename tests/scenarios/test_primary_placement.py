@@ -15,6 +15,7 @@ end of its first hold.
 Run with --timers production and
 --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
 (the interval so short that only the rule itself can keep it from moving on).
+The case of the client that connects per statement runs with a hold of 180 s or more, and only then.
 With --etcd-env PRIMARY_PLACEMENT=off as well, the primary must stay where it is.
 """
 from __future__ import annotations
@@ -80,6 +81,11 @@ def _stop_clients(cluster) -> None:
     """End the clients a case of this module started in the members, and what they left."""
     for name in BASE_NODES:
         _sh(cluster, name, "pkill -f 'pg_slee[p].3000' ; pkill -f 'insert into placemen[t]' ; rm -f /tmp/stop /tmp/acked")
+
+
+def _hold_seconds(request) -> int:
+    return next(int(e.split("=", 1)[1]) for e in request.config.getoption("--etcd-env")
+                if e.startswith("PRIMARY_PLACEMENT_WORSE_FOR_SECONDS="))
 
 
 def _off(request) -> bool:
@@ -172,6 +178,11 @@ def _connections_from(cluster, node: str, address: str) -> int:
 def test_a_client_that_connects_per_statement_does_not_keep_a_far_primary(request, cluster, faults, pg_password):
     if _off(request):
         pytest.skip("PRIMARY_PLACEMENT=off")
+    # The clients of a hold's checks decide together. Over a hold of a minute that is four or five checks, and the
+    # writer's share of them is chance; over three minutes it is its share of the time.
+    hold = _hold_seconds(request)
+    if hold < 180:
+        pytest.skip("needs --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=180 or more")
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     far = node_for_member(cluster.get_leader())
     near = [n for n in BASE_NODES if n != far]
@@ -193,10 +204,10 @@ def test_a_client_that_connects_per_statement_does_not_keep_a_far_primary(reques
         proxied = password + "export PGHOST=127.0.0.1 PGPORT=5433 PGUSER=postgres PGCONNECT_TIMEOUT=5; "
         _sh(cluster, near[0], proxied + "while true; do psql -c 'select pg_sleep(3000)'; sleep 1; done", detach=True)
         _sh(cluster, near[0], proxied + "for i in $(seq 100000); do [ -e /tmp/stop ] && break; "
-            "timeout 20 psql -X -q -v ON_ERROR_STOP=1 -c \"insert into placement values ($i)\"; sleep 1; done", detach=True)
+            "timeout 20 psql -X -q -v ON_ERROR_STOP=1 -c \"insert into placement values ($i)\"; done", detach=True)
 
         seen = set()
-        deadline = time.monotonic() + SETTLE_SECONDS + 60 + FILL_SECONDS
+        deadline = time.monotonic() + SETTLE_SECONDS + hold + 60 + FILL_SECONDS
         while cluster.get_leader() == member_name(BASE_NODES[far].ip):
             assert time.monotonic() < deadline, "the far primary did not hand over"
             try:

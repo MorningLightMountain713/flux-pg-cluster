@@ -36,6 +36,7 @@ n-lost-op|tests/scenarios/test_lost_for_good.py --timers production
 n-lost-auto|tests/scenarios/test_lost_for_good.py --timers production -k "bring_the_cluster_back and (5-3 or 3-2)" --etcd-env REPLACE_LOST_MAJORITY=true
 n-link|tests/scenarios/test_etcd_leader_link.py --timers production
 n-place|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
+n-place-request|tests/scenarios/test_primary_placement.py --timers production -k per_statement --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=180 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
 n-place-off|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT=off --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
 n-warning|tests/scenarios/test_link_warning.py
 n-crash|tests/scenarios/test_postmaster_death_during_commit.py tests/scenarios/test_rewind_failure.py
