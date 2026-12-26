@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import psycopg2
 import pytest
@@ -15,6 +17,7 @@ from tests.helpers.layout import DATA_DIR, NO_CLUSTER
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import PROXY_PORT, member_name, node_for_member
 from tests.helpers.waiting import wait_until
+from tests.helpers.workload import dsn
 
 NEW, NEW_TOO = "test-node4", "test-node5"
 CONFIRMED = 200
@@ -101,6 +104,44 @@ def test_dead_cluster_recovery_rebuilds_a_lost_etcd_or_leaves_it(deploy, allowed
         control = cluster._container(name).exec_run(["sh", "-c", f"d=$({DATA_DIR}); "
                                                      "/usr/lib/postgresql/$(cat $d/PG_VERSION)/bin/pg_controldata $d"]).output.decode()
         assert re.search(rf"system identifier: +{system_id}\b", control), f"{name} no longer holds the database: {control[:1500]}"
+
+
+def _first_write(conninfo: str, until: float) -> float:
+    """When a write first succeeds."""
+    while time.time() < until:
+        try:
+            with closing(psycopg2.connect(conninfo)) as conn:
+                conn.autocommit = True
+                with conn.cursor() as cur:
+                    cur.execute("INSERT INTO recovery_sentinel VALUES ('after')")
+            return time.time()
+        except psycopg2.Error:
+            time.sleep(1)
+    raise AssertionError(f"no write within the time: {conninfo.split(' password=')[0]}")
+
+
+@pytest.mark.timeout(1800)
+def test_the_proxies_serve_as_soon_as_the_rebuilt_cluster_leads(deploy, pg_password):
+    """The proxies route by the present members, which the agent's cycle writes. A cycle is a minute where the
+    suite's clusters run one every five seconds: the proxies must not stay closed for one after PostgreSQL leads."""
+    cluster = deploy({"REBUILD_ETCD_AROUND_KEPT_DATA": "true", "RECONCILE_INTERVAL_SECONDS": "60"})
+    _write_sentinel(cluster)
+    # Every node loses power and comes back with etcd's directory empty: the containers are the same ones, started
+    # again, and hold what they knew of the members.
+    names = [cfg.container_name for cfg in BASE_NODES.values()]
+    subprocess.run(["docker", "kill", *names], check=True)
+    for i in (1, 2, 3):
+        subprocess.run(["docker", "run", "--rm", "-v", f"{PROJECT}_etcd_data{i}:/e", "alpine:3", "sh", "-c",
+                        "find /e -mindepth 1 -delete"], check=True)
+    subprocess.run(["docker", "start", *names], check=True)
+    ips = [cfg.ip for cfg in BASE_NODES.values()]
+    until = time.time() + 900
+    with ThreadPoolExecutor(2) as pool:
+        direct = pool.submit(_first_write, dsn(ips, 5432, pg_password), until)
+        proxied = pool.submit(_first_write, dsn(ips, 5433, pg_password), until)
+        direct, proxied = direct.result(), proxied.result()
+    print(f"after a rebuilt etcd: the first write through a proxy {proxied - direct:+.1f} s after the first direct one")
+    assert proxied - direct < 20, f"the proxies served {proxied - direct:.0f} s after PostgreSQL took writes"
 
 
 @pytest.mark.timeout(1800)

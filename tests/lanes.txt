@@ -30,7 +30,8 @@ n-ports|tests/scenarios/test_host_ports.py
 n-plain|tests/scenarios/test_plain_compose.py
 n-hosts|tests/scenarios/test_unreadable_hosts.py
 n-recovery-a|tests/scenarios/test_recovery_settings.py -k "lost_etcd or failover or confirmed"
-n-recovery-b|tests/scenarios/test_recovery_settings.py -k "not (lost_etcd or failover or confirmed)"
+n-recovery-b|tests/scenarios/test_recovery_settings.py -k "not (lost_etcd or failover or confirmed or proxies_serve)"
+n-recovery-proxy|tests/scenarios/test_recovery_settings.py -k proxies_serve
 n-spec|tests/scenarios/test_spec_change.py
 n-lost-op|tests/scenarios/test_lost_for_good.py --timers production
 n-lost-auto|tests/scenarios/test_lost_for_good.py --timers production -k "bring_the_cluster_back and (5-3 or 3-2)" --etcd-env REPLACE_LOST_MAJORITY=true

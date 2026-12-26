@@ -326,6 +326,29 @@ func configureSingleMemberBootstrap(cfg *config.Config) {
 	memberPeerURL := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), cfg.MemberAddress, cfg.HostEtcdPeerPort)
 	cfg.EtcdInitialCluster = cfg.MemberName + "=" + memberPeerURL
 	pkglog.Infof("single-candidate bootstrap: ETCD_INITIAL_CLUSTER shrunk to %s", cfg.EtcdInitialCluster)
+	recordSoleVoter(cfg.MemberAddress)
+}
+
+// recordSoleVoter writes this member as the cluster's one present member, which
+// it is in the etcd about to be formed. The proxies route by the present
+// members: left for the agent's cycle to write, they stay closed for up to an
+// interval after PostgreSQL leads again. The settings are read anew for it,
+// since this start's own copy holds the shrunk initial cluster.
+func recordSoleVoter(address string) {
+	stored, err := member.Load()
+	if err != nil {
+		pkglog.Warnf("present members: %v", err)
+		return
+	}
+	if stored.EtcdVoters == address {
+		return
+	}
+	stored.EtcdVoters, stored.PatroniEtcdHosts = address, PatroniEtcdHosts(stored, []string{address})
+	if err := stored.WriteClusterEnv(); err != nil {
+		pkglog.Warnf("present members: %v", err)
+		return
+	}
+	pkglog.Infof("present members: %s, the member this cluster is formed around", address)
 }
 
 func bootstrapRetryDelay(configuredSeconds int) time.Duration {
