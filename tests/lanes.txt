@@ -28,6 +28,7 @@ n-settings|tests/scenarios/test_settings.py
 n-former-names|tests/scenarios/test_settings.py --former-names
 n-ports|tests/scenarios/test_host_ports.py
 n-plain|tests/scenarios/test_plain_compose.py
+n-hosts|tests/scenarios/test_unreadable_hosts.py
 n-recovery-a|tests/scenarios/test_recovery_settings.py -k "lost_etcd or failover or confirmed"
 n-recovery-b|tests/scenarios/test_recovery_settings.py -k "not (lost_etcd or failover or confirmed)"
 n-spec|tests/scenarios/test_spec_change.py

@@ -105,6 +105,10 @@ __MOVE_REPLICA_METHOD__  pre_promote: /app/flux-agent verify-promotion
     on_role_change: /app/flux-agent on-role-change
   listen: 0.0.0.0:__POSTGRES_PORT__
   connect_address: __MEMBER_ADDRESS__:__HOST_POSTGRES_PORT__
+  # Patroni reaches this member's PostgreSQL over its socket. From the listen
+  # address above it would use the name localhost, which needs a hosts file
+  # the postgres user can read.
+  use_unix_socket: true
   data_dir: __POSTGRES_DATA_DIR__
   bin_dir: __POSTGRES_BIN_DIR__
   pgpass: /tmp/pgpass
