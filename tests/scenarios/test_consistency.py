@@ -19,12 +19,13 @@ import time
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, peer_ips
-from tests.helpers.elle import History, Worker, build_elle_image, ensure_table, run_elle
+from tests.helpers.elle import History, Keys, Worker, build_elle_image, ensure_table, run_elle
 from tests.helpers.measure import node_for_member
 from tests.helpers.timeline import RESULTS_DIR
 from tests.helpers.workload import dsn
 
 KEYS = 8
+APPENDS_PER_KEY = 100
 
 
 class Nemesis(threading.Thread):
@@ -89,7 +90,8 @@ def test_history_is_snapshot_isolated_under_faults(cluster, faults, pg_password,
     ensure_table(direct)
 
     history, counter, stop = History(), itertools.count(1), threading.Event()
-    workers = [Worker(p, proxied if p % 2 else direct, history, counter, KEYS, stop) for p in range(10)]
+    keys = Keys(KEYS, APPENDS_PER_KEY)
+    workers = [Worker(p, proxied if p % 2 else direct, history, counter, keys, stop) for p in range(10)]
     nemesis = Nemesis(cluster, faults, stop)
     for w in workers:
         w.start()
@@ -106,8 +108,8 @@ def test_history_is_snapshot_isolated_under_faults(cluster, faults, pg_password,
 
     # Final reads, so every acknowledged append has a later read to be checked against.
     stop.clear()
-    final = Worker(99999, direct, history, counter, KEYS, stop)
-    for k in range(KEYS):
+    final = Worker(99999, direct, history, counter, keys, stop)
+    for k in keys.used():
         txn = [("r", k, None)]
         history.record(final.process, "invoke", txn)
         history.record(final.process, "ok", final._run(txn))

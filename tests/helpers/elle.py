@@ -71,8 +71,39 @@ class History:
         return len(self._lines)
 
 
+class Keys:
+    """The keys the workers share: ``active`` of them at a time, each replaced by
+    a new one once it has been given ``appends`` appends. A read returns its
+    key's whole list, so a list's length bounds what one read adds to the history."""
+
+    def __init__(self, active: int, appends: int) -> None:
+        self._lock = threading.Lock()
+        self._appends = appends
+        self._active = list(range(active))
+        self._left = dict.fromkeys(self._active, appends)
+        self._next = active
+
+    def pick(self, rng: random.Random, append: bool) -> int:
+        with self._lock:
+            slot = rng.randrange(len(self._active))
+            k = self._active[slot]
+            if append:
+                self._left[k] -= 1
+                if self._left[k] == 0:
+                    del self._left[k]
+                    self._active[slot] = self._next
+                    self._left[self._next] = self._appends
+                    self._next += 1
+            return k
+
+    def used(self) -> range:
+        """Every key handed out so far."""
+        with self._lock:
+            return range(self._next)
+
+
 class Worker(threading.Thread):
-    def __init__(self, process: int, conninfo: str, history: History, counter, keys: int, stop: threading.Event) -> None:
+    def __init__(self, process: int, conninfo: str, history: History, counter, keys: Keys, stop: threading.Event) -> None:
         super().__init__(daemon=True)
         self.process, self.conninfo, self.history, self.counter = process, conninfo, history, counter
         self.keys, self.stop_event = keys, stop
@@ -82,11 +113,9 @@ class Worker(threading.Thread):
     def _txn(self):
         ops = []
         for _ in range(self.rng.randint(1, 4)):
-            k = self.rng.randrange(self.keys)
-            if self.rng.random() < 0.5:
-                ops.append(("append", k, next(self.counter)))
-            else:
-                ops.append(("r", k, None))
+            append = self.rng.random() < 0.5
+            k = self.keys.pick(self.rng, append)
+            ops.append(("append", k, next(self.counter)) if append else ("r", k, None))
         return ops
 
     def _run(self, txn):
