@@ -37,7 +37,7 @@ func TestPatroniStartsAfterThePromiseAndOnceEtcdAnswers(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	want := []string{"PATRONI STARTING:", "Config file: /etc/patroni/patroni.yml", "User:", "Waiting for etcd...",
-		"Checking etcd health at: https://localhost:2379/health", "Waiting for etcd...", "Waiting for etcd...", "etcd ready, starting Patroni"}
+		"Checking etcd health at: https://127.0.0.1:2379/health", "Waiting for etcd...", "Waiting for etcd...", "etcd ready, starting Patroni"}
 	if len(lines) != len(want) {
 		t.Fatalf("lines %q", lines)
 	}

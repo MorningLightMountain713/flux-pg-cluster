@@ -38,9 +38,11 @@ func adoptClusterEnv(values [][2]string) {
 	}
 }
 
-// etcdHealthURL is where this member's etcd answers its health check.
+// etcdHealthURL is where this member's etcd answers its health check. By
+// address: a name needs /etc/hosts, which a container's other users cannot
+// read on every host, and Patroni's start runs as postgres.
 func etcdHealthURL(cfg *config.Config) string {
-	return fmt.Sprintf("%s://localhost:%d/health", cfg.EtcdProtocol(), cfg.EtcdClientPort)
+	return fmt.Sprintf("%s://127.0.0.1:%d/health", cfg.EtcdProtocol(), cfg.EtcdClientPort)
 }
 
 // etcdAnswersHere reports whether this member's etcd answers its health check
