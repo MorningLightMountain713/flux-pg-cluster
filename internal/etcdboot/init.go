@@ -33,6 +33,7 @@ import (
 func RunInit(args []string) {
 	pkglog.Section("FLUX PG CLUSTER — DYNAMIC PATRONI CLUSTER (Go agent)")
 	initVolume()
+	warnOfEtcdMount()
 
 	cfg := config.FromEnv()
 	initSettingNames()

@@ -64,6 +64,7 @@ esac
 }
 
 func TestOperatorCreationRequiresConfirmationTokenAndEmptyData(t *testing.T) {
+	etcdMountTable(t, true)
 	cfg := testkit.BootstrapTestConfig()
 	testkit.SpecAPI(t, cfg, true)
 	dir := t.TempDir()
@@ -92,6 +93,7 @@ func TestOperatorCreationRequiresConfirmationTokenAndEmptyData(t *testing.T) {
 }
 
 func TestOperatorTokenCannotBeReusedAfterConsumption(t *testing.T) {
+	etcdMountTable(t, true)
 	cfg := testkit.BootstrapTestConfig()
 	testkit.SpecAPI(t, cfg, true)
 	token := filepath.Join(t.TempDir(), "token")

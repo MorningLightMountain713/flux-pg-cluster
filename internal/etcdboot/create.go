@@ -53,6 +53,9 @@ func createCluster(cfg *config.Config, mount, dataDir, confirm, tokenFile string
 	if err := identity.CheckSpecPrivacy(cfg, true); err != nil {
 		return err
 	}
+	if err := checkEtcdMount(); err != nil {
+		return err
+	}
 	if !identity.DirectoryIsEmpty(mount) {
 		return errors.New("the PostgreSQL volume is not strictly empty; refusing reinitialization")
 	}

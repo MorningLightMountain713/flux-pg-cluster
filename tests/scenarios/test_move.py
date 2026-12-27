@@ -52,7 +52,7 @@ def remove_target(cluster, test_name: str) -> None:
         cluster.remove_fresh_node(n)
 
 
-def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None, keep_data: bool = False) -> str:
+def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None) -> str:
     """Deploy the target app's three members, moving from the compose cluster; returns the source's app name."""
     env = _env(cluster, "postgres-node1")
     source_app = env.get("APP_NAME", "postgres-cluster")
@@ -61,7 +61,7 @@ def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None, ke
     mock_api.set_app_nodes(TARGET_APP, [EXTRA_NODES[n].ip for n in TARGET_NODES])
     for n in TARGET_NODES:
         cluster.spawn_fresh_node(n, env_overrides={"APP_NAME": TARGET_APP, "MOVE_FROM": source_app,
-                                                   "MOVE_FROM_PORTS": ports, **(extra_env or {})}, keep_data=keep_data)
+                                                   "MOVE_FROM_PORTS": ports, **(extra_env or {})}, keep_data=True)
     return source_app
 
 
@@ -226,7 +226,7 @@ def test_the_source_follows_a_target_redeployed_without_move_from(cut_over_sourc
                                           "WHERE status = 'streaming'), '')") for n in BASE_NODES}
 
     try:
-        deploy_target(cluster, mock_api, keep_data=True)
+        deploy_target(cluster, mock_api)
         wait_following(cluster)
         leader = next(n for n, r in target_roles().items() if r == "standby_leader")
         result = cluster._container(leader).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])

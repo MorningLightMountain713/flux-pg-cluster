@@ -558,6 +558,10 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 			pkglog.Errorf("move bootstrap blocked: %s", reason)
 			return ""
 		}
+		if err := checkEtcdMount(); err != nil {
+			pkglog.Errorf("move bootstrap blocked: %v", err)
+			return ""
+		}
 		if !identity.ConfirmFreshClusterWithPeers(cfg, cfg.ExpectedSystemID) {
 			return ""
 		}
@@ -577,6 +581,10 @@ func decideBootstrap(cfg *config.Config, dataDir string) string {
 			cfg.MemberName != bootstrapCandidate(cfg.EtcdInitialCluster) ||
 			cfg.HostProxyPort <= 0 || cfg.PostgresReplicationPassword == "" {
 			pkglog.Errorf("automatic creation blocked: data/identity survives, not the candidate, or authenticated peer probes are unavailable")
+			return ""
+		}
+		if err := checkEtcdMount(); err != nil {
+			pkglog.Errorf("automatic creation blocked: %v", err)
 			return ""
 		}
 		if !identity.ConfirmFreshClusterWithPeers(cfg, "") {

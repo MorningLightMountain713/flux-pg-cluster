@@ -141,11 +141,10 @@ Key Points:
   - Add a component for PostgreSQL.
   - For new clusters, use `runonflux/flux-pg-cluster:latest-pg18` with fresh volumes on all nodes. For an existing cluster, use the [tag for its PostgreSQL major](#docker-image-tags).
   - Add persistent Container Data for PostgreSQL at `/var/lib/postgresql/data`.
-  - Add persistent Container Data for etcd at `/var/lib/etcd`. Without this,
-    a simultaneous replacement or restart of all instances loses the complete
-    Patroni DCS. The agent rebuilds it from the newest of the surviving PGDATA
-    copies once every member answers and they agree on the members. Persisting etcd avoids the recovery event and
-    remains strongly recommended.
+  - Add persistent Container Data for etcd at `/var/lib/etcd` (`|ml:etcd:/var/lib/etcd`). A new cluster is not created without it. Without
+    it a member loses its etcd state with every container, and each update of the app makes a new one; a member of an existing cluster
+    starts, says so in its log, and joins etcd again. When all members lose it, the agent rebuilds etcd from the newest of the surviving
+    PGDATA copies once every member answers and they agree on the members.
   - **If you enable the built-in backups, add a separate persistent Container Data volume at `/var/lib/postgresql/backups`.** This is a sibling of the PostgreSQL data directory, so persisting `/var/lib/postgresql/data` does not persist backups. Without this volume, backups disappear when Flux replaces or reschedules the container. The image initializes the mounted directory with ownership for the `postgres` user at startup.
   - Add these ports to the `Cont. Ports` field: `[5432,5433,8008,2379,2380]`.
   - Using the `Ports` field, map those ports to new ones, for example: `[15432,15433,18008,12379,12380]`.

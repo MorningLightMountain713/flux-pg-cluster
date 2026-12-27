@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, PROJECT
+from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.lifecycle import cluster_with
 from tests.helpers.measure import MeasuredRun, node_for_member
 from tests.helpers.waiting import wait_until
@@ -192,3 +194,62 @@ def test_a_member_whose_etcd_directory_is_from_before_the_rebuild_comes_back(run
                timeout=420, every=5)
     cluster.wait_for_healthy(expected_members=3, timeout=300)
     _assert_whole(cluster, system_id)
+
+
+NOT_MOUNTED = "etcd's directory /var/lib/etcd is not a mount"
+
+
+def _without_etcd_mount(project_dir) -> Path:
+    """An override that takes etcd's mount out of every member's spec."""
+    path = project_dir / ".pytest_cache" / "no-etcd-mount.yml"
+    path.write_text("services:\n" + "".join(
+        f"  {name}:\n    volumes: !override\n      - postgres_data{name[-1]}:/var/lib/postgresql/data\n"
+        f"      - ssl_certs{name[-1]}:/etc/ssl/cluster\n" for name in BASE_NODES))
+    return path
+
+
+@pytest.mark.timeout(2400)
+def test_an_existing_cluster_runs_without_the_mount_and_no_new_cluster_is_created(running, project_dir, compose_cmd):
+    cluster = running
+    system_id = cluster.wait_for_pg_system_id("postgres-node1")
+    bare = compose_cmd + ["-f", str(_without_etcd_mount(project_dir))]
+
+    def compose(cmd: list[str], *args: str) -> None:
+        subprocess.run(cmd + list(args), cwd=project_dir, check=True, capture_output=True)
+
+    def said(name: str) -> str:
+        return cluster._container(name).logs().decode(errors="replace")
+
+    member = _replicas_first(cluster)[0]
+    assert NOT_MOUNTED not in said(member), "a member with the mount warns of its absence"
+    compose(bare, "up", "-d", "--no-deps", "--no-build", "--force-recreate", member)
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    assert NOT_MOUNTED in said(member), "nothing tells the owner"
+    _assert_whole(cluster, system_id)
+
+    # The same spec as a new app: the volumes are empty, and no identity is expected.
+    # Compose removes the volumes of the spec it is given, so etcd's go with the spec that names them.
+    mounted = _without_pin(compose_cmd, project_dir)
+    compose(mounted, "down", "-v", "--remove-orphans")
+    compose(_without_pin(bare, project_dir), "up", "-d", "--no-build")
+    reason = ["sh", "-c", f"grep -h \"creation blocked: {NOT_MOUNTED}\" /var/log/supervisor/etcd.err.log"]
+    wait_until("no member says why no cluster is created",
+               lambda: any(cluster._container(n).exec_run(reason).exit_code == 0 for n in BASE_NODES), timeout=300)
+    for name in BASE_NODES:
+        assert cluster._container(name).exec_run(["sh", "-ec", NO_CLUSTER]).exit_code == 0, f"{name} created a cluster"
+
+    compose(mounted, "up", "-d", "--no-build")
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    assert cluster.wait_for_pg_system_id("postgres-node1") != system_id
+
+
+def _without_pin(cmd: list[str], project_dir) -> list[str]:
+    """The compose command without the identity the harness's own creation pinned."""
+    pin, out, i = str(project_dir / ".pytest_cache" / "cluster-pin.json"), [], 0
+    while i < len(cmd):
+        if cmd[i:i + 2] == ["-f", pin]:
+            i += 2
+            continue
+        out.append(cmd[i])
+        i += 1
+    return out
