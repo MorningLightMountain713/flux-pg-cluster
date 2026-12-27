@@ -19,8 +19,12 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pgdata"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/settings"
 )
+
+// etcdToken begins the token of every etcd cluster an agent forms.
+const etcdToken = "postgres-cluster-token"
 
 // RunEtcdStart preserves durable Raft state, joins only the pinned database's
 // DCS, and rebuilds a control plane only around proven existing PGDATA.
@@ -54,7 +58,7 @@ func RunEtcdStart(args []string) {
 
 	pkglog.Infof("NAME=%s SSL=%v INITIAL_CLUSTER=%s", cfg.MemberName, cfg.TLSEnabled, cfg.EtcdInitialCluster)
 
-	s := &etcdStart{cfg: cfg, dataDir: paths.EtcdData, hint: paths.ForceNewCluster, token: "postgres-cluster-token",
+	s := &etcdStart{cfg: cfg, dataDir: paths.EtcdData, hint: paths.FormEtcdAnew, token: etcdToken,
 		otherIPs: member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName)}
 	s.forceRejoin = !identity.EtcdHasLocalState(s.dataDir)
 	s.dataPresent = identity.EtcdHasLocalState(s.dataDir)
@@ -69,7 +73,7 @@ func RunEtcdStart(args []string) {
 		s.joinOrForm()
 	}
 	pkglog.Infof("CLUSTER_STATE=%s", s.state)
-	s.start(s.forceNewOnHint())
+	s.start()
 }
 
 // existingDataAction is what the etcd start does with data it found.
@@ -145,6 +149,7 @@ func (s *etcdStart) settleExistingData() {
 func (s *etcdStart) formOnHintWithoutData() {
 	cfg := s.cfg
 	if !cfg.RebuildEtcdAroundKeptData || !files.DirExists(filepath.Join(pgdata.DataDir(), "global")) {
+		_ = os.Remove(s.hint)
 		return
 	}
 	state, hinted := consumeEmptyDCSRecoveryHint(cfg, s.dataDir, s.hint, decideBootstrap)
@@ -240,28 +245,27 @@ func (s *etcdStart) joinOrForm() {
 	configureSingleMemberBootstrap(cfg)
 }
 
-// forceNewOnHint checks the cycle's hint again at the moment etcd starts and
-// consumes it: a hint left from before the network or the settings changed
-// never forces a new Raft cluster. It reports whether etcd is started with
-// --force-new-cluster.
-func (s *etcdStart) forceNewOnHint() bool {
-	cfg := s.cfg
-	if !files.Exists(s.hint) {
-		return false
+// FormFromOwnKeys replaces this member's etcd state, in dataDir, with that of a
+// new cluster of one that holds the same keys. etcd must be stopped, and the
+// caller must know that the old state can give no quorum again. The old state
+// goes to the archives once the new one is complete; a stop between the two
+// leaves a member without etcd state, which recovers as one.
+func FormFromOwnKeys(cfg *config.Config, dataDir string) error {
+	token, err := identity.NewDCSBootstrapToken(etcdToken)
+	if err != nil {
+		return err
 	}
-	_ = os.Remove(s.hint)
-	if !cfg.RebuildEtcdAroundKeptData {
-		pkglog.Fatalf("force-new-cluster blocked: REBUILD_ETCD_AROUND_KEPT_DATA=false")
+	err = identity.ReplaceEtcdState(dataDir, func(into string) error {
+		return etcdmgr.RestoreAlone(context.Background(), dataDir, into, cfg.MemberName, member.OwnPeerURL(cfg), token)
+	})
+	if err == nil {
+		recordSoleVoter(cfg.MemberAddress)
 	}
-	authority, safe, reason := identity.ConfirmRecoveryAuthorityWithPeers(cfg)
-	if !safe || authority.IP != cfg.MemberAddress {
-		pkglog.Fatalf("force-new-cluster blocked: %s", reason)
-	}
-	return s.dataPresent && !member.AnyDCSQuorum(cfg)
+	return err
 }
 
 // start replaces this program with etcd.
-func (s *etcdStart) start(forceNewCluster bool) {
+func (s *etcdStart) start() {
 	cfg := s.cfg
 	if s.state == "new" {
 		token, err := identity.NewDCSBootstrapToken(s.token)
@@ -270,8 +274,11 @@ func (s *etcdStart) start(forceNewCluster bool) {
 		}
 		s.token = token
 	}
-	args := buildEtcdArgs(cfg, s.dataDir, s.token, s.state, forceNewCluster, member.EtcdTLS(cfg))
+	args := buildEtcdArgs(cfg, s.dataDir, s.token, s.state, member.EtcdTLS(cfg))
 	pkglog.Infof("starting etcd: etcd %s", strings.Join(args, " "))
+	if s.state == "existing" {
+		_ = proc.Start(proc.EtcdVote)
+	}
 	// The mark of a restart is written before etcd replaces this program, so
 	// the cycle's wait after a restart counts from now and it does not take
 	// the starting etcd for an unavailable one.
@@ -316,15 +323,14 @@ func consumeEmptyDCSRecoveryHint(cfg *config.Config, dataDir, flagFile string,
 	if !files.Exists(flagFile) {
 		return "", false
 	}
-	// The hint is one-shot. A stale force-new flag must never survive a failed
+	// The hint is one-shot. A stale hint must never survive a failed
 	// validation and later apply to an etcd cluster that another node recovered.
 	_ = os.Remove(flagFile)
 	return decide(cfg, dataDir), true
 }
 
 func configureSingleMemberBootstrap(cfg *config.Config) {
-	memberPeerURL := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), cfg.MemberAddress, cfg.HostEtcdPeerPort)
-	cfg.EtcdInitialCluster = cfg.MemberName + "=" + memberPeerURL
+	cfg.EtcdInitialCluster = cfg.MemberName + "=" + member.OwnPeerURL(cfg)
 	pkglog.Infof("single-candidate bootstrap: ETCD_INITIAL_CLUSTER shrunk to %s", cfg.EtcdInitialCluster)
 	recordSoleVoter(cfg.MemberAddress)
 }
@@ -399,7 +405,7 @@ func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, f
 			otherIPs = member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName)
 		}
 		delay := time.Duration(cfg.EtcdJoinRetryDelaySeconds) * time.Second
-		peerURL := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), cfg.MemberAddress, cfg.HostEtcdPeerPort)
+		peerURL := member.OwnPeerURL(cfg)
 		pkglog.Infof("peer discovery attempt %d/%d", attempt, maxRetries)
 		for _, ip := range otherIPs {
 			endpoint := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdClientPort)
@@ -671,7 +677,7 @@ func etcdTimerArgs(heartbeatMS, electionMS int) []string {
 }
 
 // buildEtcdArgs constructs the argument list for the etcd binary.
-func buildEtcdArgs(cfg *config.Config, dataDir, token, state string, forceNewCluster bool, sslOpts []string) []string {
+func buildEtcdArgs(cfg *config.Config, dataDir, token, state string, sslOpts []string) []string {
 	args := []string{
 		"--name=" + cfg.MemberName,
 		fmt.Sprintf("--listen-client-urls=%s://0.0.0.0:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort),
@@ -685,9 +691,6 @@ func buildEtcdArgs(cfg *config.Config, dataDir, token, state string, forceNewClu
 	}
 	args = append(args, etcdCompactionArgs(cfg.EtcdAutoCompactionRetention)...)
 	args = append(args, etcdTimerArgs(cfg.EtcdHeartbeatIntervalMS, cfg.EtcdElectionTimeoutMS)...)
-	if forceNewCluster {
-		args = append(args, "--force-new-cluster")
-	}
 	if len(sslOpts) > 0 {
 		// Reformat: etcd's client SSL flags differ from etcdctl's.
 		// In SSL mode we mirror the shell script's explicit flag list.

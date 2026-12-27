@@ -2,17 +2,12 @@ package identity
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
-	"slices"
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
-	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 )
 
@@ -23,60 +18,65 @@ import (
 // rebuilds etcd as a single member, and the others leave their old etcd state
 // for the rebuilt cluster and rejoin with their data.
 
-func readVoterRecord(path string) []string {
-	var ips []string
-	if b, err := os.ReadFile(path); err != nil || json.Unmarshal(b, &ips) != nil {
-		return nil
+// etcdEvidence is what a member that has etcd data on disk says of it in a
+// recovery: whether it counts as empty, and the voters its etcd counts. An etcd
+// that has applied nothing has no log to be elected by and no voter's place, so
+// its member is one without etcd state. One that does not answer leaves both
+// open, which blocks the recovery.
+func etcdEvidence(members []etcdmgr.Member, err error) (empty bool, voters []string) {
+	switch {
+	case err != nil:
+		return false, nil
+	case !member.Applied(members):
+		return true, nil
 	}
-	return ips
+	return false, member.VotingIPs(members)
 }
 
-func WriteVoterRecord(path string, ips []string) {
-	if len(ips) == 0 || slices.Equal(readVoterRecord(path), ips) {
-		return
+// quorumMayReturn says why the etcd state that is left could still give a
+// quorum, or "" when it cannot. A member stands for election with the voters
+// its own etcd counts and needs a majority of them; a member without etcd state
+// has no vote until a quorum adds it. So no election can succeed when no member
+// with state counts a majority of voters with state. Members may count
+// different voters: one has applied a change the other has not. A voter that is
+// not among the nodes is accounted for, or its silence would block recovery.
+func quorumMayReturn(nodes []peerIdentityResult) string {
+	holdsState := map[string]bool{}
+	for _, node := range nodes {
+		holdsState[node.IP] = !node.Identity.EtcdDataEmpty
 	}
-	b, err := json.Marshal(ips)
-	if err == nil {
-		err = files.WriteAtomic(path, b)
-	}
-	if err != nil {
-		pkglog.Warnf("record etcd's voters: %v", err)
-	}
-}
-
-// majorityGone says why the survivors' etcd could still regain its quorum, or
-// "" when it cannot: they agree on who voted last, and at most half of those
-// are among the members that recovery counts on. Every other one is accounted
-// for, or it would be counted on and its silence block recovery.
-func majorityGone(survivors, active []peerIdentityResult) string {
-	present := map[string]bool{}
-	for _, node := range active {
-		present[node.IP] = true
-	}
-	voters := survivors[0].Identity.EtcdVoters
-	for _, node := range survivors {
-		if len(node.Identity.EtcdVoters) == 0 {
-			return fmt.Sprintf("node %s has no record of its last quorum", node.IP)
+	for _, node := range nodes {
+		if !holdsState[node.IP] {
+			continue
 		}
-		if !slices.Equal(node.Identity.EtcdVoters, voters) {
-			return fmt.Sprintf("nodes %s and %s last voted in different memberships", survivors[0].IP, node.IP)
+		voters := node.Identity.EtcdVoters
+		if len(voters) == 0 {
+			return fmt.Sprintf("the etcd of node %s does not say who votes", node.IP)
 		}
-	}
-	left := 0
-	for _, ip := range voters {
-		if present[ip] {
-			left++
+		left := 0
+		for _, ip := range voters {
+			if holdsState[ip] {
+				left++
+			}
 		}
-	}
-	if 2*left > len(voters) {
-		return fmt.Sprintf("%d of its %d voters remain, a majority", left, len(voters))
+		if 2*left > len(voters) {
+			return fmt.Sprintf("%d of the %d voters node %s counts hold etcd state, a majority", left, len(voters), node.IP)
+		}
 	}
 	return ""
 }
 
-// RebuiltWithoutUs is a peer whose etcd has a quorum this member is no part of,
-// for the database it is pinned to, or "".
+// RebuiltWithoutUs is a peer whose etcd has a quorum that this member's etcd is
+// no part of, for the database it is pinned to, or "". A member is known by its
+// ID: it keeps its name when etcd is formed anew, and state from before then
+// belongs to a cluster that is gone.
 func RebuiltWithoutUs(cfg *config.Config) string {
+	own := ""
+	if members, err := member.OwnEtcdMembers(cfg); err == nil {
+		if self := member.OwnEtcdEntry(cfg, members); self != nil {
+			own = self.ID
+		}
+	}
 	for _, ip := range member.CandidateIPs(cfg) {
 		if ip == cfg.MemberAddress {
 			continue
@@ -89,7 +89,7 @@ func RebuiltWithoutUs(cfg *config.Config) string {
 			members, err = ec.MemberList(ctx)
 		}
 		cancel()
-		if err != nil || len(members) == 0 || etcdmgr.FindByName(members, cfg.MemberName) != nil {
+		if err != nil || len(members) == 0 || lists(members, cfg.MemberName, own) {
 			continue
 		}
 		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
@@ -100,4 +100,11 @@ func RebuiltWithoutUs(cfg *config.Config) string {
 		}
 	}
 	return ""
+}
+
+// lists reports whether members holds the etcd member with this ID under this
+// name. With no ID, of an etcd that does not answer, the name decides.
+func lists(members []etcdmgr.Member, name, id string) bool {
+	listed := etcdmgr.FindByName(members, name)
+	return listed != nil && (id == "" || listed.ID == id)
 }

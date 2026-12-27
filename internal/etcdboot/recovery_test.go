@@ -19,7 +19,7 @@ import (
 
 func TestEmptyDCSRecoveryHintBypassesPeerDiscoveryAfterRevalidation(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	flagFile := filepath.Join(t.TempDir(), "force-new-cluster")
+	flagFile := filepath.Join(t.TempDir(), "form-etcd-anew")
 	if err := os.WriteFile(flagFile, []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestEmptyDCSRecoveryHintBypassesPeerDiscoveryAfterRevalidation(t *testing.T
 
 func TestRejectedEmptyDCSRecoveryHintIsOneShot(t *testing.T) {
 	cfg := testkit.RecoveryTestConfig()
-	flagFile := filepath.Join(t.TempDir(), "force-new-cluster")
+	flagFile := filepath.Join(t.TempDir(), "form-etcd-anew")
 	if err := os.WriteFile(flagFile, []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}

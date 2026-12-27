@@ -10,10 +10,11 @@ import (
 
 // The programs the supervisor runs in a member's container.
 const (
-	Etcd    = "etcd"
-	Patroni = "patroni"
-	Proxy   = "proxy"
-	Backup  = "backup"
+	Etcd     = "etcd"
+	EtcdVote = "etcd-vote"
+	Patroni  = "patroni"
+	Proxy    = "proxy"
+	Backup   = "backup"
 )
 
 // supervisor is the supervisor's own command, a variable so that tests name

@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -32,49 +31,6 @@ func NewDCSBootstrapToken(base string) (string, error) {
 		return "", err
 	}
 	return base + "-" + hex.EncodeToString(nonce[:]), nil
-}
-
-// Patroni caches Raft terms in memory. A brand-new DCS can legitimately have a
-// lower term; reset that client only after the pinned PostgreSQL identity has
-// been verified. This marker belongs to the local Patroni process, not PGDATA.
-func ReconcilePatroniDCSEpoch(cfg *config.Config, ec *etcdmgr.Client, marker string, restart func() error) error {
-	old, err := os.ReadFile(marker)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := ValidatePeerCluster(ctx, cfg, ec); err != nil {
-		return err
-	}
-	id, err := ec.ClusterID(ctx)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(string(old)) == id {
-		return nil
-	}
-	if err := restart(); err != nil {
-		return err
-	}
-	// The marker is owned by postgres in sticky /tmp. Root must not open it
-	// with O_CREAT (fs.protected_regular rejects that), or every loop retries
-	// an already successful restart. Preserve its owner for the next startup.
-	f, err := os.OpenFile(marker, os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return err
-	}
-	if _, err = f.WriteString(id + "\n"); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	return closeErr
 }
 
 // This identity is inherited by physical replicas. It is evidence about this
@@ -337,7 +293,7 @@ func etcdRecoveryDataEmpty(dataDir string) bool {
 	}
 	for _, entry := range entries {
 		switch entry.Name() {
-		case ".etcd3_api", ".flux-pg-identity.json", filepath.Base(paths.PlacementCohort), filepath.Base(paths.PatroniTTL), filepath.Base(paths.EtcdVoters):
+		case ".etcd3_api", ".flux-pg-identity.json", filepath.Base(paths.PlacementCohort), filepath.Base(paths.PatroniTTL):
 			if !entry.Type().IsRegular() {
 				return false
 			}
@@ -350,6 +306,27 @@ func etcdRecoveryDataEmpty(dataDir string) bool {
 		}
 	}
 	return true
+}
+
+// ReplaceEtcdState has write make new etcd state in a directory of its own and
+// puts it in the place of this member's, which goes to the archives. What the
+// agent keeps beside etcd's state stays.
+func ReplaceEtcdState(dataDir string, write func(into string) error) error {
+	archive := filepath.Join(dataDir, ".flux-etcd-archives", strconv.FormatInt(time.Now().UnixNano(), 10))
+	if err := os.MkdirAll(archive, 0o700); err != nil {
+		return err
+	}
+	made := filepath.Join(archive, "new")
+	if err := write(made); err != nil {
+		return err
+	}
+	if err := os.Rename(filepath.Join(dataDir, "member"), filepath.Join(archive, "member")); err != nil {
+		return err
+	}
+	if err := os.Rename(filepath.Join(made, "member"), filepath.Join(dataDir, "member")); err != nil {
+		return err
+	}
+	return os.Remove(made)
 }
 
 func ArchiveEtcdData(dataDir string) error {

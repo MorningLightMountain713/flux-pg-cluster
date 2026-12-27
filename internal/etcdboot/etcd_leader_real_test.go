@@ -25,7 +25,7 @@ func startEtcdPair(t *testing.T, etcd string) [2]string {
 		client, peer := ports[2*i], ports[2*i+1]
 		cfg := &config.Config{MemberName: name, MemberAddress: "127.0.0.1", EtcdClientPort: client, HostEtcdClientPort: client,
 			EtcdPeerPort: peer, HostEtcdPeerPort: peer, EtcdInitialCluster: initial}
-		cmd := exec.Command(etcd, buildEtcdArgs(cfg, t.TempDir(), "leader-test", "new", false, nil)...)
+		cmd := exec.Command(etcd, buildEtcdArgs(cfg, t.TempDir(), "leader-test", "new", nil)...)
 		var logs bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &logs, &logs
 		if err := cmd.Start(); err != nil {

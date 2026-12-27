@@ -9,14 +9,14 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/testkit"
 )
 
-func TestDisabledRecoveryDoesNotWriteForceNewHint(t *testing.T) {
+func TestDisabledRecoveryGivesNoHint(t *testing.T) {
 	cfg := testkit.BootstrapTestConfig()
 	cfg.RebuildEtcdAroundKeptData = false
 	dir := t.TempDir()
-	flag := filepath.Join(dir, "force-new")
-	triggerForceNewCluster(cfg, nil, testkit.TestSystemID, flag, filepath.Join(dir, "cooldown"), filepath.Join(dir, "no-quorum"))
+	flag := filepath.Join(dir, "form-etcd-anew")
+	formEtcdAnew(cfg, nil, testkit.TestSystemID, flag, filepath.Join(dir, "cooldown"), filepath.Join(dir, "no-quorum"))
 	if files.Exists(flag) {
-		t.Fatal("disabled recovery created a force-new-cluster hint")
+		t.Fatal("disabled recovery gave the hint to form etcd anew")
 	}
 }
 

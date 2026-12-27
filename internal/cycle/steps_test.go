@@ -28,7 +28,6 @@ func TestTheCyclesStepsAndTheirOrder(t *testing.T) {
 		"q the data directory's layout",
 		"q the roles' passwords",
 		"q the primary's placement",
-		"q Patroni's control-plane identity",
 		"rejoin an etcd rebuilt without this member",
 		"recover without quorum",
 		"etcd's members",

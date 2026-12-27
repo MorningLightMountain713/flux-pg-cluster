@@ -1,7 +1,6 @@
 package etcdboot
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -121,15 +120,6 @@ func RunPatroniStart() {
 	}
 	_ = os.Remove(paths.PatroniHeld)
 	ec := member.Etcd(cfg)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	id, err := ec.ClusterID(ctx)
-	cancel()
-	if err != nil {
-		pkglog.Fatalf("read Patroni control-plane identity: %v", err)
-	}
-	if err := os.WriteFile(paths.PatroniDCSIdentity, []byte(id+"\n"), 0600); err != nil {
-		pkglog.Fatalf("record Patroni control-plane identity: %v", err)
-	}
 	// The others take a member seen running without an advert for an earlier
 	// image, so the advert comes before Patroni.
 	if plan, err := pgdata.CurrentPostgresPlan(); err != nil {

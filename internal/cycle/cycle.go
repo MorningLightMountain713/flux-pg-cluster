@@ -48,17 +48,17 @@ type agent struct {
 // leaves its hint for the etcd start. They outlive a restart of the agent in
 // a running container.
 type cycleMarks struct {
-	DesiredState        string // how long Flux's list has stood still; files beside it count a member's failed probes
-	NoQuorum            string // cycles in a row without a write quorum
-	Unavailable         string // cycles in a row in which no etcd answered here
-	ForceNewCluster     string // the hint to the etcd start
-	ForceNewClusterLast string // when the hint was last given
+	DesiredState     string // how long Flux's list has stood still; files beside it count a member's failed probes
+	NoQuorum         string // cycles in a row without a write quorum
+	Unavailable      string // cycles in a row in which no etcd answered here
+	FormEtcdAnew     string // the hint to the etcd start
+	FormEtcdAnewLast string // when the hint was last given
 }
 
 // containerMarks are the marks at their places in a member's container.
 func containerMarks() cycleMarks {
 	return cycleMarks{DesiredState: paths.DesiredState, NoQuorum: paths.NoQuorumCount, Unavailable: paths.EtcdUnavailableCount,
-		ForceNewCluster: paths.ForceNewCluster, ForceNewClusterLast: paths.ForceNewClusterLast}
+		FormEtcdAnew: paths.FormEtcdAnew, FormEtcdAnewLast: paths.FormEtcdAnewLast}
 }
 
 // cycle is what one run of the cycle has observed so far. Each step reads
@@ -117,7 +117,6 @@ func cycleSteps() []step {
 		{"the data directory's layout", withQuorum, during(func(c *cycle) { upgrade.ReconcileLayout(c.cfg, c.etcd, c.stable) })},
 		{"the roles' passwords", withQuorum, during(func(c *cycle) { reconcilePostgresCredentials(c.cfg) })},
 		{"the primary's placement", withQuorum, during(func(c *cycle) { placement.ReconcilePrimaryPlacement(c.cfg, c.etcd, c.stable, c.placement) })},
-		{"Patroni's control-plane identity", withQuorum, during((*cycle).reconcileControlPlaneIdentity)},
 		{"rejoin an etcd rebuilt without this member", always, (*cycle).rejoinRebuiltEtcd},
 		{"recover without quorum", always, (*cycle).recoverWithoutQuorum},
 		{"etcd's members", always, (*cycle).listMembers},
@@ -191,12 +190,10 @@ func (c *cycle) rememberMembership() bool {
 	return false
 }
 
-// findEtcd picks the etcd that answers for this member: on the container's
-// port, or on this member's published port, where etcd listens too.
+// findEtcd picks the etcd that runs for this member. One without a quorum is
+// found too: the steps that rejoin or recover are for it.
 func (c *cycle) findEtcd() bool {
-	localEndpoint := fmt.Sprintf("%s://127.0.0.1:%d", c.cfg.EtcdProtocol(), c.cfg.EtcdClientPort)
-	externalEndpoint := fmt.Sprintf("%s://%s:%d", c.cfg.EtcdProtocol(), c.cfg.MemberAddress, c.cfg.HostEtcdClientPort)
-	endpoint := pickHealthyEtcdEndpoint(c.cfg, localEndpoint, externalEndpoint)
+	endpoint := etcdHere(c.cfg)
 	if endpoint == "" {
 		pkglog.Warnf("etcd not reachable on local or external endpoint")
 		c.handleEtcdUnreachable()
@@ -245,34 +242,30 @@ func (c *cycle) reconcilePatroniConfiguration() {
 	patronicfg.ReconcilePatroniDCSConfig(c.cfg, c.etcd, specs)
 }
 
-func (c *cycle) reconcileControlPlaneIdentity() {
-	if err := identity.ReconcilePatroniDCSEpoch(c.cfg, c.etcd, paths.PatroniDCSIdentity, func() error {
-		pkglog.Warnf("verified control-plane identity changed — restarting Patroni to reset its cached Raft term")
-		return proc.Restart(proc.Patroni)
-	}); err != nil {
-		pkglog.Warnf("Patroni control-plane identity reconciliation: %v", err)
-	}
-}
-
 // sustainedNoQuorum reports whether etcd has been without quorum for the
 // configured number of cycles.
 func (c *cycle) sustainedNoQuorum() bool {
 	return !c.quorum && c.noQuorum >= c.cfg.MemberListStableCycles
 }
 
-// rejoinRebuiltEtcd restarts this member's etcd when the others rebuilt the
-// cluster without it: the etcd start then joins with its identity checked.
+// rejoinRebuiltEtcd leaves this member's etcd state when the others run a
+// cluster it is no part of: a quorum answered so, which no wait makes surer.
+// The etcd start then finds no state and joins with its identity checked.
 func (c *cycle) rejoinRebuiltEtcd() bool {
-	if !c.sustainedNoQuorum() || !member.EtcdRestartCooldownExpired() {
+	if c.quorum || !member.EtcdRestartCooldownExpired() {
 		return false
 	}
 	peer := identity.RebuiltWithoutUs(c.cfg)
 	if peer == "" {
 		return false
 	}
-	pkglog.Warnf("the cluster was rebuilt from %s without this member; restarting etcd for an identity-checked rejoin", peer)
+	pkglog.Warnf("the etcd %s runs is not the one this member's state is of; setting the state aside to rejoin", peer)
 	member.MarkEtcdRestart()
-	proc.Restart(proc.Etcd)
+	_ = proc.Stop(proc.Etcd)
+	if err := identity.ArchiveEtcdData(paths.EtcdData); err != nil {
+		pkglog.Errorf("archive etcd data: %v", err)
+	}
+	_ = proc.Start(proc.Etcd)
 	return true
 }
 
@@ -290,9 +283,9 @@ func (c *cycle) recoverWithoutQuorum() bool {
 		pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: %s", reason)
 	} else if authority.IP != c.cfg.MemberAddress {
 		pkglog.Errorf("AUTOMATIC QUORUM RECOVERY BLOCKED: sole authority is %s, not this node", authority.NodeName)
-	} else if newClusterHintDue(c.marks.ForceNewClusterLast, c.newClusterHintEvery) {
+	} else if newClusterHintDue(c.marks.FormEtcdAnewLast, c.newClusterHintEvery) {
 		pkglog.Warnf("automatic recovery authorized: %s", reason)
-		triggerForceNewCluster(c.cfg, member.EtcdTLS(c.cfg), authority.SystemID, c.marks.ForceNewCluster, c.marks.ForceNewClusterLast, c.marks.NoQuorum)
+		formEtcdAnew(c.cfg, member.EtcdTLS(c.cfg), authority.SystemID, c.marks.FormEtcdAnew, c.marks.FormEtcdAnewLast, c.marks.NoQuorum)
 		return true
 	}
 	return false

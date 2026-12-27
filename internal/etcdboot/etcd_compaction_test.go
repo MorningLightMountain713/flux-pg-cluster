@@ -87,7 +87,7 @@ func startEtcd(t *testing.T, etcd string, retention string) string {
 		EtcdInitialCluster:          fmt.Sprintf("node-test=http://127.0.0.1:%d", peer),
 		EtcdAutoCompactionRetention: retention,
 	}
-	args := buildEtcdArgs(cfg, t.TempDir(), "compaction-test", "new", false, nil)
+	args := buildEtcdArgs(cfg, t.TempDir(), "compaction-test", "new", nil)
 	cmd := exec.Command(etcd, args...)
 	var logs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &logs, &logs

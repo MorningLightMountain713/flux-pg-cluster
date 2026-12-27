@@ -54,7 +54,7 @@ type NodeIdentity struct {
 	PostgresTimeline         uint64            `json:"postgres_timeline,omitempty"`
 	PostgresWALPosition      string            `json:"postgres_wal_position,omitempty"`
 	EtcdDataEmpty            bool              `json:"etcd_data_empty"`
-	EtcdVoters               []string          `json:"etcd_voters,omitempty"` // when this member's etcd last had write quorum
+	EtcdVoters               []string          `json:"etcd_voters,omitempty"` // whom this member's etcd counts, asked for a recovery
 	MembershipView           []string          `json:"membership_view"`
 	FormerMembers            []string          `json:"former_members,omitempty"` // remembered addresses the cluster has replaced
 	IdentityError            string            `json:"identity_error,omitempty"`
@@ -82,7 +82,6 @@ func localNodeIdentity(cfg *config.Config) NodeIdentity {
 		NodeName:           cfg.MemberName,
 		PGDataEmpty:        DirectoryIsEmpty(paths.PostgresMount),
 		EtcdDataEmpty:      etcdRecoveryDataEmpty(paths.EtcdData),
-		EtcdVoters:         readVoterRecord(paths.EtcdVoters),
 		MembershipView:     MembershipNames(cfg.EtcdInitialCluster),
 		FormerMembers:      formerMembers(pgdata.DataDir()),
 	}
@@ -115,10 +114,14 @@ func localNodeIdentity(cfg *config.Config) NodeIdentity {
 	return identity
 }
 
-// positionedIdentity is this member's identity with the position its data reaches,
-// which a recovery compares. It reads through a WAL segment to find it.
+// positionedIdentity is this member's identity with what a recovery compares: the
+// position its data reaches, for which it reads through a WAL segment, and the
+// voters its etcd counts, where it holds etcd state.
 func positionedIdentity(cfg *config.Config) NodeIdentity {
 	identity := localNodeIdentity(cfg)
+	if !identity.EtcdDataEmpty {
+		identity.EtcdDataEmpty, identity.EtcdVoters = etcdEvidence(member.OwnEtcdMembers(cfg))
+	}
 	if identity.PGDataEmpty {
 		return identity
 	}
@@ -405,7 +408,7 @@ func evaluateFreshPeerEvidence(cfg *config.Config, results []peerIdentityResult,
 // members the cluster has replaced are not expected (silentFormers).
 // A single PGDATA-bearing node remains authoritative for restore workflows. Of
 // several copies the newest wins (selectNewest), once no etcd state is left or
-// what is left can never regain a quorum (majorityGone). Any ambiguity blocks
+// what is left can never regain a quorum (quorumMayReturn). Any ambiguity blocks
 // creation of a new epoch.
 func evaluateRecoveryAuthority(cfg *config.Config, local NodeIdentity, results []peerIdentityResult) (recoveryAuthority, bool, string) {
 	expectedPeers := len(member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName))
@@ -474,7 +477,7 @@ func evaluateRecoveryAuthority(cfg *config.Config, local NodeIdentity, results [
 	if !allEtcdEmpty {
 		// Members with etcd state are one cluster whose quorum may return. It
 		// cannot once a majority of its voters is gone for good.
-		if reason := majorityGone(dataNodes, all); reason != "" {
+		if reason := quorumMayReturn(all); reason != "" {
 			return recoveryAuthority{}, false, fmt.Sprintf(
 				"%d PostgreSQL copies exist but at least one node retains etcd state: %s", len(dataNodes), reason)
 		}

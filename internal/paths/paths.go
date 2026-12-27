@@ -75,10 +75,6 @@ const (
 	// It is written when the member learns or confirms that cluster (init,
 	// the cycle, a reclone) and read wherever the expected identity is asked.
 	ReplacementIdentity = EtcdData + "/.flux-pg-identity.json"
-	// EtcdVoters keeps etcd's voting members of when this member last saw its
-	// write quorum. The cycle writes it; the member's answer about its own
-	// identity reads it.
-	EtcdVoters = EtcdData + "/.flux-etcd-voters.json"
 )
 
 // Sockets and views between the member's programs.
@@ -97,12 +93,12 @@ const (
 // Marks one program leaves for another, or for its own next start, while the
 // container lasts.
 const (
-	// ForceNewCluster is the cycle's hint to the etcd start that this member
-	// is the authority to form etcd anew. The etcd start checks it again and
-	// consumes it.
-	ForceNewCluster = "/tmp/force-new-cluster"
-	// ForceNewClusterLast is when the cycle last gave that hint.
-	ForceNewClusterLast = "/tmp/force-new-cluster-last-triggered"
+	// FormEtcdAnew is the cycle's hint to the etcd start of a member without
+	// etcd state that this member is the authority to form etcd anew. The etcd
+	// start checks it again and consumes it.
+	FormEtcdAnew = "/tmp/form-etcd-anew"
+	// FormEtcdAnewLast is when the cycle last gave that hint.
+	FormEtcdAnewLast = "/tmp/form-etcd-anew-last"
 	// EtcdLastRestart is when etcd was last started or restarted. The etcd
 	// start and the cycle write it; the cycle reads it before another restart.
 	EtcdLastRestart = "/tmp/etcd-last-restart"
@@ -112,9 +108,6 @@ const (
 	// NoQuorumCount and EtcdUnavailableCount count the cycle's failed looks.
 	NoQuorumCount        = "/tmp/etcd-no-quorum-count"
 	EtcdUnavailableCount = "/tmp/etcd-unavailable-count"
-	// PatroniDCSIdentity is the control-plane identity Patroni was last
-	// started under.
-	PatroniDCSIdentity = "/tmp/patroni-dcs-identity"
 	// PatroniHeld exists while patroni-start holds Patroni back: this member's
 	// Patroni is not running and cannot take over. The upgrade reads it.
 	PatroniHeld = "/tmp/flux-patroni-held"

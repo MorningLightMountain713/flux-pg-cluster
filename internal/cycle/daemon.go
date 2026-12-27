@@ -58,14 +58,18 @@ func RunDaemon(args []string) {
 	}
 }
 
-// pickHealthyEtcdEndpoint tries local then external endpoint via the /health
-// HTTP endpoint (200 or 503 both mean the process is up). Returns the first
-// reachable endpoint or empty string.
-func pickHealthyEtcdEndpoint(cfg *config.Config, local, external string) string {
-	for _, ep := range []string{local, external} {
-		if member.EtcdHealthReachable(ep, cfg) {
-			return ep
-		}
+// etcdHere is where this member's etcd is asked, or "" when none runs. Its peer
+// port says whether it runs: an etcd that has had no quorum since its start
+// serves no client, and one that lost its quorum answers a health check only
+// after seconds. The published port, where etcd listens too, is asked for an
+// etcd that does not run in this container.
+func etcdHere(cfg *config.Config) string {
+	if _, err := member.OwnEtcdMembers(cfg); err == nil {
+		return fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort)
+	}
+	published := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), cfg.MemberAddress, cfg.HostEtcdClientPort)
+	if member.EtcdHealthReachable(published, cfg) {
+		return published
 	}
 	return ""
 }
@@ -104,23 +108,33 @@ func newClusterHintDue(cooldownFile string, cooldownSecs int) bool {
 	last, _ := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
 	elapsed := time.Now().Unix() - last
 	if int(elapsed) < cooldownSecs {
-		pkglog.Infof("force-new-cluster cooldown active (%ds/%ds), skipping", elapsed, cooldownSecs)
+		pkglog.Infof("etcd was formed anew %ds ago; not again within %ds", elapsed, cooldownSecs)
 		return false
 	}
 	return true
 }
 
-func triggerForceNewCluster(cfg *config.Config, sslOpts []string, systemID, flagFile, cooldownFile, noQuorumFile string) {
+// formEtcdAnew forms a new etcd around this member, which the caller has found to
+// be the authority: from the keys its etcd holds, or empty where it holds none.
+func formEtcdAnew(cfg *config.Config, sslOpts []string, systemID, flagFile, cooldownFile, noQuorumFile string) {
 	if !cfg.RebuildEtcdAroundKeptData || member.AnyDCSQuorum(cfg) {
 		pkglog.Infof("control-plane rebuild cancelled: recovery disabled or quorum has returned")
 		return
 	}
 
-	pkglog.Section("QUORUM RECOVERY: TRIGGERING FORCE-NEW-CLUSTER")
-	_ = os.WriteFile(flagFile, []byte("1"), 0o644)
+	pkglog.Section("QUORUM RECOVERY: FORMING ETCD ANEW")
 	_ = os.WriteFile(cooldownFile, []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o644)
 	_ = os.WriteFile(noQuorumFile, []byte("0"), 0o644)
-	proc.Restart(proc.Etcd)
+	if identity.EtcdHasLocalState(paths.EtcdData) {
+		_ = proc.Stop(proc.Etcd)
+		if err := etcdboot.FormFromOwnKeys(cfg, paths.EtcdData); err != nil {
+			pkglog.Errorf("form etcd anew from this member's keys: %v", err)
+		}
+		_ = proc.Start(proc.Etcd)
+	} else {
+		_ = os.WriteFile(flagFile, []byte("1"), 0o644)
+		_ = proc.Restart(proc.Etcd)
+	}
 	localEndpoint := fmt.Sprintf("%s://127.0.0.1:%d", cfg.EtcdProtocol(), cfg.EtcdClientPort)
 	ec := etcdmgr.New(localEndpoint, sslOpts)
 	// Wait for etcd to come up
@@ -131,13 +145,13 @@ func triggerForceNewCluster(cfg *config.Config, sslOpts []string, systemID, flag
 		_, err := ec.MemberList(ctx)
 		cancel()
 		if err == nil {
-			pkglog.Infof("etcd is up after force-new-cluster restart")
+			pkglog.Infof("etcd is up, formed anew")
 			etcdReady = true
 			break
 		}
 	}
 	if !etcdReady {
-		pkglog.Errorf("force-new-cluster restart did not become ready; preserving Patroni DCS keys for the next recovery attempt")
+		pkglog.Errorf("etcd formed anew did not become ready; preserving Patroni DCS keys for the next recovery attempt")
 		return
 	}
 	// Preserve durable dynamic configuration but remove all ephemeral Patroni
@@ -294,16 +308,16 @@ func (c *cycle) handleEtcdUnreachable() {
 	// A restored cluster or total loss of ephemeral etcd commonly leaves no
 	// working endpoint. Recover only after the Flux membership is stable and
 	// every authenticated identity endpoint agrees on a safe authority. This
-	// blocks force-new during partitions and ambiguous multi-primary states.
+	// blocks a new etcd during partitions and ambiguous multi-primary states.
 	if count >= c.cfg.EtcdUnreachableCyclesBeforeRecovery && c.stable && c.cfg.RebuildEtcdAroundKeptData && reachable == 0 {
 		authority, safe, reason := identity.ConfirmRecoveryAuthorityWithPeers(c.cfg)
 		if !safe {
 			pkglog.Errorf("AUTOMATIC DEAD-CLUSTER RECOVERY BLOCKED: %s", reason)
 		} else if authority.IP == c.cfg.MemberAddress {
-			if newClusterHintDue(c.marks.ForceNewClusterLast, c.newClusterHintEvery) {
+			if newClusterHintDue(c.marks.FormEtcdAnewLast, c.newClusterHintEvery) {
 				pkglog.Warnf("automatic dead-cluster recovery authorized: %s", reason)
-				triggerForceNewCluster(c.cfg, member.EtcdTLS(c.cfg), authority.SystemID,
-					c.marks.ForceNewCluster, c.marks.ForceNewClusterLast, c.marks.NoQuorum)
+				formEtcdAnew(c.cfg, member.EtcdTLS(c.cfg), authority.SystemID,
+					c.marks.FormEtcdAnew, c.marks.FormEtcdAnewLast, c.marks.NoQuorum)
 			}
 			return
 		} else {
@@ -374,7 +388,10 @@ func updateClusterEnv(cfg *config.Config, desiredIPs []string) error {
 func recordVoters(cfg *config.Config, members []etcdmgr.Member) {
 	ips := member.VoterIPs(members)
 	voters, hosts := strings.Join(ips, ","), etcdboot.PatroniEtcdHosts(cfg, ips)
-	identity.WriteVoterRecord(paths.EtcdVoters, ips)
+	// The etcd start and a rebuild write the record too.
+	if stored, err := member.Load(); err == nil {
+		cfg.EtcdVoters, cfg.PatroniEtcdHosts = stored.EtcdVoters, stored.PatroniEtcdHosts
+	}
 	if voters == cfg.EtcdVoters && hosts == cfg.PatroniEtcdHosts {
 		return
 	}

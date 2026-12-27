@@ -29,6 +29,7 @@ Usage:
 Subcommands:
   init         Run one-shot cluster initialization (replaces entrypoint.sh)
   etcd-start   Start etcd with join/bootstrap logic (replaces start-etcd.sh)
+  etcd-vote    Ask etcd's voters to promote this member until it votes
   daemon       Run the cluster reconciliation loop (replaces update-cluster.sh)
   proxy        Run TCP proxy routing writes to the current Patroni primary
   backup       Run periodic pg_dumpall backups on the primary (opt-in)
@@ -69,6 +70,8 @@ func main() {
 		etcdboot.RunInit(os.Args[2:])
 	case "etcd-start":
 		etcdboot.RunEtcdStart(os.Args[2:])
+	case "etcd-vote":
+		etcdboot.RunEtcdVote()
 	case "daemon":
 		cycle.RunDaemon(os.Args[2:])
 	case "proxy":

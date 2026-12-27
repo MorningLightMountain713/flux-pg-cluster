@@ -2,7 +2,6 @@ package identity
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/testkit"
@@ -140,63 +138,5 @@ func TestNewControlPlaneReceivesUniqueIdentity(t *testing.T) {
 	}
 	if a == b || !strings.HasPrefix(a, "cluster-") {
 		t.Fatalf("control-plane identities reused: %s %s", a, b)
-	}
-}
-
-func TestPatroniClientResetsOnlyForVerifiedChangedDCS(t *testing.T) {
-	for _, scenario := range []string{"unchanged", "changed", "foreign", "restart-failed"} {
-		t.Run(scenario, func(t *testing.T) {
-			cfg := testkit.BootstrapTestConfig()
-			cfg.ExpectedSystemID = testkit.TestSystemID
-			dir := t.TempDir()
-			marker := filepath.Join(dir, "epoch")
-			if err := os.WriteFile(marker, []byte("1\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			id := testkit.TestSystemID
-			if scenario == "foreign" {
-				id = "7658016226426196167"
-			}
-			epoch := "2"
-			if scenario == "unchanged" {
-				epoch = "1"
-			}
-			script := `#!/bin/sh
-case "$*" in
- *'get --print-value-only'*) printf '%s\n' '` + id + `';;
- *'endpoint status'*) printf '%s\n' '[{"Status":{"header":{"cluster_id":` + epoch + `}}}]';;
- *) exit 1;;
-esac
-`
-			testkit.WriteFakeEtcdctl(t, dir, script)
-			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			calls := 0
-			err := ReconcilePatroniDCSEpoch(cfg, etcdmgr.New("http://unused", nil), marker, func() error {
-				calls++
-				if scenario == "restart-failed" {
-					return errors.New("supervisor unavailable")
-				}
-				return nil
-			})
-			data, _ := os.ReadFile(marker)
-			switch scenario {
-			case "unchanged":
-				if err != nil || calls != 0 || string(data) != "1\n" {
-					t.Fatalf("unexpected reset: %d %s %v", calls, data, err)
-				}
-			case "changed":
-				if err != nil || calls != 1 || string(data) != "2\n" {
-					t.Fatalf("client not reset: %d %s %v", calls, data, err)
-				}
-			case "foreign":
-				if err == nil || calls != 0 || string(data) != "1\n" {
-					t.Fatalf("foreign DCS accepted: %d %s %v", calls, data, err)
-				}
-			case "restart-failed":
-				if err == nil || string(data) != "1\n" {
-					t.Fatal("failed restart consumed identity change")
-				}
-			}
-		})
 	}
 }

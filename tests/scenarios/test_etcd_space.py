@@ -109,7 +109,7 @@ def test_nospace_and_recovery(cluster, pg_password, quota_bytes):
         # Hold NOSPACE for longer than the agent's three-cycle quorum probe and Patroni's ttl.
         run.settle(300)
         run.extra["agent_log_during_nospace"] = {
-            name: _sh(cluster, name, "grep -iE 'quorum|dead|force-new|recover|nospace|space' /var/log/supervisor/updater.out.log | tail -40")[1]
+            name: _sh(cluster, name, "grep -iE 'quorum|dead|anew|recover|nospace|space' /var/log/supervisor/updater.out.log | tail -40")[1]
             for name in BASE_NODES
         }
         t_recover = run.timeline.mark("recovering: delete, compact, defragment, disarm")
