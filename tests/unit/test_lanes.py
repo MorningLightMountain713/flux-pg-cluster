@@ -37,3 +37,11 @@ def test_every_scenario_file_is_in_a_lane():
     in_a_lane = {path for args in _lanes().values() for path in re.findall(r"tests/scenarios/\S+\.py", args)}
     there = {str(p.relative_to(ROOT)) for p in (ROOT / "tests/scenarios").glob("test_*.py")}
     assert there - in_a_lane == set()
+
+
+def test_every_go_test_is_in_a_file_go_runs():
+    """Go runs the tests of *_test.go alone; in another file they compile into the product and never run."""
+    root = Path(__file__).resolve().parents[2]
+    stray = [str(f.relative_to(root)) for d in ("cmd", "internal") for f in (root / d).rglob("*.go")
+             if not f.name.endswith("_test.go") and "\nfunc Test" in f.read_text()]
+    assert not stray, f"tests that never run: {stray}"
