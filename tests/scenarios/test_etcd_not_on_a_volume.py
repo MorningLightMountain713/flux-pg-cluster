@@ -6,8 +6,10 @@ member then comes back without etcd's state and joins as a learner, which has no
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -39,8 +41,11 @@ def running(cluster, project_dir, compose_cmd, built_image):
 
 @pytest.fixture
 def recreate(running, project_dir, compose_cmd):
-    """recreate(name): a new container for this member, PostgreSQL's data kept and etcd's directory empty."""
-    def one(name: str) -> None:
+    """recreate(name): a new container for this member, PostgreSQL's data kept and etcd's directory empty. The old one is
+    killed, or with ``stopped`` stopped first, as FluxOS does."""
+    def one(name: str, *, stopped: bool = False) -> None:
+        if stopped:
+            subprocess.run(["docker", "stop", "-t", "20", BASE_NODES[name].container_name], check=True, capture_output=True)
         subprocess.run(["docker", "rm", "-f", BASE_NODES[name].container_name], check=True, capture_output=True)
         subprocess.run(["docker", "volume", "rm", f"{PROJECT}_etcd_data{name[-1]}"], check=True, capture_output=True)
         subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", name], cwd=project_dir, check=True, capture_output=True)
@@ -80,6 +85,16 @@ def _assert_whole(cluster, system_id: str) -> None:
     present = "ETCD_VOTERS=" + ",".join(sorted(cfg.ip for cfg in BASE_NODES.values()))
     wait_until("not every member records all three as present", lambda: all(
         cluster._container(n).exec_run(["grep", "-qx", present, "/etc/cluster_env"]).exit_code == 0 for n in BASE_NODES), timeout=150)
+
+
+def _patroni_waited(cluster, name: str) -> float:
+    """Seconds from this container's first start to the moment its member went on to run Patroni."""
+    container = cluster._container(name)
+    first = re.search(r"^(\S+ \S+): version: ", container.logs().decode(errors="replace"), re.MULTILINE)
+    went_on = re.findall(r"^PATRONI STARTING: (.+)$", container.exec_run(["cat", "/var/log/supervisor/patroni.out.log"]).output.decode(), re.MULTILINE)
+    assert first and went_on, f"{name} did not come to start Patroni"
+    begun = datetime.strptime(first[1], "%Y-%m-%d %H:%M:%S")
+    return (datetime.strptime(" ".join(went_on[0].replace("UTC ", "").split()), "%a %b %d %H:%M:%S %Y") - begun).total_seconds()
 
 
 def _replicas_first(cluster) -> list[str]:
@@ -139,7 +154,8 @@ def test_members_recreated_before_the_others_were_promoted_come_back(running, re
 @pytest.mark.timeout(2400)
 def test_an_update_that_recreates_a_member_every_30_seconds_keeps_etcd(running, recreate, pg_password):
     """Each member votes again before the next one goes, so etcd is never without a quorum for good. FluxOS starts a
-    new container a second time about 11 seconds in."""
+    new container a second time about 11 seconds in. A member waits one ttl before it runs Patroni, for what its last
+    one may have promised: from the container's first start, whatever the second one and the start-up take of it."""
     cluster = running
     before = _etcd_cluster(cluster, "postgres-node1")
     assert before is not None, "a healthy member's etcd does not answer"
@@ -148,13 +164,17 @@ def test_an_update_that_recreates_a_member_every_30_seconds_keeps_etcd(running, 
         for turn in (1, 2):
             for name in _replicas_first(cluster):
                 due = time.time() + 30
-                recreate(name)
+                recreate(name, stopped=True)
                 run.timeline.mark("recreated", member=name, turn=turn)
                 time.sleep(11)
                 subprocess.run(["docker", "restart", "-t", "5", BASE_NODES[name].container_name], check=True, capture_output=True)
                 time.sleep(max(0.0, due - time.time()))
             cluster.wait_for_healthy(expected_members=3, timeout=900)
             assert _etcd_cluster(cluster, "postgres-node1") == before, f"etcd lost its quorum for good and was formed anew in turn {turn}"
+            ttl = int(cluster._container("postgres-node1").exec_run(["printenv", "PATRONI_TTL"]).output)
+            waited = {name: _patroni_waited(cluster, name) for name in BASE_NODES}
+            run.timeline.mark("waited before Patroni", ttl=ttl, **waited)
+            assert all(ttl - 1 <= s <= ttl + 4 for s in waited.values()), f"seconds from a container's start to Patroni, at a ttl of {ttl}: {waited}"
         run.wait_for_writes_after(time.time(), timeout=60)
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost acknowledged writes {result.lost[:20]}"

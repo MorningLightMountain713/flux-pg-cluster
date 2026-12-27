@@ -34,7 +34,7 @@ n-recovery-b|tests/scenarios/test_recovery_settings.py -k "not (lost_etcd or fai
 n-recovery-proxy|tests/scenarios/test_recovery_settings.py -k proxies_serve
 n-unmounted-a|tests/scenarios/test_etcd_not_on_a_volume.py -k the_first_still_a_learner
 n-unmounted-b|tests/scenarios/test_etcd_not_on_a_volume.py -k the_first_promoted
-n-unmounted-c|tests/scenarios/test_etcd_not_on_a_volume.py -k every_30_seconds
+n-unmounted-c|tests/scenarios/test_etcd_not_on_a_volume.py -k every_30_seconds --timers production
 n-unmounted-d|tests/scenarios/test_etcd_not_on_a_volume.py -k from_before_the_rebuild
 n-unmounted-e|tests/scenarios/test_etcd_not_on_a_volume.py -k no_new_cluster
 n-unmounted-f|tests/scenarios/test_etcd_not_on_a_volume.py -k undo_acknowledged_writes

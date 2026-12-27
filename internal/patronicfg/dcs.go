@@ -152,19 +152,26 @@ func ReconcilePatroniDCSConfig(cfg *config.Config, ec settings.PatroniConfigStor
 // moves every member to quorum commit, so no member still running the earlier
 // release acknowledges a write no replica holds while the rest are replaced.
 func ApplyDCSConfigThroughPeers(cfg *config.Config) {
+	var others []string
 	for _, hostPort := range config.List(cfg.EtcdHosts) {
-		host, _, err := net.SplitHostPort(hostPort)
-		if err != nil || host == cfg.MemberAddress {
-			continue
+		if host, _, err := net.SplitHostPort(hostPort); err == nil && host != cfg.MemberAddress {
+			others = append(others, hostPort)
 		}
-		ec := etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), hostPort), member.EtcdTLS(cfg))
+	}
+	through := func(hostPort string) *etcdmgr.Client {
+		return etcdmgr.New(fmt.Sprintf("%s://%s", cfg.EtcdProtocol(), hostPort), member.EtcdTLS(cfg))
+	}
+	for hostPort, specs := range member.Answering(others, func(hostPort string) (settings.Agreement, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		specs, err := settings.MemberSpecs(ctx, cfg, ec)
+		defer cancel()
+		specs, err := settings.MemberSpecs(ctx, cfg, through(hostPort))
 		if err != nil {
-			cancel()
 			pkglog.Warnf("the members' settings through %s: %v", hostPort, err)
-			continue
 		}
+		return specs, err
+	}) {
+		ec := through(hostPort)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		if specs == settings.SpecsAgree {
 			specs = settings.SpecsUnknown // this member has not advertised its own: the others' reconcile decides
 		}

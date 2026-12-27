@@ -32,6 +32,9 @@ import (
 // cluster environment file every other program reads.
 func RunInit(args []string) {
 	pkglog.Section("FLUX PG CLUSTER — DYNAMIC PATRONI CLUSTER (Go agent)")
+	if err := containerWait().begin(); err != nil {
+		pkglog.Warnf("note the start of the wait before Patroni: %v", err)
+	}
 	initVolume()
 	warnOfEtcdMount()
 

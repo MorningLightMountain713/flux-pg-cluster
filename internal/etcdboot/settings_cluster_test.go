@@ -2,6 +2,7 @@ package etcdboot
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,11 +30,13 @@ func TestPatroniStartsAfterThePromiseAndOnceEtcdAnswers(t *testing.T) {
 	var out strings.Builder
 	var pauses []time.Duration
 	asked := 0
-	beforePatroni(&config.Config{EtcdClientPort: 2379, TLSEnabled: true}, &out, 30*time.Second,
+	left := []time.Duration{30 * time.Second, 5 * time.Second, 0} // the promise grew while it ran out
+	beforePatroni(&config.Config{EtcdClientPort: 2379, TLSEnabled: true}, &out,
+		func() time.Duration { d := left[0]; left = left[1:]; return d },
 		func() bool { asked++; return asked == 3 },
 		func(d time.Duration) { pauses = append(pauses, d) })
-	if len(pauses) != 3 || pauses[0] != 30*time.Second || pauses[1] != 2*time.Second || pauses[2] != 2*time.Second {
-		t.Fatalf("paused %v, want the promise and then 2 s for each look that found no etcd", pauses)
+	if !slices.Equal(pauses, []time.Duration{30 * time.Second, 5 * time.Second, 2 * time.Second, 2 * time.Second}) {
+		t.Fatalf("paused %v, want the promise, what it grew by, and then 2 s for each look that found no etcd", pauses)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	want := []string{"PATRONI STARTING:", "Config file: /etc/patroni/patroni.yml", "User:", "Waiting for etcd...",

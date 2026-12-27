@@ -108,6 +108,9 @@ const (
 	// NoQuorumCount and EtcdUnavailableCount count the cycle's failed looks.
 	NoQuorumCount        = "/tmp/etcd-no-quorum-count"
 	EtcdUnavailableCount = "/tmp/etcd-unavailable-count"
+	// PatroniWait notes since when this member waits before it runs Patroni. The
+	// container's first program writes it, patroni-start reads and removes it.
+	PatroniWait = "/tmp/flux-patroni-wait.json"
 	// PatroniHeld exists while patroni-start holds Patroni back: this member's
 	// Patroni is not running and cannot take over. The upgrade reads it.
 	PatroniHeld = "/tmp/flux-patroni-held"

@@ -2,6 +2,7 @@ package etcdboot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -103,6 +104,20 @@ func decideExistingData(anyPeerReachable, peerKnowsUs bool) (existingDataAction,
 	return startExistingData, "no peers reachable — preserving and starting existing etcd state"
 }
 
+// membersOf asks the etcd at an address for its member list, which it gives with
+// a quorum only.
+func membersOf(cfg *config.Config) func(ip string) ([]etcdmgr.Member, error) {
+	return func(ip string) ([]etcdmgr.Member, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		members, err := member.EtcdAt(cfg, ip, cfg.HostEtcdClientPort).MemberList(ctx)
+		if err == nil && len(members) == 0 {
+			err = errors.New("an empty member list")
+		}
+		return members, err
+	}
+}
+
 // settleExistingData asks the first peer that answers whether it lists this
 // member, without starting an etcd on the data first: a stale etcd would send
 // Raft messages of a high term and disturb the cluster.
@@ -111,27 +126,21 @@ func (s *etcdStart) settleExistingData() {
 	pkglog.Infof("data directory present; checking peers...")
 	anyPeerReachable := false
 	peerKnowsUs := false
-	for _, ip := range s.otherIPs {
-		ec := member.EtcdAt(cfg, ip, cfg.HostEtcdClientPort)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		members, err := ec.MemberList(ctx)
-		cancel()
-		if err == nil && len(members) > 0 {
-			anyPeerReachable = true
-			vctx, vcancel := context.WithTimeout(context.Background(), 20*time.Second)
-			identityErr := identity.ValidatePeerCluster(vctx, cfg, ec)
-			vcancel()
-			if identityErr != nil {
-				pkglog.Fatalf("refusing etcd convergence: %v", identityErr)
-			}
-			if etcdmgr.FindByName(members, cfg.MemberName) != nil {
-				pkglog.Infof("peer %s knows about us", ip)
-				peerKnowsUs = true
-			} else {
-				pkglog.Infof("peer %s does not know about us (we may have been removed)", ip)
-			}
-			break
+	for ip, members := range member.Answering(s.otherIPs, membersOf(cfg)) {
+		anyPeerReachable = true
+		vctx, vcancel := context.WithTimeout(context.Background(), 20*time.Second)
+		identityErr := identity.ValidatePeerCluster(vctx, cfg, member.EtcdAt(cfg, ip, cfg.HostEtcdClientPort))
+		vcancel()
+		if identityErr != nil {
+			pkglog.Fatalf("refusing etcd convergence: %v", identityErr)
 		}
+		if etcdmgr.FindByName(members, cfg.MemberName) != nil {
+			pkglog.Infof("peer %s knows about us", ip)
+			peerKnowsUs = true
+		} else {
+			pkglog.Infof("peer %s does not know about us (we may have been removed)", ip)
+		}
+		break
 	}
 
 	action, why := decideExistingData(anyPeerReachable, peerKnowsUs)
@@ -417,15 +426,8 @@ func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, f
 		delay := time.Duration(cfg.EtcdJoinRetryDelaySeconds) * time.Second
 		peerURL := member.OwnPeerURL(cfg)
 		pkglog.Infof("peer discovery attempt %d/%d", attempt, maxRetries)
-		for _, ip := range otherIPs {
-			endpoint := fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdClientPort)
-			ec := etcdmgr.New(endpoint, sslOpts)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			members, err := ec.MemberList(ctx)
-			cancel()
-			if err != nil {
-				continue
-			}
+		for ip, members := range member.Answering(otherIPs, membersOf(cfg)) {
+			ec := etcdmgr.New(fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdClientPort), sslOpts)
 			anyReachable = true
 			vctx, vcancel := context.WithTimeout(context.Background(), 20*time.Second)
 			identityErr := identity.ValidatePeerCluster(vctx, cfg, ec)
@@ -464,7 +466,7 @@ func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, f
 
 			pkglog.Infof("adding this node to the existing cluster as learner via %s", ip)
 			actx, acancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err = ec.MemberAddLearner(actx, cfg.MemberName, peerURL)
+			err := ec.MemberAddLearner(actx, cfg.MemberName, peerURL)
 			acancel()
 			if err != nil {
 				if strings.Contains(err.Error(), "too many learner members") {

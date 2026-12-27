@@ -69,9 +69,12 @@ func etcdAnswersHere(cfg *config.Config) bool {
 
 // beforePatroni is what comes before Patroni may be started: the pause in
 // which a promise this member gave another primary runs out, then the wait for
-// this member's etcd. Each stage is a line in Patroni's log.
-func beforePatroni(cfg *config.Config, out io.Writer, promise time.Duration, etcdAnswers func() bool, pause func(time.Duration)) {
-	pause(promise)
+// this member's etcd. promiseLeft is asked again after each pause: the promise
+// may have grown meanwhile. Each stage is a line in Patroni's log.
+func beforePatroni(cfg *config.Config, out io.Writer, promiseLeft func() time.Duration, etcdAnswers func() bool, pause func(time.Duration)) {
+	for left := promiseLeft(); left > 0; left = promiseLeft() {
+		pause(left)
+	}
 	who := "?"
 	if u, err := user.Current(); err == nil {
 		who = u.Username
@@ -97,7 +100,11 @@ func RunPatroniStart() {
 		adoptClusterEnv(values)
 	}
 	_ = os.Setenv("HOME", postgresHome)
-	beforePatroni(cfg, os.Stdout, time.Duration(settings.PromiseSeconds(cfg, pgdata.DataDir(), paths.PatroniTTL))*time.Second,
+	wait := containerWait()
+	remaining := wait.remaining(time.Since)
+	beforePatroni(cfg, os.Stdout, func() time.Duration {
+		return remaining(time.Duration(settings.PromiseSeconds(cfg, pgdata.DataDir(), paths.PatroniTTL)) * time.Second)
+	},
 		func() bool { return etcdAnswersHere(cfg) }, time.Sleep)
 	_ = os.Remove(paths.PatroniHeld)
 	for {
@@ -134,6 +141,9 @@ func RunPatroniStart() {
 	// postmaster could start again.
 	if err := proc.StdinFromDevNull(); err != nil {
 		pkglog.Fatalf("stdin from /dev/null: %v", err)
+	}
+	if err := wait.end(); err != nil {
+		pkglog.Fatalf("%v", err)
 	}
 	// CPython resolves a bare argv[0] through PATH to locate its venv. Preserve
 	// the absolute interpreter name even when a legacy deployment supplies PATH.
