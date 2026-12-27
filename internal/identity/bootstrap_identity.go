@@ -190,8 +190,8 @@ func DirectoryIsEmpty(path string) bool {
 }
 
 // EtcdDataDirectoryIsFresh applies the same strict empty-directory policy as
-// DirectoryIsEmpty, except for the agent-owned .etcd3_api breadcrumb. The
-// marker is written before execing etcd and is not etcd state; treating it as
+// DirectoryIsEmpty, except for the agent's own .etcd3_api breadcrumb and
+// mark. Both are written before execing etcd and are not etcd state; treating them as
 // preserved state prevents an otherwise fresh node from ever retrying a safe
 // bootstrap after an unsuccessful etcd launch.
 func EtcdDataDirectoryIsFresh(path string) bool {
@@ -203,7 +203,7 @@ func EtcdDataDirectoryIsFresh(path string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if entry.Name() != ".etcd3_api" || !entry.Type().IsRegular() {
+		if entry.Name() != ".etcd3_api" && entry.Name() != etcdMarkFile || !entry.Type().IsRegular() {
 			return false
 		}
 	}

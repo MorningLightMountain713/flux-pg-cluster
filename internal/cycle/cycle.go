@@ -123,6 +123,9 @@ func cycleSteps() []step {
 		{"the placement cohort and etcd's voters", withQuorum, during(func(c *cycle) {
 			identity.RememberPlacementCohort(c.cfg, c.etcd, c.members)
 			recordVoters(c.cfg, c.members)
+			if err := identity.KeepEtcdMark(paths.EtcdData, paths.PostgresMount, c.cfg.MemberAddress); err != nil {
+				pkglog.Warnf("%v", err)
+			}
 		})},
 		{"remember the committed members", always, (*cycle).rememberCommittedMembers},
 		{"former members", withQuorum, during((*cycle).recordFormerMembers)},
@@ -259,7 +262,7 @@ func (c *cycle) rejoinRebuiltEtcd() bool {
 	if peer == "" {
 		return false
 	}
-	pkglog.Warnf("the etcd %s runs is not the one this member's state is of; setting the state aside to rejoin", peer)
+	pkglog.Warnf("the cluster was rebuilt from %s without this member; setting its etcd state aside to rejoin", peer)
 	member.MarkEtcdRestart()
 	_ = proc.Stop(proc.Etcd)
 	if err := identity.ArchiveEtcdData(paths.EtcdData); err != nil {

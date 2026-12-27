@@ -66,17 +66,9 @@ func quorumMayReturn(nodes []peerIdentityResult) string {
 	return ""
 }
 
-// RebuiltWithoutUs is a peer whose etcd has a quorum that this member's etcd is
-// no part of, for the database it is pinned to, or "". A member is known by its
-// ID: it keeps its name when etcd is formed anew, and state from before then
-// belongs to a cluster that is gone.
+// RebuiltWithoutUs is a peer whose etcd has a quorum this member is no part of,
+// for the database it is pinned to, or "".
 func RebuiltWithoutUs(cfg *config.Config) string {
-	own := ""
-	if members, err := member.OwnEtcdMembers(cfg); err == nil {
-		if self := member.OwnEtcdEntry(cfg, members); self != nil {
-			own = self.ID
-		}
-	}
 	for _, ip := range member.CandidateIPs(cfg) {
 		if ip == cfg.MemberAddress {
 			continue
@@ -89,7 +81,7 @@ func RebuiltWithoutUs(cfg *config.Config) string {
 			members, err = ec.MemberList(ctx)
 		}
 		cancel()
-		if err != nil || len(members) == 0 || lists(members, cfg.MemberName, own) {
+		if err != nil || len(members) == 0 || etcdmgr.FindByName(members, cfg.MemberName) != nil {
 			continue
 		}
 		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
@@ -100,11 +92,4 @@ func RebuiltWithoutUs(cfg *config.Config) string {
 		}
 	}
 	return ""
-}
-
-// lists reports whether members holds the etcd member with this ID under this
-// name. With no ID, of an etcd that does not answer, the name decides.
-func lists(members []etcdmgr.Member, name, id string) bool {
-	listed := etcdmgr.FindByName(members, name)
-	return listed != nil && (id == "" || listed.ID == id)
 }

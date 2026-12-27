@@ -293,7 +293,7 @@ func etcdRecoveryDataEmpty(dataDir string) bool {
 	}
 	for _, entry := range entries {
 		switch entry.Name() {
-		case ".etcd3_api", ".flux-pg-identity.json", filepath.Base(paths.PlacementCohort), filepath.Base(paths.PatroniTTL):
+		case ".etcd3_api", etcdMarkFile, ".flux-pg-identity.json", filepath.Base(paths.PlacementCohort), filepath.Base(paths.PatroniTTL):
 			if !entry.Type().IsRegular() {
 				return false
 			}

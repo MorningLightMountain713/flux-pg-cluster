@@ -37,6 +37,7 @@ n-unmounted-b|tests/scenarios/test_etcd_not_on_a_volume.py -k the_first_promoted
 n-unmounted-c|tests/scenarios/test_etcd_not_on_a_volume.py -k every_30_seconds
 n-unmounted-d|tests/scenarios/test_etcd_not_on_a_volume.py -k from_before_the_rebuild
 n-unmounted-e|tests/scenarios/test_etcd_not_on_a_volume.py -k no_new_cluster
+n-unmounted-f|tests/scenarios/test_etcd_not_on_a_volume.py -k undo_acknowledged_writes
 n-spec|tests/scenarios/test_spec_change.py
 n-lost-op|tests/scenarios/test_lost_for_good.py --timers production
 n-lost-auto|tests/scenarios/test_lost_for_good.py --timers production -k "bring_the_cluster_back and (5-3 or 3-2)" --etcd-env REPLACE_LOST_MAJORITY=true

@@ -60,6 +60,12 @@ func RunEtcdStart(args []string) {
 
 	s := &etcdStart{cfg: cfg, dataDir: paths.EtcdData, hint: paths.FormEtcdAnew, token: etcdToken,
 		otherIPs: member.OtherIPsFromInitialCluster(cfg.EtcdInitialCluster, cfg.MemberName)}
+	if identity.EtcdHasLocalState(s.dataDir) && identity.EtcdDirectoryIsFromEarlier(s.dataDir, paths.PostgresMount, cfg.MemberAddress) {
+		pkglog.Warnf("etcd's directory is from earlier: this member has used another one since. Its state is set aside")
+		if err := identity.ArchiveEtcdData(s.dataDir); err != nil {
+			pkglog.Fatalf("archive etcd data: %v", err)
+		}
+	}
 	s.forceRejoin = !identity.EtcdHasLocalState(s.dataDir)
 	s.dataPresent = identity.EtcdHasLocalState(s.dataDir)
 
@@ -278,6 +284,10 @@ func (s *etcdStart) start() {
 	pkglog.Infof("starting etcd: etcd %s", strings.Join(args, " "))
 	if s.state == "existing" {
 		_ = proc.Start(proc.EtcdVote)
+	}
+	// Before etcd runs: a directory it has run on must be known for the last one.
+	if err := identity.MarkEtcdDirectory(s.dataDir, paths.PostgresMount, cfg.MemberAddress); err != nil {
+		pkglog.Fatalf("%v", err)
 	}
 	// The mark of a restart is written before etcd replaces this program, so
 	// the cycle's wait after a restart counts from now and it does not take

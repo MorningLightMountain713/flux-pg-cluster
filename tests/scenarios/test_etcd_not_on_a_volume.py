@@ -196,6 +196,54 @@ def test_a_member_whose_etcd_directory_is_from_before_the_rebuild_comes_back(run
     _assert_whole(cluster, system_id)
 
 
+@pytest.mark.timeout(2400)
+def test_an_old_etcd_directory_on_every_member_does_not_undo_acknowledged_writes(running, recreate, project_dir, compose_cmd, pg_password,
+                                                                                request):
+    """etcd's mount goes out of the spec and comes back, each time in an update that recreates the members one after
+    another. The directories are those of before: together they have a quorum, and name a leader and synchronous
+    standbys of then. The update takes both standbys down before the primary, which acknowledges writes alone meanwhile.
+    The leader of then goes second: it waits with its old lease when the last member completes the old quorum."""
+    cluster = running
+    system_id = cluster.wait_for_pg_system_id("postgres-node1")
+    old = {name: f"{PROJECT}_etcd_before{name[-1]}" for name in BASE_NODES}
+    request.addfinalizer(lambda: subprocess.run(["docker", "volume", "rm", "-f", *old.values()], check=False, capture_output=True))
+    leader_of_then = cluster.get_leader()
+    # Copied from members at rest, as a container that is removed leaves its directory: the primary's last.
+    order = _replicas_first(cluster)
+    for name in order:
+        subprocess.run(["docker", "stop", "-t", "30", BASE_NODES[name].container_name], check=True, capture_output=True)
+        _volume("cp -a /v0/. /v1/", f"{PROJECT}_etcd_data{name[-1]}", old[name])
+    subprocess.run(["docker", "start", *(BASE_NODES[n].container_name for n in order)], check=True, capture_output=True)
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+
+    # Out: every member recreated with an empty directory, and another primary than then.
+    for name in _replicas_first(cluster):
+        recreate(name)
+        cluster.wait_for_healthy(expected_members=3, timeout=480)
+    if cluster.get_leader() == leader_of_then:
+        recreate(node_for_member(leader_of_then))
+        cluster.wait_for_healthy(expected_members=3, timeout=480)
+    assert cluster.get_leader() != leader_of_then, "the primary is the one of then: the case proves nothing"
+
+    primary, then = node_for_member(cluster.get_leader()), node_for_member(leader_of_then)
+    other = next(n for n in BASE_NODES if n not in (primary, then))
+    with MeasuredRun(cluster, pg_password, "old-etcd-directories", first=BASE_NODES[primary].ip) as run:
+        run.settle(10)
+        for name in (other, then, primary):
+            container, volume = BASE_NODES[name].container_name, f"{PROJECT}_etcd_data{name[-1]}"
+            subprocess.run(["docker", "stop", "-t", "20", container], check=True, capture_output=True)
+            subprocess.run(["docker", "rm", "-f", container], check=True, capture_output=True)
+            _volume("find /v0 -mindepth 1 -delete; cp -a /v1/. /v0/; test -d /v0/member", volume, old[name])
+            subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", name], cwd=project_dir, check=True, capture_output=True)
+            run.timeline.mark("back on its old directory", member=name)
+            run.settle(20)
+        cluster.wait_for_healthy(expected_members=3, timeout=900)
+        run.wait_for_writes_after(time.time(), timeout=120)
+    for result in run.results.values():
+        assert not result.lost, f"{result.writer} lost {len(result.lost)} acknowledged writes: {result.lost[:20]}"
+    _assert_whole(cluster, system_id)
+
+
 NOT_MOUNTED = "etcd's directory /var/lib/etcd is not a mount"
 
 

@@ -168,25 +168,6 @@ func TestMembersThatLostTheirEtcdStateOneAfterAnother(t *testing.T) {
 	}
 }
 
-// etcd formed anew has a member of the same name; its ID tells the two apart.
-func TestAMemberIsListedByItsIDNotItsName(t *testing.T) {
-	members := []etcdmgr.Member{{ID: "a1", Name: "node-a"}, {ID: "b1", Name: "node-b"}}
-	for _, c := range []struct {
-		what, name, id string
-		want           bool
-	}{
-		{"this very member", "node-b", "b1", true},
-		{"its state is from before", "node-b", "b0", false},
-		{"not a member", "node-c", "b1", false},
-		{"its etcd does not answer: by its name", "node-b", "", true},
-		{"its etcd does not answer, not a member", "node-c", "", false},
-	} {
-		if got := lists(members, c.name, c.id); got != c.want {
-			t.Errorf("%s: %v", c.what, got)
-		}
-	}
-}
-
 func TestWhatAMembersEtcdSaysInARecovery(t *testing.T) {
 	applied := []etcdmgr.Member{
 		{ID: "a1", PeerURLs: "https://192.0.2.10:2380", ClientURLs: "https://192.0.2.10:2379"},
