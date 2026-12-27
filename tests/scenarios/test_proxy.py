@@ -20,6 +20,8 @@ import psycopg2
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, NET
+from tests.helpers.measure import node_for_member
+from tests.helpers.waiting import wait_until
 
 
 PROXY_PORT = 5433
@@ -164,3 +166,25 @@ def test_proxy_routes_in_a_cluster_whose_members_were_all_replaced_once(cluster,
                 failed.append(f"{cfg.ip}: {str(exc).strip()[-90:]}")
         time.sleep(1)
     assert not failed, f"{len(failed)} of {tried} connections through the proxies failed: {failed[:3]}"
+
+
+def test_a_members_proxy_answers_soon_after_its_container_starts(cluster, pg_password):
+    """A client gets the primary, or is told there is none, as soon as the member's programs run: well before the member
+    itself is back, which waits one ttl first."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    primary = node_for_member(cluster.get_leader())
+    node = next(n for n in BASE_NODES if n != primary)
+    container = cluster._container(node)
+    container.restart(timeout=20)
+
+    def answers() -> bool:
+        try:
+            _connect_via_proxy(BASE_NODES[node].ip, pg_password).close()
+        except psycopg2.OperationalError as refused:
+            return "no primary is reachable from this member" in str(refused)
+        return True
+
+    wait_until(f"the proxy of {node} did not answer", answers, timeout=90, every=0.5)
+    up = int(container.exec_run(["ps", "-o", "etimes=", "-p", "1"]).output)
+    assert up < 20, f"the proxy answered {up} s after the container's start"
+    cluster.wait_for_healthy(expected_members=3, timeout=300)

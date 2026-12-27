@@ -10,7 +10,8 @@ n-timeline|tests/scenarios/test_timeline_switches.py tests/scenarios/test_supers
 n-orig|tests/scenarios/test_automatic_bootstrap.py tests/scenarios/test_ec1_unreachable_node.py tests/scenarios/test_ec2_late_api_registration.py tests/scenarios/test_ec3_majority_replacement.py tests/scenarios/test_ec4_system_id_mismatch.py tests/scenarios/test_incident_safety.py tests/scenarios/test_normal_failover.py tests/scenarios/test_restore_reconciliation.py tests/scenarios/test_unpinned_replacement.py
 n-newer|tests/scenarios/test_failsafe_after_replacement.py tests/scenarios/test_rest_access.py tests/scenarios/test_spec_privacy.py
 n-backups|tests/scenarios/test_backup_copies.py --etcd-env BACKUP_ENABLED=true --etcd-env BACKUP_INTERVAL_SECONDS=120
-n-misc|tests/scenarios/test_tls.py tests/scenarios/test_backup.py tests/scenarios/test_pgvector.py tests/scenarios/test_proxy.py tests/scenarios/test_patroni_stopped_in_a_pause.py
+n-proxy|tests/scenarios/test_proxy.py
+n-misc|tests/scenarios/test_tls.py tests/scenarios/test_backup.py tests/scenarios/test_pgvector.py tests/scenarios/test_patroni_stopped_in_a_pause.py
 n-elle|tests/scenarios/test_consistency.py --timers production --elle-seconds 600
 n-space|tests/scenarios/test_etcd_space.py --timers production --etcd-env ETCD_QUOTA_BACKEND_BYTES=67108864 --etcd-env ETCD_AUTO_COMPACTION_RETENTION=1m
 n-upg-int|tests/scenarios/test_major_upgrade_interrupted.py --timers production --postgres-major 15
