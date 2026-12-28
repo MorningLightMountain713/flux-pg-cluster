@@ -25,6 +25,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patronicfg"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pgdata"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/settings"
 )
 
 // RunInit runs once as the container starts, before the supervisor starts
@@ -43,6 +44,11 @@ func RunInit(args []string) {
 	initSettingNames()
 	node := initAppName(cfg)
 	initRefuseUnsafeSpec(cfg)
+	settings.RecordContainerRuns(func() (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return fluxapi.New(cfg.FluxAPIURL).SpecHash(ctx, cfg.AppName)
+	})
 	initMembers(cfg, node)
 	initClusterSettings(cfg)
 	if cfg.TLSEnabled {
@@ -305,6 +311,10 @@ func initPatroniConfig(cfg *config.Config) {
 	}
 	if err := patronicfg.RenderPatroniConfig(paths.PatroniTemplate, paths.PatroniConfig, cfg, pgBinDir, dataDir); err != nil {
 		pkglog.Fatalf("render patroni config: %v", err)
+	}
+	// patroni-start, which runs as postgres, sets this member's priority in it.
+	if err := exec.Command("chown", "postgres:postgres", paths.PatroniConfig).Run(); err != nil {
+		pkglog.Warnf("give %s to postgres: %v", paths.PatroniConfig, err)
 	}
 	pkglog.Infof("patroni.yml written to %s", paths.PatroniConfig)
 }

@@ -19,37 +19,55 @@ type Client struct {
 	HTTP    *http.Client
 }
 
-// InstanceCount reads the declared placement count, rather than inferring it
-// from a location list that may still be incomplete during first deployment.
-func (c *Client) InstanceCount(ctx context.Context, appName string) (int, error) {
+// spec is what the agent reads of an app's registered specification.
+type spec struct {
+	Name       string `json:"name"`
+	Version    int    `json:"version"`
+	Instances  int    `json:"instances"`
+	Enterprise string `json:"enterprise"`
+	Hash       string `json:"hash"`
+}
+
+// specification reads the app's registered specification.
+func (c *Client) specification(ctx context.Context, appName string) (spec, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		c.BaseURL+"/apps/appspecifications/"+url.PathEscape(appName), nil)
 	if err != nil {
-		return 0, err
+		return spec{}, err
 	}
 	req.Header.Set("Cache-Control", "no-cache")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return 0, err
+		return spec{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("app specifications status %d", resp.StatusCode)
+		return spec{}, fmt.Errorf("app specifications status %d", resp.StatusCode)
 	}
 	var result struct {
 		Status string `json:"status"`
-		Data   struct {
-			Name      string `json:"name"`
-			Instances int    `json:"instances"`
-		} `json:"data"`
+		Data   spec   `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
+		return spec{}, err
+	}
+	if result.Status != "success" || !strings.EqualFold(result.Data.Name, appName) {
+		return spec{}, fmt.Errorf("missing or invalid specification for %s", appName)
+	}
+	return result.Data, nil
+}
+
+// InstanceCount reads the declared placement count, rather than inferring it
+// from a location list that may still be incomplete during first deployment.
+func (c *Client) InstanceCount(ctx context.Context, appName string) (int, error) {
+	s, err := c.specification(ctx, appName)
+	if err != nil {
 		return 0, err
 	}
-	if result.Status != "success" || !strings.EqualFold(result.Data.Name, appName) || result.Data.Instances < 1 {
+	if s.Instances < 1 {
 		return 0, fmt.Errorf("missing or invalid instance count for %s", appName)
 	}
-	return result.Data.Instances, nil
+	return s.Instances, nil
 }
 
 // SpecEncrypted reports whether the app's registered specification is
@@ -57,35 +75,27 @@ func (c *Client) InstanceCount(ctx context.Context, appName string) (int, error)
 // public API serves with its compose withheld and its contents in the
 // encrypted enterprise field.
 func (c *Client) SpecEncrypted(ctx context.Context, appName string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		c.BaseURL+"/apps/appspecifications/"+url.PathEscape(appName), nil)
+	s, err := c.specification(ctx, appName)
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set("Cache-Control", "no-cache")
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("app specifications status %d", resp.StatusCode)
-	}
-	var result struct {
-		Status string `json:"status"`
-		Data   struct {
-			Name       string `json:"name"`
-			Version    int    `json:"version"`
-			Enterprise string `json:"enterprise"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
-		return false, err
-	}
-	if result.Status != "success" || !strings.EqualFold(result.Data.Name, appName) || result.Data.Version < 1 {
+	if s.Version < 1 {
 		return false, fmt.Errorf("missing or invalid specification for %s", appName)
 	}
-	return result.Data.Version >= 8 && result.Data.Enterprise != "", nil
+	return s.Version >= 8 && s.Enterprise != "", nil
+}
+
+// SpecHash is the hash of the registration or update that gave the app its
+// present specification.
+func (c *Client) SpecHash(ctx context.Context, appName string) (string, error) {
+	s, err := c.specification(ctx, appName)
+	if err != nil {
+		return "", err
+	}
+	if s.Hash == "" {
+		return "", fmt.Errorf("no hash in the specification of %s", appName)
+	}
+	return s.Hash, nil
 }
 
 type appLocationResp struct {

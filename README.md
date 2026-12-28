@@ -329,6 +329,10 @@ Without them, a rolling update restarts the next member as soon as the previous
 container runs, before it has rejoined; with asynchronous replication that
 lost acknowledged writes in testing.
 
+Writes stop for some seconds when the primary's turn comes. It hands over to a
+member that has had its turn, if there is one, so an update stops them once, or
+twice when the primary's turn is the first.
+
 ### Moving a cluster from an earlier image onto this release
 
 Images before this release replicate asynchronously by default, and FluxOS chooses the order

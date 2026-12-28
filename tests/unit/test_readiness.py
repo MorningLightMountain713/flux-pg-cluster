@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import pytest
 
 from tests.helpers import cluster as helpers
+from tests.helpers.timeline import Timeline
 
 
 @pytest.fixture(autouse=True)
@@ -100,3 +101,10 @@ def test_a_member_whose_postgresql_is_dead_is_no_primary(monkeypatch, status, pr
     manager = helpers.ClusterManager(None)
     monkeypatch.setattr(manager, "patroni_status", lambda node: status)
     assert manager.runs_as_primary("postgres-node1") is primary
+
+
+def test_two_members_down_at_once_are_timed():
+    timeline = Timeline({})
+    timeline.events = [{"t": t, "kind": "member", "member": m, "answering": up} for t, m, up in
+                       [(0, "a", True), (1, "b", True), (10, "a", False), (12, "b", False), (13, "b", True), (20, "b", False), (27, "a", True), (40, "b", True)]]
+    assert timeline.longest_with_two_down() == 7

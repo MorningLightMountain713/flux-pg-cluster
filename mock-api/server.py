@@ -25,6 +25,7 @@ _state: dict[str, Any] = {
     "error": False,
     "error_status": 500,
     "public_spec": False,
+    "spec_hash": "registration",
 }
 _initial_nodes: list[dict[str, Any]] = []
 
@@ -88,7 +89,7 @@ async def app_specifications(app_name: str) -> dict[str, Any]:
     await asyncio.sleep(_state["delay_ms"] / 1000)
     if _state["error"]:
         raise HTTPException(status_code=_state["error_status"], detail="mock API error")
-    spec = {"name": app_name, "version": 8, "instances": _state["instances"]}
+    spec = {"name": app_name, "version": 8, "instances": _state["instances"], "hash": _state["spec_hash"]}
     if _state.get("public_spec"):
         spec["compose"] = [{"name": "postgres"}]
     else:
@@ -100,6 +101,12 @@ async def app_specifications(app_name: str) -> dict[str, Any]:
 async def set_spec_public(public: bool) -> dict[str, Any]:
     _state["public_spec"] = public
     return {"status": "ok", "public_spec": public}
+
+
+@app.post("/admin/spec-hash/{spec_hash}")
+async def set_spec_hash(spec_hash: str) -> dict[str, Any]:
+    _state["spec_hash"] = spec_hash
+    return {"status": "ok", "spec_hash": spec_hash}
 
 
 @app.post("/admin/instances/{count}")
@@ -165,6 +172,7 @@ async def reset_state() -> dict[str, Any]:
     _state["error"] = False
     _state["error_status"] = 500
     _state["public_spec"] = False
+    _state["spec_hash"] = "registration"
     return {"status": "ok", "state": copy.deepcopy(_state)}
 
 

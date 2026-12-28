@@ -1,4 +1,4 @@
-"""An app's update as FluxOS 8.27 makes it, and the new container each member gets from one."""
+"""An app's update as FluxOS makes it, 8.27 and 8.28, and the new container each member gets from one."""
 from __future__ import annotations
 
 import subprocess
@@ -8,6 +8,7 @@ from typing import Callable, Iterable
 from tests.helpers.cluster import BASE_NODES, PROJECT
 
 EVERY_SECONDS = 30  # from one member's new container to the next one's, whatever state the first is in
+TURN_SECONDS = 80  # FluxOS 8.28: from one member's new container to the next one's, the first being healthy again
 SECOND_START_SECONDS = 11  # FluxOS starts each new container a second time
 
 
@@ -34,4 +35,22 @@ def flux_update(project_dir, compose_cmd: list[str], order: Iterable[str], *, lo
         recreated(name)
         time.sleep(SECOND_START_SECONDS)
         subprocess.run(["docker", "restart", "-t", "5", BASE_NODES[name].container_name], check=True, capture_output=True)
+        time.sleep(max(0.0, due - time.time()))
+
+
+def flux_update_in_turns(project_dir, compose_cmd: list[str], docker_client, order: Iterable[str], *,
+                         turn: Callable[[str], None] = lambda name: None) -> None:
+    """As FluxOS 8.28 gives an update to an app that asks for waitHealthy: one member after another, whoever is
+    primary, each once the one before is healthy. ``turn`` is told of each before its container goes."""
+    for name in order:
+        turn(name)
+        due = time.time() + TURN_SECONDS
+        new_container(project_dir, compose_cmd, name)
+        time.sleep(SECOND_START_SECONDS)
+        container = BASE_NODES[name].container_name
+        subprocess.run(["docker", "restart", "-t", "5", container], check=True, capture_output=True)
+        deadline = time.time() + 600
+        while docker_client.containers.get(container).attrs["State"]["Health"]["Status"] != "healthy":
+            assert time.time() < deadline, f"{name} is not healthy 10 minutes after its new container"
+            time.sleep(2)
         time.sleep(max(0.0, due - time.time()))

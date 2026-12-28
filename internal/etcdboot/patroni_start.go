@@ -1,6 +1,7 @@
 package etcdboot
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
@@ -11,10 +12,12 @@ import (
 	"time"
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/identity"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/patronicfg"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pgdata"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/settings"
@@ -91,6 +94,20 @@ func beforePatroni(cfg *config.Config, out io.Writer, promiseLeft func() time.Du
 	fmt.Fprintln(out, "etcd ready, starting Patroni")
 }
 
+// setFailoverPriority puts this member's priority into the configuration
+// Patroni is about to read: the next member's turn may come before a cycle.
+func setFailoverPriority(cfg *config.Config, ec *etcdmgr.Client) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	priority, err := settings.FailoverPriority(ctx, cfg, ec)
+	if err == nil {
+		_, err = patronicfg.SetFailoverPriority(paths.PatroniConfig, priority)
+	}
+	if err != nil {
+		pkglog.Warnf("failover priority: %v", err)
+	}
+}
+
 func RunPatroniStart() {
 	cfg, err := member.Load()
 	if err != nil {
@@ -134,6 +151,7 @@ func RunPatroniStart() {
 	} else {
 		settings.AdvertiseImage(cfg, ec, plan, nil)
 	}
+	setFailoverPriority(cfg, ec)
 	// PostgreSQL inherits Patroni's stdin. A backend whose synchronous-commit
 	// wait ends with the postmaster's death reads its next command from stdin
 	// and exits at end of file, as it does under pg_ctl; supervisord's stdin

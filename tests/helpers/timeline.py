@@ -54,6 +54,23 @@ class Timeline(threading.Thread):
                     return event
         return None
 
+    def longest_with_two_down(self) -> float:
+        """For how many seconds at most two members or more answered nothing at the same time."""
+        down: set[str] = set()
+        since, longest = None, 0.0
+        with self._lock:
+            for event in self.events:
+                if event["kind"] != "member":
+                    continue
+                (down.discard if event["answering"] else down.add)(event["member"])
+                if len(down) > 1:
+                    since = event["t"] if since is None else since
+                elif since is not None:
+                    longest, since = max(longest, event["t"] - since), None
+            if since is not None:
+                longest = max(longest, time.time() - since)
+        return longest
+
     def _observe(self, name: str, ip: str) -> Optional[tuple]:
         try:
             body = self._session.get(f"https://{ip}:8008/patroni", timeout=0.5).json()

@@ -52,6 +52,10 @@ class MockApiClient:
         response = requests.post(f"{self.base_url}/admin/spec-public/{str(public).lower()}", timeout=10)
         response.raise_for_status()
 
+    def set_spec_hash(self, spec_hash: str) -> None:
+        """The hash of the update that gave the app its present specification."""
+        requests.post(f"{self.base_url}/admin/spec-hash/{spec_hash}", timeout=10).raise_for_status()
+
     def set_instances(self, count: int) -> None:
         """How many instances the app's specification asks for."""
         requests.post(f"{self.base_url}/admin/instances/{count}", timeout=10).raise_for_status()

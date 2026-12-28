@@ -84,6 +84,21 @@ func TestInstanceCountRequiresMatchingSuccessfulSpecification(t *testing.T) {
 	}
 }
 
+func TestSpecHashNamesTheUpdate(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"status":"success","data":{"name":"app","version":8,"hash":"33599"}}`:   "33599",
+		`{"status":"success","data":{"name":"app","version":8}}`:                  "",
+		`{"status":"success","data":{"name":"other","version":8,"hash":"33599"}}`: "",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
+		got, err := New(srv.URL).SpecHash(context.Background(), "app")
+		srv.Close()
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("%s: got %q %v", body, got, err)
+		}
+	}
+}
+
 func TestSpecEncryptedReadsTheEnterpriseField(t *testing.T) {
 	cases := []struct {
 		body string

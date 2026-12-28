@@ -52,6 +52,11 @@ var MoveSourceIPs = "/etc/flux-move/source-ips"
 // clone, once it is known. Tests point it elsewhere.
 var MajorToClone = "/etc/flux-pg/major-to-clone"
 
+// ContainerRuns is what this container runs and since when. The container's
+// first start writes it, the member's advert carries it. Tests point it
+// elsewhere.
+var ContainerRuns = "/etc/flux-pg/container-runs.json"
+
 // The member's volumes.
 const (
 	// PostgresMount is where the deployment mounts PostgreSQL's volume.

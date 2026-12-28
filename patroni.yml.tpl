@@ -149,7 +149,7 @@ watchdog:
   # between the members' clock rates.
   safety_margin: 2
 tags:
-  nofailover: false
+  failover_priority: 1
   noloadbalance: false
   clonefrom: false
   nosync: false

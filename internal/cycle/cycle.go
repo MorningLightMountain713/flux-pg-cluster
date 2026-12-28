@@ -116,6 +116,7 @@ func cycleSteps() []step {
 		{"who may log in", withQuorum, during(func(c *cycle) { access.ReconcileClientAccess(c.cfg, c.etcd, c.specs) })},
 		{"the data directory's layout", withQuorum, during(func(c *cycle) { upgrade.ReconcileLayout(c.cfg, c.etcd, c.stable) })},
 		{"the roles' passwords", withQuorum, during(func(c *cycle) { reconcilePostgresCredentials(c.cfg) })},
+		{"the failover priority", withQuorum, during(func(c *cycle) { reconcileFailoverPriority(c.cfg, c.etcd) })},
 		{"the primary's placement", withQuorum, during(func(c *cycle) { placement.ReconcilePrimaryPlacement(c.cfg, c.etcd, c.stable, c.placement) })},
 		{"rejoin an etcd rebuilt without this member", always, (*cycle).rejoinRebuiltEtcd},
 		{"recover without quorum", always, (*cycle).recoverWithoutQuorum},
@@ -389,5 +390,23 @@ func (c *cycle) promoteLearners() {
 func (c *cycle) noteUnsettled() {
 	if !c.stable {
 		pkglog.Infof("state not stable — skipping disruptive reconciliation")
+	}
+}
+
+// reconcileFailoverPriority has Patroni prefer this member in a failover while
+// others have their turn of an update to come.
+func reconcileFailoverPriority(cfg *config.Config, ec *etcdmgr.Client) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	priority, err := settings.FailoverPriority(ctx, cfg, ec)
+	if err != nil {
+		return
+	}
+	changed, err := patronicfg.SetFailoverPriority(paths.PatroniConfig, priority)
+	if err != nil {
+		pkglog.Warnf("failover priority: %v", err)
+	} else if changed {
+		pkglog.Infof("failover priority %d", priority)
+		proc.Signal("HUP", proc.Patroni)
 	}
 }

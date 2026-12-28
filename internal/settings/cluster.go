@@ -71,12 +71,20 @@ func compareSpecs(mine string, voters []string, me string, adverts map[string]Me
 
 // MemberSpecs reads what the voting members advertise.
 func MemberSpecs(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (Agreement, error) {
-	list, err := ec.MemberList(ctx)
+	voters, adverts, err := voterAdverts(ctx, cfg, ec)
 	if err != nil {
 		return SpecsUnknown, err
 	}
-	var voters []string
-	adverts := map[string]MemberAdvert{}
+	return compareSpecs(clusterSettings(cfg), voters, cfg.MemberName, adverts), nil
+}
+
+// voterAdverts reads etcd's voting members and what each advertises.
+func voterAdverts(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (voters []string, adverts map[string]MemberAdvert, err error) {
+	list, err := ec.MemberList(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	adverts = map[string]MemberAdvert{}
 	for _, m := range list {
 		if m.Name == "" || m.IsLearner || m.Unstarted {
 			continue
@@ -84,14 +92,14 @@ func MemberSpecs(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) (A
 		voters = append(voters, m.Name)
 		raw, err := ec.Get(ctx, keys.Image(cfg.PatroniScope, m.Name))
 		if err != nil {
-			return SpecsUnknown, err
+			return nil, nil, err
 		}
 		var adv MemberAdvert
 		if raw != "" && DecodeEtcdJSON(raw, &adv) == nil {
 			adverts[m.Name] = adv
 		}
 	}
-	return compareSpecs(clusterSettings(cfg), voters, cfg.MemberName, adverts), nil
+	return voters, adverts, nil
 }
 
 // SynchronousNodeCount is how many replicas a commit waits for. By default it

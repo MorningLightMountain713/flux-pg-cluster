@@ -40,6 +40,9 @@ type MemberAdvert struct {
 	// (layout_convert.go); RootLayout: its data is still at the root.
 	LayoutConvert bool `json:"layout_convert,omitempty"`
 	RootLayout    bool `json:"root_layout,omitempty"`
+	// Runs is what this member's container runs and since when; an earlier
+	// image advertises none.
+	Runs *Runs `json:"runs,omitempty"`
 	// Links is this member's round trip to each other member, in ms.
 	Links map[string]int `json:"links,omitempty"`
 	// ClusterSettings is what this member's spec sets for the whole cluster.
@@ -70,7 +73,7 @@ func AdvertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan pgdata.Postgres
 	}
 	v, err := EncodeEtcdJSON(MemberAdvert{ProxyTunnel: cfg.TLSEnabled, Gateway: gateway, Version: version.Number, Majors: pgdata.AvailablePostgresMajors(paths.PostgresRoot),
 		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.TLSEnabled, PGClientCert: cfg.TLSEnabled,
-		LayoutConvert: true, RootLayout: pgdata.RootLayout(), Links: links,
+		LayoutConvert: true, RootLayout: pgdata.RootLayout(), Links: links, Runs: ContainerRuns(),
 		ClusterSettings: clusterSettings(cfg)})
 	if err != nil {
 		return

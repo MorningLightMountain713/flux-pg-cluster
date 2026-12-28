@@ -27,6 +27,7 @@ func TestTheCyclesStepsAndTheirOrder(t *testing.T) {
 		"q who may log in",
 		"q the data directory's layout",
 		"q the roles' passwords",
+		"q the failover priority",
 		"q the primary's placement",
 		"rejoin an etcd rebuilt without this member",
 		"recover without quorum",
