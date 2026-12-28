@@ -76,8 +76,12 @@ type Config struct {
 	ClientAccess    string
 	ClientAddresses string
 	// MoveFromIPs are the source's member addresses, read from the Flux API
-	// when Patroni's configuration is rendered.
+	// when Patroni's configuration is rendered; none when it lists none.
 	MoveFromIPs []string
+	// MoveSourceSystemID is the source's PostgreSQL identity as a member that
+	// may have to copy it read it at its start. It is not this cluster's
+	// identity: that one exists once the copy is placed.
+	MoveSourceSystemID string
 
 	CreateClusterWhenEmpty              bool
 	RebuildEtcdAroundKeptData           bool
@@ -293,6 +297,8 @@ func (c *Config) applyKV(key, val string) {
 		c.MoveFrom = val
 	case "MOVE_FROM_PORTS":
 		c.MoveFromPorts = val
+	case "MOVE_SOURCE_SYSTEM_ID":
+		c.MoveSourceSystemID = val
 	case "CLIENT_ACCESS":
 		c.ClientAccess = val
 	case "CLIENT_ADDRESSES":
@@ -397,6 +403,7 @@ func (c *Config) WriteClusterEnv() error {
 		"EXPECTED_POSTGRES_SYSTEM_ID=" + shellQuoteValue(c.ExpectedSystemID),
 		"MOVE_FROM=" + shellQuoteValue(c.MoveFrom),
 		"MOVE_FROM_PORTS=" + shellQuoteValue(c.MoveFromPorts),
+		"MOVE_SOURCE_SYSTEM_ID=" + shellQuoteValue(c.MoveSourceSystemID),
 		"CLIENT_ACCESS=" + shellQuoteValue(c.ClientAccess),
 		"CLIENT_ADDRESSES=" + shellQuoteValue(c.ClientAddresses),
 		"KNOWN_MEMBER_ADDRESSES=" + shellQuoteValue(c.KnownMemberAddresses),

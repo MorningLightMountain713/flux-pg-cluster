@@ -78,13 +78,22 @@ func platformOf(version string) string {
 	return ""
 }
 
+// expectedSource is the identity the source must have: the one the spec pins,
+// else the one it had when this member started.
+func expectedSource(cfg *config.Config) string {
+	if cfg.ExpectedSystemID != "" {
+		return cfg.ExpectedSystemID
+	}
+	return cfg.MoveSourceSystemID
+}
+
 // moveCloneRefusal says why this member may not copy the source, or "".
-func moveCloneRefusal(src sourceFacts, here localFacts, pinned string) string {
+func moveCloneRefusal(src sourceFacts, here localFacts, expected string) string {
 	switch {
 	case !src.Primary:
 		return "the source member is not its primary"
-	case pinned != "" && pinned != src.SystemID:
-		return fmt.Sprintf("the source is cluster %s, not the pinned %s", src.SystemID, pinned)
+	case expected != "" && expected != src.SystemID:
+		return fmt.Sprintf("the source is cluster %s, not the expected %s", src.SystemID, expected)
 	case src.Major != here.Major:
 		return fmt.Sprintf("the source runs major %s, this member %s", src.Major, here.Major)
 	case platformOf(src.Version) != here.Arch:
@@ -191,7 +200,7 @@ func RunMoveClone(args []string) {
 			pkglog.Warnf("source member %s: %v", host, err)
 			continue
 		}
-		if refusal = moveCloneRefusal(facts, here, cfg.ExpectedSystemID); refusal == "" || facts.Primary {
+		if refusal = moveCloneRefusal(facts, here, expectedSource(cfg)); refusal == "" || facts.Primary {
 			break
 		}
 	}

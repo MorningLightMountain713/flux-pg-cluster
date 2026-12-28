@@ -17,6 +17,7 @@ import (
 
 	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/files"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/fluxapi"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/identity"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
@@ -224,32 +225,62 @@ func initCertificates(cfg *config.Config) {
 	}
 }
 
-// initMoveSource finds a move's source members and, for a member without
-// data, the PostgreSQL major the source runs.
+// initMoveSource finds a move's source members and, for a member that may have
+// to copy it, the database the source runs. Only such a member needs the
+// source: one with data, or whose cluster has a database, starts without it.
 func initMoveSource(cfg *config.Config) {
 	src, moving, _ := cfg.MoveSource()
 	if !moving {
 		return
 	}
-	ips, err := member.DiscoverAppIPs(cfg, src.App)
-	if err != nil || len(ips) == 0 {
-		pkglog.Fatalf("the move's source %s has no member the Flux API knows: %v", src.App, err)
+	_, hasData, err := pgdata.LocateDataDir(paths.PostgresMount)
+	if err != nil {
+		pkglog.Fatalf("PostgreSQL data directory: %v", err)
+	}
+	mayCopy := mayHaveToCopy(cfg, hasData)
+	ips, err := moveSourceMembers(cfg, src.App, mayCopy)
+	if len(ips) == 0 {
+		if mayCopy {
+			pkglog.Fatalf("the move's source %s has no member the Flux API knows: %v", src.App, err)
+		}
+		pkglog.Warnf("the move's source %s has no member the Flux API knows (%v): this member starts without it", src.App, err)
+		return
 	}
 	cfg.MoveFromIPs = ips
 	pkglog.Infof("moving from %s: %s", src.App, strings.Join(ips, ","))
 	if err := member.RecordMoveSourceIPs(ips); err != nil {
 		pkglog.Warnf("record the source's members for WAL restores: %v", err)
 	}
-	if _, found, err := pgdata.LocateDataDir(paths.PostgresMount); err == nil && !found {
-		major, err := move.SourceMajor(cfg, src)
-		if err != nil {
-			pkglog.Fatalf("the move's source major: %v", err)
-		}
-		if err := pgdata.RecordMajorToClone(major); err != nil {
-			pkglog.Fatalf("record the move's source major: %v", err)
-		}
-		pkglog.Infof("%s runs PostgreSQL %s: this member runs it to copy and follow it", src.App, major)
+	if !mayCopy {
+		return
 	}
+	db, err := move.ReadSourceDatabase(cfg, src)
+	if err != nil {
+		pkglog.Fatalf("the move's source database: %v", err)
+	}
+	if err := pgdata.RecordMajorToClone(db.Major); err != nil {
+		pkglog.Fatalf("record the move's source major: %v", err)
+	}
+	cfg.MoveSourceSystemID = db.SystemID
+	pkglog.Infof("%s runs PostgreSQL %s, cluster %s: this member runs that major to copy and follow it", src.App, db.Major, db.SystemID)
+}
+
+// mayHaveToCopy reports whether a moving cluster's member may be the one that
+// copies the source: it has no data, and no other member says that the cluster
+// has a database.
+func mayHaveToCopy(cfg *config.Config, hasData bool) bool {
+	return !hasData && !identity.ClusterHasDatabase(cfg)
+}
+
+// moveSourceMembers are the source's members by the Flux API, which is asked
+// for a minute when this member cannot start without them and once otherwise.
+func moveSourceMembers(cfg *config.Config, app string, needed bool) ([]string, error) {
+	if needed {
+		return member.DiscoverAppIPs(cfg, app)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return fluxapi.New(cfg.FluxAPIURL).ListIPs(ctx, app)
 }
 
 // initPatroniConfig chooses the PostgreSQL major and renders Patroni's

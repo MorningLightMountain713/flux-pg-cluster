@@ -366,7 +366,8 @@ and follows it, then takes over at a moment you choose, losing no acknowledged w
    the new one; if that does not happen within 10 minutes it gives the old app back its writes.
    Run it again to resume one that was interrupted.
 3. Point clients at the new app. Until then the old app's proxy forwards new connections to the
-   new app's primary. The old app follows the new one, the way back, until you remove it.
+   new app's primary. The old app follows the new one, the way back, until you remove it. The new
+   app does not need it any more, and its `MOVE_FROM` settings may stay or go.
 
 Both apps must run the same PostgreSQL major and architecture; upgrade the major after the move.
 

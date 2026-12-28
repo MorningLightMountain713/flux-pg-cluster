@@ -231,6 +231,9 @@ ALTER ROLE admin WITH PASSWORD %s;
 // checkPatroniSystemID repairs only stale DCS metadata toward the pinned identity.
 func checkPatroniSystemID(cfg *config.Config, ec *etcdmgr.Client) {
 	expected, err := identity.ExpectedSystemID(cfg)
+	if identity.AwaitsCopy(cfg, err) {
+		return
+	}
 	if err != nil {
 		pkglog.Errorf("system-ID reconciliation blocked: %v", err)
 		return

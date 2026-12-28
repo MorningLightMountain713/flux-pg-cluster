@@ -2,6 +2,9 @@ package move
 
 import (
 	"testing"
+
+	"github.com/RunOnFlux/flux-pg-cluster/internal/config"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/testkit"
 )
 
 func TestTheSourcesMajorIsReadFromItsVersionNumber(t *testing.T) {
@@ -14,5 +17,28 @@ func TestTheSourcesMajorIsReadFromItsVersionNumber(t *testing.T) {
 		if _, err := majorFromVersionNum(bad); err == nil {
 			t.Errorf("%q: want an error", bad)
 		}
+	}
+}
+
+func TestTheSourcesDatabaseIsReadFromOneRow(t *testing.T) {
+	db, err := parseSourceDatabase("150012|" + testkit.TestSystemID + "\n")
+	if err != nil || db != (SourceDatabase{Major: "15", SystemID: testkit.TestSystemID}) {
+		t.Fatalf("%+v %v", db, err)
+	}
+	for _, bad := range []string{"", "150012", "150012|", "x|" + testkit.TestSystemID, "150012|standby"} {
+		if db, err := parseSourceDatabase(bad); err == nil {
+			t.Errorf("%q read as %+v", bad, db)
+		}
+	}
+}
+
+func TestTheSourceToCopyIsThePinnedOneElseTheOneSeenAtTheStart(t *testing.T) {
+	cfg := &config.Config{MoveSourceSystemID: testkit.TestSystemID}
+	if got := expectedSource(cfg); got != testkit.TestSystemID {
+		t.Errorf("without a pin: %q", got)
+	}
+	cfg.ExpectedSystemID = testkit.UpgradedSystemID
+	if got := expectedSource(cfg); got != testkit.UpgradedSystemID {
+		t.Errorf("with a pin: %q", got)
 	}
 }

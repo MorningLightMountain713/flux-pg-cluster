@@ -103,18 +103,20 @@ func localArchiveMode(dataDir string) string {
 // moveBootstrap renders, for a cluster that moves from another app, the
 // standby_cluster that makes the member winning Patroni's initialize key copy
 // the source and follow it, and the flux_move replica method that copies.
-// Both are empty for a cluster that moves nothing.
+// Both are empty for a cluster that moves nothing. A member that starts without
+// the source has the method alone, which a following cluster's configuration
+// names for every clone.
 func moveBootstrap(cfg *config.Config) (standby, method string, err error) {
 	src, moving, err := cfg.MoveSource()
 	if err != nil || !moving {
 		return "", "", err
 	}
+	method = "  flux_move:\n    command: /app/flux-agent move-clone\n    keep_data: false\n"
 	if len(cfg.MoveFromIPs) == 0 {
-		return "", "", fmt.Errorf("the move's source %s has no member address", src.App)
+		return "", method, nil
 	}
 	standby = fmt.Sprintf("    standby_cluster:\n      host: %s\n      port: %d\n      application_name: flux-move-%s\n"+
 		"      create_replica_methods:\n      - flux_move\n", strings.Join(cfg.MoveFromIPs, ","), src.PGPort, cfg.AppName)
-	method = "  flux_move:\n    command: /app/flux-agent move-clone\n    keep_data: false\n"
 	return standby, method, nil
 }
 

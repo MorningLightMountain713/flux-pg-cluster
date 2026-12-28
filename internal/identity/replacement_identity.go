@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -142,10 +143,12 @@ func localReplacementProof(ctx context.Context, cfg *config.Config, identity Nod
 	return &p
 }
 
+// runningReplacementDatabase reports whether a member runs the database id. A
+// standby leader does: it leads a cluster that follows another.
 func runningReplacementDatabase(info *patroni.NodeInfo, id string) bool {
 	return info != nil && info.DatabaseSystemIdentifier == id &&
 		(info.State == "running" || info.State == "streaming") &&
-		(info.Role == "primary" || info.Role == "master" || info.Role == "replica")
+		slices.Contains([]string{"primary", "master", "standby_leader", "replica"}, info.Role)
 }
 
 // Older images do not sign identity responses. Only certificate-verified HTTPS

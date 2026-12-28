@@ -255,7 +255,10 @@ func TestReplacementCannotTrustPlaintextLegacyOrStoppedDatabase(t *testing.T) {
 			t.Fatal("non-authoritative database accepted")
 		}
 	}
-	if !runningReplacementDatabase(&patroni.NodeInfo{DatabaseSystemIdentifier: testkit.TestSystemID, Role: "replica", State: "running"}, testkit.TestSystemID) {
-		t.Fatal("healthy replica cannot authenticate its existing initialized database")
+	// Patroni names the leader of a cluster that follows another standby_leader.
+	for _, role := range []string{"primary", "master", "replica", "standby_leader"} {
+		if !runningReplacementDatabase(&patroni.NodeInfo{DatabaseSystemIdentifier: testkit.TestSystemID, Role: role, State: "running"}, testkit.TestSystemID) {
+			t.Errorf("a healthy %s cannot authenticate its existing initialized database", role)
+		}
 	}
 }

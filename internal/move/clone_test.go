@@ -20,7 +20,7 @@ func TestACopyIsRefusedUnlessTheSourceCanBeCopiedHere(t *testing.T) {
 		t.Fatalf("a copy of the pinned cluster was refused: %s", reason)
 	}
 	cases := map[string]func(*sourceFacts, *localFacts, *string){
-		"pinned":       func(s *sourceFacts, l *localFacts, pin *string) { *pin = "7658016226426190000" },
+		"expected":     func(s *sourceFacts, l *localFacts, pin *string) { *pin = "7658016226426190000" },
 		"major":        func(s *sourceFacts, l *localFacts, pin *string) { l.Major = "18" },
 		"architecture": func(s *sourceFacts, l *localFacts, pin *string) { l.Arch = "arm64" },
 		"space":        func(s *sourceFacts, l *localFacts, pin *string) { l.FreeBytes = 11 << 30 },

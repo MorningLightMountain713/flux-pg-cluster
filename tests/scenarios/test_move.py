@@ -52,17 +52,23 @@ def remove_target(cluster, test_name: str) -> None:
         cluster.remove_fresh_node(n)
 
 
-def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None) -> str:
-    """Deploy the target app's three members, moving from the compose cluster; returns the source's app name."""
+def start_target_member(cluster, node: str, extra_env: dict[str, str] | None = None) -> str:
+    """Start one member of the target on the volumes it has; returns the source's app name. The spec is the one the
+    README asks an owner for: it does not name the source's PostgreSQL identity."""
     env = _env(cluster, "postgres-node1")
     source_app = env.get("APP_NAME", "postgres-cluster")
     ports = ",".join(env.get(k, d) for k, d in (("HOST_POSTGRES_PORT", "5432"), ("HOST_PATRONI_API_PORT", "8008"),
                                                  ("HOST_ETCD_CLIENT_PORT", "2379")))
-    mock_api.set_app_nodes(TARGET_APP, [EXTRA_NODES[n].ip for n in TARGET_NODES])
-    for n in TARGET_NODES:
-        cluster.spawn_fresh_node(n, env_overrides={"APP_NAME": TARGET_APP, "MOVE_FROM": source_app,
-                                                   "MOVE_FROM_PORTS": ports, **(extra_env or {})}, keep_data=True)
+    cluster.spawn_fresh_node(node, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), keep_data=True,
+                             env_overrides={"APP_NAME": TARGET_APP, "MOVE_FROM": source_app, "MOVE_FROM_PORTS": ports,
+                                            **(extra_env or {})})
     return source_app
+
+
+def deploy_target(cluster, mock_api, extra_env: dict[str, str] | None = None) -> str:
+    """Deploy the target app's three members, moving from the compose cluster; returns the source's app name."""
+    mock_api.set_app_nodes(TARGET_APP, [EXTRA_NODES[n].ip for n in TARGET_NODES])
+    return [start_target_member(cluster, n, extra_env) for n in TARGET_NODES][0]
 
 
 @pytest.fixture
@@ -239,7 +245,8 @@ def test_the_source_follows_a_target_redeployed_without_move_from(cut_over_sourc
 
         for n in [m for m in TARGET_NODES if m != primary] + [primary]:
             cluster._container(n).stop(timeout=60)
-            cluster.spawn_fresh_node(n, env_overrides={"APP_NAME": TARGET_APP}, keep_data=True)
+            cluster.spawn_fresh_node(n, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",),
+                                     env_overrides={"APP_NAME": TARGET_APP}, keep_data=True)
             primary_now = wait_target_serving()
         assert not any("MOVE_FROM" in _env(cluster, n) for n in TARGET_NODES)
 
@@ -599,3 +606,81 @@ def test_a_copy_survives_the_source_failing_over(cluster, mock_api, faults, pg_p
     finally:
         cluster.start_node(old)
         remove_target(cluster, "source-failover")
+
+
+def _roles(cluster) -> dict[str, str]:
+    """Each target member's role, for the members whose PostgreSQL runs."""
+    out = {}
+    for n in TARGET_NODES:
+        status = cluster.patroni_status(n) or {}
+        if status.get("state") in ("streaming", "running"):
+            out[n] = status.get("role", "").replace("master", "primary")
+    return out
+
+
+def _wait_roles(cluster, want: list[str], seconds: int, what: str) -> dict[str, str]:
+    deadline = time.time() + seconds
+    roles: dict[str, str] = {}
+    while time.time() < deadline:
+        roles = _roles(cluster)
+        if sorted(roles.values()) == want:
+            return roles
+        time.sleep(3)
+    raise AssertionError(f"{what}: roles {roles}")
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 1200)
+def test_an_empty_member_joins_a_target_that_follows(cluster, mock_api, pg_password):
+    """While the target follows its source, one of its replicas is replaced by a member without data."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    source_id = cluster.get_pg_system_id("postgres-node1")
+    try:
+        deploy_target(cluster, mock_api)
+        wait_following(cluster)
+        replaced = next(n for n in TARGET_NODES if n != _standby_leader(cluster))
+        save_member_logs(cluster._container(replaced), RESULTS_DIR / f"replaced-{replaced}")
+        cluster.remove_fresh_node(replaced)
+        start_target_member(cluster, replaced)
+        _wait_roles(cluster, ["replica", "replica", "standby_leader"], 420, "the empty member did not join the target")
+        assert cluster.get_pg_system_id(replaced) == source_id
+        cluster.exec_sql("CREATE TABLE IF NOT EXISTS move_joined (v int)")
+        cluster.exec_sql("INSERT INTO move_joined VALUES (1)")
+        deadline = time.time() + 60
+        while _local_sql(cluster, replaced, "SELECT count(*) FROM move_joined") != "1":
+            assert time.time() < deadline, "a row of the source did not reach the replaced member"
+            time.sleep(2)
+    finally:
+        remove_target(cluster, "empty-member")
+
+
+@pytest.mark.timeout(FOLLOW_SECONDS + 2400)
+def test_a_target_outlives_its_source(cut_over_source, mock_api, pg_password):
+    """After the cutover the owner removes the source app and leaves MOVE_FROM in the target's spec. The target's
+    members start again on their data, and one without data joins them."""
+    cluster = cut_over_source
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    source_id = cluster.get_pg_system_id("postgres-node1")
+    try:
+        source_app = deploy_target(cluster, mock_api)
+        wait_following(cluster)
+        leader = _standby_leader(cluster)
+        result = cluster._container(leader).exec_run(["/app/flux-agent", "move-cutover", f"--confirm={TARGET_APP}"])
+        assert result.exit_code == 0, f"cutover failed:\n{result.output.decode(errors='replace')[-3000:]}"
+        serving = ["primary", "replica", "replica"]
+        _wait_roles(cluster, serving, 300, "the target does not serve after the cutover")
+
+        for node in BASE_NODES.values():
+            cluster.docker_client.containers.get(node.container_name).stop(timeout=30)
+        mock_api.set_app_nodes(source_app, [])
+
+        replicas = [n for n, r in _roles(cluster).items() if r == "replica"]
+        cluster._container(replicas[0]).stop(timeout=60)
+        start_target_member(cluster, replicas[0])
+        _wait_roles(cluster, serving, 240, f"{replicas[0]} did not start on its data without the source")
+
+        cluster.remove_fresh_node(replicas[1])
+        start_target_member(cluster, replicas[1])
+        _wait_roles(cluster, serving, 420, f"{replicas[1]}, without data, did not join the target without the source")
+        assert cluster.get_pg_system_id(replicas[1]) == source_id
+    finally:
+        remove_target(cluster, "outlives-source")

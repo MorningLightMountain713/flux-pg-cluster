@@ -68,9 +68,20 @@ func TestAMovingClusterBootstrapsAsAStandbyOfTheSource(t *testing.T) {
 			t.Errorf("moving %v: a placeholder was left: %s", moving, testkit.GrepLine(yml, "__"))
 		}
 	}
+}
+
+func TestAMemberStartedWithoutTheSourceKeepsTheCloneMethod(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "patroni.yml")
 	cfg := config.FromEnv()
+	cfg.AppName = "target"
+	cfg.EtcdHosts = "10.0.0.1:2379"
 	cfg.MoveFrom, cfg.MoveFromPorts = "source", "31000,31001,31002"
-	if err := RenderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), filepath.Join(t.TempDir(), "p.yml"), cfg, "/x", "/data"); err == nil {
-		t.Fatal("a move with no source address must not render")
+	if err := RenderPatroniConfig(filepath.Join("..", "..", "patroni.yml.tpl"), out, cfg, "/usr/lib/postgresql/18/bin", "/data"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(out)
+	if yml := string(b); strings.Contains(yml, "standby_cluster:") || !strings.Contains(yml, "  flux_move:\n") || strings.Contains(yml, "__") {
+		t.Fatalf("without a source: standby_cluster %v, flux_move %v, placeholder %q", strings.Contains(yml, "standby_cluster:"),
+			strings.Contains(yml, "  flux_move:\n"), testkit.GrepLine(yml, "__"))
 	}
 }

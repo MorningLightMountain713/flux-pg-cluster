@@ -111,7 +111,7 @@ func RunPatroniStart() {
 		if err := config.LoadClusterEnv(cfg); err != nil {
 			pkglog.Fatalf("reload cluster environment: %v", err)
 		}
-		if _, err := identity.ExpectedSystemID(cfg); err != nil {
+		if _, err := identity.ExpectedSystemID(cfg); err != nil && !identity.AwaitsCopy(cfg, err) {
 			pkglog.Errorf("Patroni startup blocked: %v", err)
 			_ = os.WriteFile(paths.PatroniHeld, nil, 0o644)
 			time.Sleep(10 * time.Second)

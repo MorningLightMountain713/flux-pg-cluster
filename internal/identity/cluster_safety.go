@@ -244,17 +244,36 @@ func peerIdentityAccepted(got, id string, moving, copyRunning bool) bool {
 	return got == id || got == "" && moving && copyRunning
 }
 
+// AwaitsCopy reports whether err, from ExpectedSystemID, only says that this
+// member's cluster is still to be copied from its move's source: the member
+// has no identity yet and knows the source's.
+func AwaitsCopy(cfg *config.Config, err error) bool {
+	_, moving, _ := cfg.MoveSource()
+	return errors.Is(err, errUnknownIdentity) && moving && validSystemID(cfg.MoveSourceSystemID)
+}
+
+// ClusterHasDatabase reports whether another member's etcd names this
+// cluster's database.
+func ClusterHasDatabase(cfg *config.Config) bool {
+	others := slices.DeleteFunc(member.CandidateIPs(cfg), func(ip string) bool { return ip == cfg.MemberAddress })
+	for _, id := range member.Answering(others, func(ip string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return member.EtcdAt(cfg, ip, cfg.HostEtcdClientPort).Get(ctx, keys.PatroniInitialize(cfg.PatroniScope))
+	}) {
+		if validSystemID(id) {
+			return true
+		}
+	}
+	return false
+}
+
 // A peer's live DCS must carry our already pinned identity. A larger etcd
 // membership, a familiar name, or an empty /initialize key is never authority,
-// save a moving cluster's copy in progress (peerIdentityAccepted).
+// save a moving cluster's copy in progress (peerIdentityAccepted). A member
+// without an identity joins such a copy, and any other cluster only on proof
+// of its database.
 func ValidatePeerCluster(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client) error {
-	id, err := ExpectedSystemID(cfg)
-	if errors.Is(err, errUnknownIdentity) {
-		id, err = learnReplacementIdentity(ctx, cfg, ec)
-	}
-	if err != nil {
-		return err
-	}
 	got, err := ec.Get(ctx, keys.PatroniInitialize(cfg.PatroniScope))
 	if err != nil {
 		return err
@@ -267,6 +286,16 @@ func ValidatePeerCluster(ctx context.Context, cfg *config.Config, ec *etcdmgr.Cl
 			return err
 		}
 		copyRunning = lease.ModRev != 0
+	}
+	id, err := ExpectedSystemID(cfg)
+	if copyRunning && AwaitsCopy(cfg, err) {
+		return nil
+	}
+	if errors.Is(err, errUnknownIdentity) {
+		id, err = learnReplacementIdentity(ctx, cfg, ec)
+	}
+	if err != nil {
+		return err
 	}
 	if !peerIdentityAccepted(got, id, moving, copyRunning) {
 		return fmt.Errorf("peer DCS identity %q differs from expected %s", got, id)

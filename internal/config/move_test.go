@@ -27,7 +27,11 @@ func TestAMoveSourceSurvivesTheClusterEnv(t *testing.T) {
 	c := &Config{}
 	c.applyKV("MOVE_FROM", decodeShellValue(shellQuoteValue("source")))
 	c.applyKV("MOVE_FROM_PORTS", decodeShellValue(shellQuoteValue("1,2,3")))
-	if c.MoveFrom != "source" || c.MoveFromPorts != "1,2,3" {
-		t.Fatalf("got %q %q", c.MoveFrom, c.MoveFromPorts)
+	c.applyKV("MOVE_SOURCE_SYSTEM_ID", decodeShellValue(shellQuoteValue("7658016226426196166")))
+	if c.MoveFrom != "source" || c.MoveFromPorts != "1,2,3" || c.MoveSourceSystemID != "7658016226426196166" {
+		t.Fatalf("got %q %q %q", c.MoveFrom, c.MoveFromPorts, c.MoveSourceSystemID)
+	}
+	if c.ExpectedSystemID != "" {
+		t.Fatalf("the source's identity became the cluster's: %q", c.ExpectedSystemID)
 	}
 }
