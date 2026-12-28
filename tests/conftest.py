@@ -10,7 +10,7 @@ import docker
 import pytest
 import urllib3
 
-from tests.helpers.cluster import ClusterManager, MOCK_API_URL, NODE_IMAGE
+from tests.helpers.cluster import ClusterManager, MOCK_API_URL, NODE_IMAGE, PROJECT
 from tests.helpers.faults import Faults, build_tools_image
 from tests.helpers.former_names import former_names_overlay
 from tests.helpers.lifecycle import start_new_cluster
@@ -199,6 +199,8 @@ def faults(docker_client):
 
 
 @pytest.fixture(scope="function", autouse=True)
-def reset_mock_api(mock_api: MockApiClient):
-    mock_api.reset()
+def reset_mock_api(mock_api: MockApiClient, docker_client):
+    """A case that brings its own cluster up takes it down again, the mock API with it: the next one starts as new."""
+    if docker_client.containers.list(filters={"name": f"^{PROJECT}-mock-api$", "status": "running"}):
+        mock_api.reset()
     yield

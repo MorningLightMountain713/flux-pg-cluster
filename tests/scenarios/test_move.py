@@ -21,6 +21,7 @@ from tests.helpers.faults import Link
 from tests.helpers.lifecycle import start_new_cluster
 from tests.helpers.measure import PG_PORT, node_for_member
 from tests.helpers.timeline import RESULTS_DIR
+from tests.helpers.waiting import wait_until
 
 TARGET_APP = "pg-target"
 TARGET_NODES = ["test-node4", "test-node5", "test-node6"]
@@ -184,7 +185,9 @@ def test_a_cutover_loses_no_acknowledged_write(cut_over_source, mock_api, pg_pas
                 break
             time.sleep(5)
         assert any(v in target_ips for v in senders.values()), f"no source member follows the target: {senders}"
-        # Until clients repoint, the source's proxy forwards new connections to the target's primary.
+        # Until clients repoint, the source's proxy forwards new connections to the target's primary. A client's own TLS
+        # goes there in a tunnel, which PostgreSQL sees at loopback: the server is asked for its name, not its address.
+        target_names = {EXTRA_NODES[n].container_name for n in TARGET_NODES}
         proxy_port = int(_env(cluster, "postgres-node1").get("HOST_PROXY_PORT", "5433"))
         deadline = time.time() + 120
         reached = ""
@@ -193,11 +196,11 @@ def test_a_cutover_loses_no_acknowledged_write(cut_over_source, mock_api, pg_pas
                 with psycopg2.connect(host=BASE_NODES["postgres-node1"].ip, port=proxy_port, user="postgres",
                                       password=pg_password, dbname="postgres", sslmode="require",
                                       connect_timeout=5) as conn, conn.cursor() as cur:
-                    cur.execute("SELECT host(inet_server_addr()) || ',' || (NOT pg_is_in_recovery())::text")
+                    cur.execute("SELECT split_part(pg_read_file('/etc/hostname'), chr(10), 1) || ',' || (NOT pg_is_in_recovery())::text")
                     reached = cur.fetchone()[0]
             except psycopg2.Error:
                 time.sleep(3)
-        assert reached.split(",")[0] in target_ips and reached.endswith(",true"), \
+        assert reached.split(",")[0] in target_names and reached.endswith(",true"), \
             f"the source's proxy reached {reached!r}, not the target's primary"
     finally:
         stop.set()
@@ -357,6 +360,13 @@ def test_a_cutover_that_cannot_reach_the_tail_gives_the_source_its_writes_back(c
         leader = _standby_leader(cluster)
         # The owner's command runs on a replica: only the standby leader's stream is cut, as a lost link would.
         runner = next(n for n in TARGET_NODES if n != leader)
+        # A primary that shuts down first sends the rest of its WAL segment. On this link a whole segment takes a minute,
+        # so the cut below falls into it.
+        switched = cluster.exec_sql("SELECT pg_switch_wal()")[0][0]
+        wait_until("the target did not replay the segment before", lambda: _local_sql(
+            cluster, leader, f"SELECT pg_last_wal_replay_lsn() >= '{switched}'") == "t")
+        for cfg in BASE_NODES.values():
+            faults.shape(cfg.container_name, [EXTRA_NODES[leader].ip], TAIL_LINK)
         result: dict = {}
 
         def cutover() -> None:
@@ -383,6 +393,8 @@ def test_a_cutover_that_cannot_reach_the_tail_gives_the_source_its_writes_back(c
     finally:
         if leader:
             faults.heal(EXTRA_NODES[leader].container_name)
+        for cfg in BASE_NODES.values():
+            faults.heal(cfg.container_name)
         remove_target(cluster, "abort")
 
 
@@ -470,6 +482,7 @@ def test_a_target_behind_the_sources_retention_restores_from_the_sources_archive
 
 
 SLOW_LINK = Link(delay_ms=300, rate_mbit=50)
+TAIL_LINK = Link(rate_mbit=2)
 
 
 @pytest.mark.timeout(FOLLOW_SECONDS + 1800)

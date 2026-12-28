@@ -3,7 +3,7 @@
 services:
   mock-api:
     ports: !reset []
-    image: flux-pg-cluster-mock-api:test
+    image: ${PGC_PROJECT:-flux-pg-cluster}-mock-api:test
     build:
       context: ./mock-api
     environment:
