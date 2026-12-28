@@ -163,7 +163,7 @@ def test_a_cutover_loses_no_acknowledged_write(cut_over_source, mock_api, pg_pas
         assert result.exit_code == 0, f"cutover failed:\n{output[-3000:]}"
         assert acknowledged, "the source acknowledged nothing during the cutover: the case proves nothing"
 
-        primary = next((n for n in TARGET_NODES if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")), None)
+        primary = next((n for n in TARGET_NODES if cluster.runs_as_primary(n)), None)
         assert primary, "the target has no primary after the cutover"
         present = {int(v) for v in _local_sql(cluster, primary, "SELECT v FROM move_ledger").split()}
         lost = sorted(set(acknowledged) - present)
@@ -378,7 +378,7 @@ def test_a_cutover_that_cannot_reach_the_tail_gives_the_source_its_writes_back(c
         cluster.wait_for_healthy(expected_members=3, timeout=600)
         primary = node_for_member(cluster.get_leader())
         assert _local_sql(cluster, primary, "SELECT pg_is_in_recovery()") == "f", "the source takes no writes again"
-        assert all((cluster.patroni_status(n) or {}).get("role") != "primary" for n in TARGET_NODES), \
+        assert not any(cluster.runs_as_primary(n) for n in TARGET_NODES), \
             "a target member took over after the abort"
     finally:
         if leader:
@@ -531,7 +531,7 @@ def test_a_move_over_a_slow_link_loses_nothing(cut_over_source, mock_api, faults
         output = result.output.decode(errors="replace")
         assert result.exit_code == 0, f"cutover failed:\n{output[-3000:]}"
         assert acknowledged, "the source acknowledged nothing during the cutover: the case proves nothing"
-        primary = next((n for n in TARGET_NODES if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")), None)
+        primary = next((n for n in TARGET_NODES if cluster.runs_as_primary(n)), None)
         assert primary, "the target has no primary after the cutover"
         present = {int(v) for v in _local_sql(cluster, primary, "SELECT v FROM move_ledger").split()}
         lost = sorted(set(acknowledged) - present)

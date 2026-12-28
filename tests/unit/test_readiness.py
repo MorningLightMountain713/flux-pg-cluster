@@ -86,3 +86,17 @@ def test_system_id_fails_for_a_member_that_never_answers(monkeypatch, clock):
     monkeypatch.setattr(manager, "patroni_status", lambda node: None)
     with pytest.raises(TimeoutError, match="postgres-node2"):
         manager.wait_for_pg_system_id("postgres-node2", timeout=30)
+
+
+@pytest.mark.parametrize("status,primary", [
+    ({"state": "running", "role": "primary"}, True),
+    ({"state": "running", "role": "master"}, True),
+    ({"state": "running", "role": "replica"}, False),
+    ({"state": "crashed", "role": "primary"}, False),
+    ({"state": "stopped", "role": "primary"}, False),
+    (None, False),
+])
+def test_a_member_whose_postgresql_is_dead_is_no_primary(monkeypatch, status, primary):
+    manager = helpers.ClusterManager(None)
+    monkeypatch.setattr(manager, "patroni_status", lambda node: status)
+    assert manager.runs_as_primary("postgres-node1") is primary

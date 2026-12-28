@@ -58,8 +58,7 @@ def test_member_whose_rewind_fails_is_cloned_again(cluster, faults, pg_password,
         deadline = time.time() + 300
         new = None
         while new is None:
-            new = next((n for n in BASE_NODES if n != old
-                        and (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")), None)
+            new = next((n for n in BASE_NODES if n != old and cluster.runs_as_primary(n)), None)
             assert new is not None or time.time() < deadline, "no new leader while the primary was partitioned"
             time.sleep(2)
         with psycopg2.connect(host=BASE_NODES[new].ip, port=PG_PORT, user="postgres", password=pg_password,

@@ -64,8 +64,7 @@ def test_a_primary_frozen_past_ttl_does_not_take_the_cluster_back(cluster, fault
             deadline = time.time() + PROMOTION_WAIT_SECONDS
             while new is None and time.time() < deadline:
                 time.sleep(2)
-                new = next((n for n in survivors
-                            if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")), None)
+                new = next((n for n in survivors if cluster.runs_as_primary(n)), None)
             assert new is not None, "no replica took over from the paused primary: the case proves nothing"
             run.settle(15)  # the new primary acknowledges writes
             holder, lease = _leader_key(cluster, survivors[0], scope)

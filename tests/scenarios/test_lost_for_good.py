@@ -163,7 +163,7 @@ def test_five_members_losing_the_primary_and_a_replica_at_once_keep_writing(fres
         try:
             run.settle(150)
             survivors = [n for n in [*BASE_NODES, *grown] if n not in (primary, replica)]
-            leads = [n for n in survivors if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")]
+            leads = [n for n in survivors if cluster.runs_as_primary(n)]
             run.extra["primary_while_two_are_down"] = leads
         finally:
             for name in (primary, replica):

@@ -106,6 +106,11 @@ class ClusterManager:
             return None
         return response.json()
 
+    def runs_as_primary(self, node_name: str) -> bool:
+        """Whether the member's PostgreSQL runs, as a primary. Patroni goes on naming the last role of a dead one."""
+        status = self.patroni_status(node_name) or {}
+        return status.get("state") == "running" and status.get("role") in ("primary", "master")
+
     def cluster_status(self) -> Optional[dict]:
         for node_name in self._all_node_names():
             cfg = self._config_for(node_name)

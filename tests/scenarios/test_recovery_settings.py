@@ -72,7 +72,7 @@ def deploy(cluster, project_dir, compose_cmd, mock_api):
 
 
 def _leads(cluster) -> list[str]:
-    return [n for n in BASE_NODES if (cluster.patroni_status(n) or {}).get("role") in ("primary", "master")]
+    return [n for n in BASE_NODES if cluster.runs_as_primary(n)]
 
 
 def _write_sentinel(cluster) -> None:
