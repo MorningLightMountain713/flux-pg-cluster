@@ -128,11 +128,9 @@ func (s *etcdStart) settleExistingData() {
 	peerKnowsUs := false
 	for ip, members := range member.Answering(s.otherIPs, membersOf(cfg)) {
 		anyPeerReachable = true
-		vctx, vcancel := context.WithTimeout(context.Background(), 20*time.Second)
-		identityErr := identity.ValidatePeerCluster(vctx, cfg, member.EtcdAt(cfg, ip, cfg.HostEtcdClientPort))
-		vcancel()
-		if identityErr != nil {
-			pkglog.Fatalf("refusing etcd convergence: %v", identityErr)
+		if err := beforeJoining(cfg, member.EtcdAt(cfg, ip, cfg.HostEtcdClientPort), identity.ValidatePeerCluster, adoptClusterMajor); err != nil {
+			pkglog.Errorf("refusing etcd convergence: %v", err)
+			retryLater(cfg)
 		}
 		if etcdmgr.FindByName(members, cfg.MemberName) != nil {
 			pkglog.Infof("peer %s knows about us", ip)
@@ -244,14 +242,8 @@ func (s *etcdStart) joinOrForm() {
 	state = decideBootstrap(cfg, s.dataDir)
 	if state == "" {
 		// Flux's list is incomplete for a while when a deployment is placed.
-		// Exiting at once would use up the supervisor's start retries and leave
-		// etcd FATAL before the cycle has written the whole list. Staying up
-		// past the supervisor's startsecs makes this program RUNNING, after
-		// which it is restarted with the settings read anew.
-		delay := bootstrapRetryDelay(cfg.EtcdJoinRetryDelaySeconds)
-		pkglog.Infof("bootstrap not yet safe — retrying after %s", delay)
-		time.Sleep(delay)
-		os.Exit(1)
+		pkglog.Infof("bootstrap not yet safe")
+		retryLater(cfg)
 	}
 	s.state = state
 	// A single member forms the cluster, so the others can be added at once.
@@ -376,6 +368,17 @@ func recordSoleVoter(address string) {
 	pkglog.Infof("present members: %s, the member this cluster is formed around", address)
 }
 
+// retryLater ends this program after a pause, for the supervisor to start it
+// again with the settings read anew. Exiting at once would use up the
+// supervisor's start retries and leave etcd FATAL; staying up past its
+// startsecs makes this program RUNNING.
+func retryLater(cfg *config.Config) {
+	delay := bootstrapRetryDelay(cfg.EtcdJoinRetryDelaySeconds)
+	pkglog.Infof("retrying after %s", delay)
+	time.Sleep(delay)
+	os.Exit(1)
+}
+
 func bootstrapRetryDelay(configuredSeconds int) time.Duration {
 	// Supervisor's default startsecs is one second. Keep this process alive for
 	// at least two seconds so an intentional safety exit is treated as a runtime
@@ -402,11 +405,11 @@ func mayEvaluateBootstrap(isDeterministicCandidate, mayFormAroundData, hasPGData
 // ETCD_INITIAL_CLUSTER string derived from actual registered members (needed
 // to satisfy etcd v3.3's "member count is unequal" check).
 func tryJoinExisting(cfg *config.Config, sslOpts, otherIPs []string, forceRejoin bool, maxRetries int) (string, string, error) {
-	return tryJoinExistingWithLoader(cfg, sslOpts, otherIPs, forceRejoin || !identity.EtcdHasLocalState(paths.EtcdData), maxRetries, config.LoadClusterEnv)
+	return tryJoinExistingWithLoader(cfg, sslOpts, otherIPs, forceRejoin || !identity.EtcdHasLocalState(paths.EtcdData), maxRetries, config.LoadClusterEnv, adoptClusterMajor)
 }
 
 func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, forceRejoin bool, maxRetries int,
-	loadClusterEnv func(*config.Config) error) (string, string, error) {
+	loadClusterEnv func(*config.Config) error, takeMajor joinStep) (string, string, error) {
 	if maxRetries < 1 {
 		maxRetries = 1
 	}
@@ -429,11 +432,8 @@ func tryJoinExistingWithLoader(cfg *config.Config, sslOpts, otherIPs []string, f
 		for ip, members := range member.Answering(otherIPs, membersOf(cfg)) {
 			ec := etcdmgr.New(fmt.Sprintf("%s://%s:%d", cfg.EtcdProtocol(), ip, cfg.HostEtcdClientPort), sslOpts)
 			anyReachable = true
-			vctx, vcancel := context.WithTimeout(context.Background(), 20*time.Second)
-			identityErr := identity.ValidatePeerCluster(vctx, cfg, ec)
-			vcancel()
-			if identityErr != nil {
-				pkglog.Warnf("refusing peer %s: %v", ip, identityErr)
+			if err := beforeJoining(cfg, ec, identity.ValidatePeerCluster, takeMajor); err != nil {
+				pkglog.Warnf("refusing peer %s: %v", ip, err)
 				continue
 			}
 

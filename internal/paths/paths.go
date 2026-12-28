@@ -44,12 +44,13 @@ const (
 // passphrase the two apps share and the source's name. Tests point it elsewhere.
 var SourceCerts = "/etc/ssl/source"
 
-// What a move's target keeps about its source, written by init and the
-// cycle, read by restore_command and the copy. Tests point them elsewhere.
-var (
-	MoveSourceMajor = "/etc/flux-move/source-major"
-	MoveSourceIPs   = "/etc/flux-move/source-ips"
-)
+// MoveSourceIPs are a move's source's members, written by init and the cycle,
+// read by restore_command. Tests point it elsewhere.
+var MoveSourceIPs = "/etc/flux-move/source-ips"
+
+// MajorToClone is the PostgreSQL major of the data a member without any will
+// clone, once it is known. Tests point it elsewhere.
+var MajorToClone = "/etc/flux-pg/major-to-clone"
 
 // The member's volumes.
 const (

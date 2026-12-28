@@ -164,7 +164,8 @@ type NodeInfo struct {
 	State                    string `json:"state"`
 	Timeline                 int    `json:"timeline"`
 	DatabaseSystemIdentifier string `json:"database_system_identifier"`
-	Pause                    bool   `json:"pause"` // the cluster is in maintenance mode
+	ServerVersion            int    `json:"server_version"` // 180001 for 18.1; 0 when PostgreSQL does not run
+	Pause                    bool   `json:"pause"`          // the cluster is in maintenance mode
 	// ReplicationState is a replica's WAL receiver state ("streaming" while
 	// it streams from the leader); empty when it has none.
 	ReplicationState string `json:"replication_state"`

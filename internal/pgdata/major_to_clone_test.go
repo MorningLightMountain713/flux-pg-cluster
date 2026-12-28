@@ -9,18 +9,18 @@ import (
 )
 
 func TestAMemberWithoutDataRunsTheSourcesMajor(t *testing.T) {
-	paths.MoveSourceMajor = filepath.Join(t.TempDir(), "source-major")
-	if got := dataMajorOrMoveSource("", false); got != "" {
+	paths.MajorToClone = filepath.Join(t.TempDir(), "source-major")
+	if got := dataMajorOrToClone("", false); got != "" {
 		t.Fatalf("no data and no move: %q", got)
 	}
-	if err := RecordMoveSourceMajor("15"); err != nil {
+	if err := RecordMajorToClone("15"); err != nil {
 		t.Fatal(err)
 	}
-	if got := dataMajorOrMoveSource("", false); got != "15" {
+	if got := dataMajorOrToClone("", false); got != "15" {
 		t.Fatalf("no data while moving: %q, want the source's 15", got)
 	}
-	if got := dataMajorOrMoveSource("18", true); got != "18" {
+	if got := dataMajorOrToClone("18", true); got != "18" {
 		t.Fatalf("data present: %q, want its own 18", got)
 	}
-	_ = os.Remove(paths.MoveSourceMajor)
+	_ = os.Remove(paths.MajorToClone)
 }

@@ -245,7 +245,7 @@ func initMoveSource(cfg *config.Config) {
 		if err != nil {
 			pkglog.Fatalf("the move's source major: %v", err)
 		}
-		if err := pgdata.RecordMoveSourceMajor(major); err != nil {
+		if err := pgdata.RecordMajorToClone(major); err != nil {
 			pkglog.Fatalf("record the move's source major: %v", err)
 		}
 		pkglog.Infof("%s runs PostgreSQL %s: this member runs it to copy and follow it", src.App, major)

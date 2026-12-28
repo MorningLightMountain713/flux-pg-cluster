@@ -44,7 +44,7 @@ esac
 `
 			testkit.WriteFakeEtcdctl(t, dir, script)
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			state, initial, err := tryJoinExistingWithLoader(cfg, nil, nil, true, 1, func(*config.Config) error { return nil })
+			state, initial, err := tryJoinExistingWithLoader(cfg, nil, nil, true, 1, func(*config.Config) error { return nil }, noStep)
 			b, readErr := os.ReadFile(calls)
 			if readErr != nil {
 				t.Fatal(readErr)

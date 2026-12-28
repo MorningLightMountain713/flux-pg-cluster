@@ -78,7 +78,7 @@ func TestJoinDiscoveryReloadsTopologyOnEveryAttempt(t *testing.T) {
 		// returns before loading, and that all retry attempts refresh the input.
 		cfg.EtcdInitialCluster = "node-192-0-2-11=https://192.0.2.11:12380"
 		return nil
-	})
+	}, noStep)
 	if err == nil {
 		t.Fatal("empty peer topology should still report no reachable peers")
 	}
@@ -95,7 +95,7 @@ func TestJoinDiscoveryRetriesWhenReloadFailsWithNoTopology(t *testing.T) {
 	_, _, err := tryJoinExistingWithLoader(cfg, nil, nil, false, 2, func(*config.Config) error {
 		loads++
 		return errors.New("temporary read failure")
-	})
+	}, noStep)
 	if err == nil {
 		t.Fatal("unreachable fallback peers should report no reachable peers")
 	}

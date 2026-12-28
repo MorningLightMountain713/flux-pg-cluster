@@ -114,7 +114,7 @@ func CurrentPostgresPlan() (PostgresMajorPlan, error) {
 		}
 	}
 	return planPostgresMajor(
-		dataMajorOrMoveSource(dataMajor, found),
+		dataMajorOrToClone(dataMajor, found),
 		config.PostgresMajor(),
 		config.DefaultPostgresMajor(),
 		config.OldestNewClusterMajor(),

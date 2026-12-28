@@ -4,6 +4,7 @@
 # n-*: built from this tree.
 n-move-b|tests/scenarios/test_move.py -k "promotes_above or restarted_mid_copy or survives_the_source or behind_the_sources_retention or over_a_slow_link or redeployed_without_move_from"
 n-access|tests/scenarios/test_client_access.py --timers production
+n-empty-major-15|tests/scenarios/test_empty_member_major.py --postgres-major 15
 n-move-a|tests/scenarios/test_move.py -k "copies_the_source or cutover_loses_no or pinned_to_another or stopped_with_its_copier or cannot_reach_the_tail"
 n-archive|tests/scenarios/test_wal_archive.py tests/scenarios/test_stuck_replica.py tests/scenarios/test_wal_archive_cap.py
 n-timeline|tests/scenarios/test_timeline_switches.py tests/scenarios/test_superseded_segment.py tests/scenarios/test_timeline_claim.py

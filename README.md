@@ -32,8 +32,9 @@ proven version by hand (the "Point a tag at a version" workflow).
 
 | Spec | Result |
 |---|---|
-| no `POSTGRES_MAJOR`, empty volume | a new cluster at 18 |
-| `POSTGRES_MAJOR=19`, empty volume | a new cluster at 19 |
+| no `POSTGRES_MAJOR`, a new cluster | created at 18 |
+| `POSTGRES_MAJOR=19`, a new cluster | created at 19 |
+| a member without data in an existing cluster | runs the cluster's major and clones its data |
 | no `POSTGRES_MAJOR`, existing data | runs the data's own major |
 | `POSTGRES_MAJOR` higher than the data's | an in-place upgrade, once every member runs an image carrying it and its own spec asks for it |
 | `POSTGRES_MAJOR` lower than the data's | refused: a downgrade is a dump and restore |
