@@ -15,7 +15,7 @@ import time
 import psycopg2
 import pytest
 
-from tests.helpers.cluster import BASE_NODES, EXTRA_NODES
+from tests.helpers.cluster import APP_NAME, BASE_NODES, EXTRA_NODES
 from tests.helpers.evidence import save_member_logs
 from tests.helpers.faults import Link
 from tests.helpers.lifecycle import start_new_cluster
@@ -56,12 +56,11 @@ def start_target_member(cluster, node: str, extra_env: dict[str, str] | None = N
     """Start one member of the target on the volumes it has; returns the source's app name. The spec is the one the
     README asks an owner for: it does not name the source's PostgreSQL identity."""
     env = _env(cluster, "postgres-node1")
-    source_app = env.get("APP_NAME", "postgres-cluster")
+    source_app = env.get("APP_NAME") or APP_NAME
     ports = ",".join(env.get(k, d) for k, d in (("HOST_POSTGRES_PORT", "5432"), ("HOST_PATRONI_API_PORT", "8008"),
                                                  ("HOST_ETCD_CLIENT_PORT", "2379")))
-    cluster.spawn_fresh_node(node, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), keep_data=True,
-                             env_overrides={"APP_NAME": TARGET_APP, "MOVE_FROM": source_app, "MOVE_FROM_PORTS": ports,
-                                            **(extra_env or {})})
+    cluster.spawn_fresh_node(node, keep_data=True, env_overrides={
+        "APP_NAME": TARGET_APP, "MOVE_FROM": source_app, "MOVE_FROM_PORTS": ports, **(extra_env or {})})
     return source_app
 
 
@@ -245,8 +244,7 @@ def test_the_source_follows_a_target_redeployed_without_move_from(cut_over_sourc
 
         for n in [m for m in TARGET_NODES if m != primary] + [primary]:
             cluster._container(n).stop(timeout=60)
-            cluster.spawn_fresh_node(n, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",),
-                                     env_overrides={"APP_NAME": TARGET_APP}, keep_data=True)
+            cluster.spawn_fresh_node(n, env_overrides={"APP_NAME": TARGET_APP}, keep_data=True)
             primary_now = wait_target_serving()
         assert not any("MOVE_FROM" in _env(cluster, n) for n in TARGET_NODES)
 

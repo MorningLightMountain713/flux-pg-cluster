@@ -215,14 +215,13 @@ def test_seed_addresses_let_a_replacement_in_whose_flux_view_is_empty(deploy, mo
     requests.put(f"{mock_api.base_url}/admin/client-nodes/{EXTRA_NODES[NEW].ip}",
                  json={"nodes": [{"ip": EXTRA_NODES[NEW].ip}]}, timeout=10).raise_for_status()
 
-    cluster.spawn_fresh_node(NEW, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",))
+    cluster.spawn_fresh_node(NEW)
     time.sleep(120)
     alone = cluster._container(NEW).exec_run(["sh", "-ec", NO_CLUSTER])
     assert alone.exit_code == 0, "without seeds the member found the cluster: the case proves nothing about them"
     cluster.remove_fresh_node(NEW)
 
-    cluster.spawn_fresh_node(NEW, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",),
-                             env_overrides={"KNOWN_MEMBER_ADDRESSES": ",".join(BASE_NODES[n].ip for n in stays)})
+    cluster.spawn_fresh_node(NEW, env_overrides={"KNOWN_MEMBER_ADDRESSES": ",".join(BASE_NODES[n].ip for n in stays)})
     cluster.wait_for_healthy(expected_members=3, timeout=600)
     assert cluster.wait_for_pg_system_id(NEW) == system_id
 

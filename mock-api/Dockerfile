@@ -14,5 +14,5 @@ COPY --from=dependencies /opt/mock-api /opt/mock-api
 ENV PATH="/opt/mock-api/bin:${PATH}"
 WORKDIR /app
 COPY server.py .
-EXPOSE 80
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "80"]
+EXPOSE 80 16101
+CMD ["python", "server.py"]

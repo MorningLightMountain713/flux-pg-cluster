@@ -145,7 +145,7 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
     # Do not let new learners join while the old quorum is still available.
     # This forces the actual two-voter loss rather than ordinary replacement.
     for name in replacements:
-        cluster.spawn_fresh_node(name, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",))
+        cluster.spawn_fresh_node(name)
     survivor = cluster._container(survivor_name)
     wait_until("expected the conflicting Flux view to block majority recovery",
                lambda: b"lacks matching placement" in survivor.exec_run(
@@ -199,8 +199,7 @@ def test_rollout_then_automatic_majority_replacement(cluster, mock_api, project_
     wait_until("second set of former members did not fence",
                lambda: members_fenced(second_former))
     for name in second_replacements:
-        cluster.spawn_fresh_node(name, base_env_from=second_survivor,
-                                 unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",))
+        cluster.spawn_fresh_node(name, base_env_from=second_survivor)
     cluster.wait_for_healthy(timeout=300)
     wait_until("second recovery did not rebuild the three-member voting cluster",
                lambda: all_voters(second_survivor, second_view))

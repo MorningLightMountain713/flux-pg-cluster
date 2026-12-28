@@ -57,7 +57,7 @@ def test_unpinned_replacement_clones_existing_data_and_remembers_identity(cluste
     cluster.kill_node(victim)
     # Leave the failed node advertised to exercise a stale discovery entry.
     mock_api.set_nodes([node.ip for node in BASE_NODES.values()] + [ip(13)])
-    cluster.spawn_fresh_node("test-node4", unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref=NODE_IMAGE)
+    cluster.spawn_fresh_node("test-node4", image_ref=NODE_IMAGE)
     # It is far from the others: 400 ms there and back, several times for every request to an etcd.
     others = [node for name, node in BASE_NODES.items() if name != victim]
     faults.shape(cluster._container("test-node4").name, [node.ip for node in others], FAR)
@@ -104,7 +104,7 @@ def test_unpinned_empty_nodes_do_not_initialize_after_total_outage(cluster, mock
         mock_api.set_nodes([ip(13), ip(14)])
         for name in ("test-node4", "test-node5"):
             # The deprecated switch authorizes nothing.
-            cluster.spawn_fresh_node(name, unset_env=("EXPECTED_POSTGRES_SYSTEM_ID",), image_ref=NODE_IMAGE,
+            cluster.spawn_fresh_node(name, image_ref=NODE_IMAGE,
                                      env_overrides={"ALLOW_ANY_NODE_BOOTSTRAP": "true"})
         time.sleep(75)
         for name in ("test-node4", "test-node5"):

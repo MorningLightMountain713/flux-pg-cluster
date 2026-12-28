@@ -1,0 +1,14 @@
+# Members that are told neither their address nor their app: they ask FluxOS's hostinfo, which the mock API serves.
+services:
+  postgres-node1:
+    environment:
+      MEMBER_ADDRESS: ""
+      APP_NAME: ""
+  postgres-node2:
+    environment:
+      MEMBER_ADDRESS: ""
+      APP_NAME: ""
+  postgres-node3:
+    environment:
+      MEMBER_ADDRESS: ""
+      APP_NAME: ""

@@ -5,12 +5,15 @@ import os
 from pathlib import Path
 from typing import Any
 
+import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 
 app = FastAPI()
 
+# The app a caller belongs to unless a case placed it in another.
+DEFAULT_APP = "myapp-postgres"
 INITIAL_INSTANCES = int(os.environ.get("INITIAL_INSTANCE_COUNT", "3"))
 
 _state: dict[str, Any] = {
@@ -70,6 +73,14 @@ async def app_location(app_name: str, request: Request) -> dict[str, Any]:
     # such as a move's source), then the cluster's.
     nodes = _state["client_nodes"].get(request.client.host, _state["app_nodes"].get(app_name, _state["nodes"]))
     return {"status": "success", "data": copy.deepcopy(nodes)}
+
+
+@app.get("/hostinfo")
+async def hostinfo(request: Request) -> dict[str, Any]:
+    """What FluxOS tells an app's container about itself: the app, and the address its node is listed at."""
+    ip = request.client.host
+    app_name = next((name for name, nodes in _state["app_nodes"].items() if any(n["ip"] == ip for n in nodes)), DEFAULT_APP)
+    return {"status": "success", "data": {"appName": app_name, "ip": ip}}
 
 
 @app.get("/apps/appspecifications/{app_name}")
@@ -165,3 +176,13 @@ async def admin_state() -> dict[str, Any]:
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+async def serve() -> None:
+    """The Flux API on port 80, and on 16101 what a node serves its containers as fluxnode.service."""
+    await asyncio.gather(*(uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, lifespan=lifespan)).serve()
+                           for port, lifespan in ((80, "on"), (16101, "off"))))
+
+
+if __name__ == "__main__":
+    asyncio.run(serve())

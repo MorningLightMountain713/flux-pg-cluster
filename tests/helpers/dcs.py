@@ -21,3 +21,16 @@ def set_dcs(cluster, node: str, **values) -> None:
     config.update({k: v for k, v in values.items() if k != "parameters"})
     config.setdefault("postgresql", {}).setdefault("parameters", {}).update(values.get("parameters", {}))
     cluster.etcd_cmd(node, "put", key, json.dumps(config))
+
+
+ETCDCTL = ("etcdctl --endpoints=https://127.0.0.1:2379 --cacert=/etc/ssl/cluster/ca/ca.crt --cert=/etc/ssl/cluster/etcd/client.crt "
+           "--key=/etc/ssl/cluster/etcd/client.key")
+
+
+def etcd_cluster_id(cluster, node: str) -> int | None:
+    """The identity of the etcd cluster this member's etcd is of, or None while it does not answer."""
+    try:
+        answer = json.loads(cluster._container(node).exec_run(["sh", "-c", f"{ETCDCTL} endpoint status -w json 2>/dev/null"]).output)
+    except ValueError:
+        return None
+    return answer[0]["Status"]["header"]["cluster_id"] if answer else None

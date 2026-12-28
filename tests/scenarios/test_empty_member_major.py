@@ -23,7 +23,7 @@ def test_an_empty_member_joins_a_cluster_below_the_images_default(cluster, mock_
     cluster.kill_node(victim)
     try:
         mock_api.set_nodes([node.ip for name, node in BASE_NODES.items() if name != victim] + [ip(13)])
-        cluster.spawn_fresh_node("test-node4", unset_env=("EXPECTED_POSTGRES_SYSTEM_ID", "POSTGRES_MAJOR"))
+        cluster.spawn_fresh_node("test-node4")
         cluster.wait_for_healthy(expected_members=3, timeout=300)
         assert cluster.get_pg_system_id("test-node4") == system_id
         out = cluster._container("test-node4").exec_run(

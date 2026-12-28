@@ -41,6 +41,8 @@ def ip(host: int) -> str:
 
 MOCK_API_URL = f"http://{ip(5)}:80"
 
+APP_NAME = "myapp-postgres"  # the .env file's, and the mock Flux API's
+
 # The image compose builds for the cluster under test.
 NODE_IMAGE = f"{PROJECT}-postgres-node1:latest"
 
@@ -272,9 +274,11 @@ class ClusterManager:
     def unpause_node(self, node_name: str) -> None:
         self._container(node_name).unpause()
 
-    def spawn_fresh_node(self, node_name: str, base_env_from: str = "postgres-node1", *, unset_env: tuple[str, ...] = (), image_ref: str | None = None, env_overrides: dict[str, str] | None = None, keep_data: bool = False) -> None:
+    def spawn_fresh_node(self, node_name: str, base_env_from: str = "postgres-node1", *, image_ref: str | None = None, env_overrides: dict[str, str] | None = None, keep_data: bool = False) -> None:
         """Start an extra member. With ``keep_data`` its PostgreSQL data, etcd and certificates are in volumes of
-        its own, as a compose member's are, and a later call with ``keep_data`` starts a new container on them."""
+        its own, as a compose member's are, and a later call with ``keep_data`` starts a new container on them.
+
+        It is given neither the cluster's identity nor its PostgreSQL major, which no owner has to name."""
         cfg = self._config_for(node_name)
         base_container = self._container(base_env_from)
         image = base_container.image
@@ -285,10 +289,11 @@ class ClusterManager:
             for key, value in [item.split("=", 1)]
         }
 
-        for key in unset_env:
+        for key in ("EXPECTED_POSTGRES_SYSTEM_ID", "POSTGRES_MAJOR"):
             env.pop(key, None)
+        if env.get("MEMBER_ADDRESS"):  # blank: the members ask hostinfo
+            env["MEMBER_ADDRESS"] = cfg.ip
         env.update(env_overrides or {})
-        env["MEMBER_ADDRESS"] = cfg.ip
 
         try:
             stale = self.docker_client.containers.get(cfg.container_name)

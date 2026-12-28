@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 import pytest
 
 from tests.helpers.cluster import BASE_NODES, PROJECT
+from tests.helpers.dcs import etcd_cluster_id
+from tests.helpers.flux_update import flux_update, new_container
 from tests.helpers.layout import NO_CLUSTER
 from tests.helpers.lifecycle import cluster_with
 from tests.helpers.measure import MeasuredRun, node_for_member
@@ -25,8 +27,6 @@ from tests.helpers.waiting import wait_until
 SPEC = {"RECONCILE_INTERVAL_SECONDS": "60"}
 CERTS = "/etc/ssl/cluster"
 MEMBERS = (f"curl -sk --http1.1 -m 3 --cert {CERTS}/etcd/peer.crt --key {CERTS}/etcd/peer.key https://127.0.0.1:2380/members")
-STATUS = (f"etcdctl --endpoints=https://127.0.0.1:2379 --cacert={CERTS}/ca/ca.crt --cert={CERTS}/etcd/client.crt "
-          f"--key={CERTS}/etcd/client.key endpoint status -w json 2>/dev/null")
 NODES = {cfg.ip: name for name, cfg in BASE_NODES.items()}
 
 
@@ -42,13 +42,9 @@ def running(cluster, project_dir, compose_cmd, built_image):
 @pytest.fixture
 def recreate(running, project_dir, compose_cmd):
     """recreate(name): a new container for this member, PostgreSQL's data kept and etcd's directory empty. The old one is
-    killed, or with ``stopped`` stopped first, as FluxOS does."""
-    def one(name: str, *, stopped: bool = False) -> None:
-        if stopped:
-            subprocess.run(["docker", "stop", "-t", "20", BASE_NODES[name].container_name], check=True, capture_output=True)
-        subprocess.run(["docker", "rm", "-f", BASE_NODES[name].container_name], check=True, capture_output=True)
-        subprocess.run(["docker", "volume", "rm", f"{PROJECT}_etcd_data{name[-1]}"], check=True, capture_output=True)
-        subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", name], cwd=project_dir, check=True, capture_output=True)
+    killed."""
+    def one(name: str) -> None:
+        new_container(project_dir, compose_cmd, name, stopped=False, loses=("etcd",))
     return one
 
 
@@ -63,19 +59,10 @@ def _members(cluster, name: str) -> dict[str, tuple[int, bool]]:
     return {NODES[urlsplit(m["peerURLs"][0]).hostname]: (m["id"], bool(m.get("isLearner"))) for m in listed}
 
 
-def _etcd_cluster(cluster, name: str) -> int | None:
-    """The identity of the etcd cluster this member's etcd is of, or None while it does not answer."""
-    try:
-        answer = json.loads(cluster._container(name).exec_run(["sh", "-c", STATUS]).output)
-    except ValueError:
-        return None
-    return answer[0]["Status"]["header"]["cluster_id"] if answer else None
-
-
 def _in_one_etcd(cluster, name: str, other: str) -> bool:
     """Whether both run the same etcd cluster and the other one counts this member as a voter."""
-    theirs = _etcd_cluster(cluster, other)
-    return theirs is not None and _etcd_cluster(cluster, name) == theirs and _members(cluster, other).get(name, (0, True))[1] is False
+    theirs = etcd_cluster_id(cluster, other)
+    return theirs is not None and etcd_cluster_id(cluster, name) == theirs and _members(cluster, other).get(name, (0, True))[1] is False
 
 
 def _assert_whole(cluster, system_id: str) -> None:
@@ -152,25 +139,20 @@ def test_members_recreated_before_the_others_were_promoted_come_back(running, re
 
 
 @pytest.mark.timeout(2400)
-def test_an_update_that_recreates_a_member_every_30_seconds_keeps_etcd(running, recreate, pg_password):
+def test_an_update_that_recreates_a_member_every_30_seconds_keeps_etcd(running, project_dir, compose_cmd, pg_password):
     """Each member votes again before the next one goes, so etcd is never without a quorum for good. FluxOS starts a
     new container a second time about 11 seconds in. A member waits one ttl before it runs Patroni, for what its last
     one may have promised: from the container's first start, whatever the second one and the start-up take of it."""
     cluster = running
-    before = _etcd_cluster(cluster, "postgres-node1")
+    before = etcd_cluster_id(cluster, "postgres-node1")
     assert before is not None, "a healthy member's etcd does not answer"
     with MeasuredRun(cluster, pg_password, "etcd-not-on-a-volume") as run:
         run.settle(5)
         for turn in (1, 2):
-            for name in _replicas_first(cluster):
-                due = time.time() + 30
-                recreate(name, stopped=True)
-                run.timeline.mark("recreated", member=name, turn=turn)
-                time.sleep(11)
-                subprocess.run(["docker", "restart", "-t", "5", BASE_NODES[name].container_name], check=True, capture_output=True)
-                time.sleep(max(0.0, due - time.time()))
+            flux_update(project_dir, compose_cmd, _replicas_first(cluster), loses=("etcd",),
+                        recreated=lambda name, turn=turn: run.timeline.mark("recreated", member=name, turn=turn))
             cluster.wait_for_healthy(expected_members=3, timeout=900)
-            assert _etcd_cluster(cluster, "postgres-node1") == before, f"etcd lost its quorum for good and was formed anew in turn {turn}"
+            assert etcd_cluster_id(cluster, "postgres-node1") == before, f"etcd lost its quorum for good and was formed anew in turn {turn}"
             ttl = int(cluster._container("postgres-node1").exec_run(["printenv", "PATRONI_TTL"]).output)
             waited = {name: _patroni_waited(cluster, name) for name in BASE_NODES}
             run.timeline.mark("waited before Patroni", ttl=ttl, **waited)
@@ -194,7 +176,7 @@ def test_a_member_whose_etcd_directory_is_from_before_the_rebuild_comes_back(run
     member = _replicas_first(cluster)[0]
     container, volume, old = BASE_NODES[member].container_name, f"{PROJECT}_etcd_data{member[-1]}", f"{PROJECT}_etcd_before"
     request.addfinalizer(lambda: subprocess.run(["docker", "volume", "rm", "-f", old], check=False, capture_output=True))
-    before = _etcd_cluster(cluster, member)
+    before = etcd_cluster_id(cluster, member)
     assert before is not None, "a healthy member's etcd does not answer"
     subprocess.run(["docker", "stop", "-t", "20", container], check=True, capture_output=True)
     _volume("cp -a /v0/. /v1/", volume, old)
@@ -203,7 +185,7 @@ def test_a_member_whose_etcd_directory_is_from_before_the_rebuild_comes_back(run
 
     cluster.lose_etcd(list(BASE_NODES))
     cluster.wait_for_healthy(expected_members=3, timeout=900)
-    assert _etcd_cluster(cluster, member) not in (None, before), "etcd was not formed anew: the case proves nothing"
+    assert etcd_cluster_id(cluster, member) not in (None, before), "etcd was not formed anew: the case proves nothing"
 
     subprocess.run(["docker", "rm", "-f", container], check=True, capture_output=True)
     _volume("find /v0 -mindepth 1 -delete; cp -a /v1/. /v0/; test -d /v0/member", volume, old)

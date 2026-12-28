@@ -4,6 +4,9 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
+from tests.helpers.cluster import APP_NAME, ip
+
+
 def start_new_cluster(project_dir, compose_cmd):
     """Only the harness authorizes initdb; all running services get the pin.
 
@@ -21,7 +24,7 @@ def start_new_cluster(project_dir, compose_cmd):
         i += 1
     result = subprocess.run(
         # Without --no-deps: the Flux API (the mock) answers whether the spec is encrypted.
-        base + ["run", "--rm", "postgres-node1", "sh", "-ec",
+        base + ["run", "--rm", "-e", f"APP_NAME={APP_NAME}", "-e", f"MEMBER_ADDRESS={ip(10)}", "postgres-node1", "sh", "-ec",
                 'umask 077; openssl rand -hex 32 > /tmp/create-token; '
                 '/app/flux-agent create-cluster --confirm-new-cluster "$APP_NAME" '
                 '--operator-token-file /tmp/create-token'],

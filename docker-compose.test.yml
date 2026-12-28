@@ -9,6 +9,9 @@ services:
     environment:
       INITIAL_NODES_FILE: /data/myapp-postgres.json
       PGC_NET: "${PGC_NET:-172.20}"
+    networks:
+      cluster_network:
+        aliases: [fluxnode.service]
     volumes:
       - ./mock-api/apps/location:/data:ro
     # A member asks the mock whether the spec is encrypted as it starts.

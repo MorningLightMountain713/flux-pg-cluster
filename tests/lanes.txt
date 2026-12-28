@@ -6,6 +6,7 @@ n-move-b|tests/scenarios/test_move.py -k "promotes_above or restarted_mid_copy o
 n-access|tests/scenarios/test_client_access.py --timers production
 n-move-c|tests/scenarios/test_move.py -k "joins_a_target_that_follows or outlives_its_source"
 n-empty-major-15|tests/scenarios/test_empty_member_major.py --postgres-major 15
+n-flux-update|tests/scenarios/test_flux_update.py --timers production --found-by hostinfo
 n-move-a|tests/scenarios/test_move.py -k "copies_the_source or cutover_loses_no or pinned_to_another or stopped_with_its_copier or cannot_reach_the_tail"
 n-archive|tests/scenarios/test_wal_archive.py tests/scenarios/test_stuck_replica.py tests/scenarios/test_wal_archive_cap.py
 n-timeline|tests/scenarios/test_timeline_switches.py tests/scenarios/test_superseded_segment.py tests/scenarios/test_timeline_claim.py
@@ -45,9 +46,9 @@ n-spec|tests/scenarios/test_spec_change.py
 n-lost-op|tests/scenarios/test_lost_for_good.py --timers production
 n-lost-auto|tests/scenarios/test_lost_for_good.py --timers production -k "bring_the_cluster_back and (5-3 or 3-2)" --etcd-env REPLACE_LOST_MAJORITY=true
 n-link|tests/scenarios/test_etcd_leader_link.py --timers production
-n-place|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
-n-place-request|tests/scenarios/test_primary_placement.py --timers production -k per_statement --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=180 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
-n-place-off|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT=off --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60
+n-place|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60 --etcd-env RECONCILE_INTERVAL_SECONDS=5
+n-place-request|tests/scenarios/test_primary_placement.py --timers production -k per_statement --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=180 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60 --etcd-env RECONCILE_INTERVAL_SECONDS=5
+n-place-off|tests/scenarios/test_primary_placement.py --timers production --etcd-env PRIMARY_PLACEMENT=off --etcd-env PRIMARY_PLACEMENT_WORSE_FOR_SECONDS=60 --etcd-env PRIMARY_PLACEMENT_SECONDS_BETWEEN_HANDOVERS=60 --etcd-env RECONCILE_INTERVAL_SECONDS=5
 n-warning|tests/scenarios/test_link_warning.py
 n-crash|tests/scenarios/test_postmaster_death_during_commit.py tests/scenarios/test_rewind_failure.py
 n-frozen|tests/scenarios/test_frozen_primary.py tests/scenarios/test_socket_locks.py

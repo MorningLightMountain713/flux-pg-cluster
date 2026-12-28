@@ -1,4 +1,5 @@
-# The timers a production deployment runs with (internal/config defaults).
+# The timers a production deployment runs with: Patroni's as numbers, which cases read, and the agent's blank, which a member reads as
+# unset and takes from its image (internal/config).
 services:
   postgres-node1:
     environment:
@@ -6,15 +7,36 @@ services:
       PATRONI_LOOP_WAIT: "5"
       PATRONI_RETRY_TIMEOUT: "12"
       PATRONI_PRIMARY_START_TIMEOUT: "60"
+      RECONCILE_INTERVAL_SECONDS: ""
+      MEMBER_LIST_STABLE_CYCLES: ""
+      ETCD_NEW_CLUSTER_HINT_INTERVAL_SECONDS: ""
+      ETCD_JOIN_MAX_RETRIES: ""
+      ETCD_JOIN_RETRY_DELAY_SECONDS: ""
+      PEER_PROBE_INTERVAL_SECONDS: ""
+      PEER_PROBE_TIMEOUT_SECONDS: ""
   postgres-node2:
     environment:
       PATRONI_TTL: "30"
       PATRONI_LOOP_WAIT: "5"
       PATRONI_RETRY_TIMEOUT: "12"
       PATRONI_PRIMARY_START_TIMEOUT: "60"
+      RECONCILE_INTERVAL_SECONDS: ""
+      MEMBER_LIST_STABLE_CYCLES: ""
+      ETCD_NEW_CLUSTER_HINT_INTERVAL_SECONDS: ""
+      ETCD_JOIN_MAX_RETRIES: ""
+      ETCD_JOIN_RETRY_DELAY_SECONDS: ""
+      PEER_PROBE_INTERVAL_SECONDS: ""
+      PEER_PROBE_TIMEOUT_SECONDS: ""
   postgres-node3:
     environment:
       PATRONI_TTL: "30"
       PATRONI_LOOP_WAIT: "5"
       PATRONI_RETRY_TIMEOUT: "12"
       PATRONI_PRIMARY_START_TIMEOUT: "60"
+      RECONCILE_INTERVAL_SECONDS: ""
+      MEMBER_LIST_STABLE_CYCLES: ""
+      ETCD_NEW_CLUSTER_HINT_INTERVAL_SECONDS: ""
+      ETCD_JOIN_MAX_RETRIES: ""
+      ETCD_JOIN_RETRY_DELAY_SECONDS: ""
+      PEER_PROBE_INTERVAL_SECONDS: ""
+      PEER_PROBE_TIMEOUT_SECONDS: ""

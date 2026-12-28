@@ -67,7 +67,9 @@ def pytest_configure(config):
 def pytest_addoption(parser):
     parser.addoption("--skip-image-build", action="store_true", help="Reuse images already built from the current runtime source")
     parser.addoption("--postgres-major", choices=("14", "15", "16", "17", "18", "19"), default="18", help="PostgreSQL major the test cluster is created at (14 only for an image that runs it, e.g. --cluster-image or --rollout-from-image)")
-    parser.addoption("--timers", choices=("test", "production"), default="test", help="Patroni timers: the suite's fast ones, or a production deployment's")
+    parser.addoption("--timers", choices=("test", "production"), default="test", help="The timers, Patroni's and the agent's: the suite's fast ones, or a production deployment's")
+    parser.addoption("--found-by", choices=("spec", "hostinfo"), default="spec",
+                     help="Where a member's address and app name come from: given to it, or asked of FluxOS's hostinfo, as on a node")
     parser.addoption("--failsafe-outages", default="5",
                      help="One-sided etcd outages per cluster in test_failsafe_evidence")
     parser.addoption("--upgrade-target", choices=("15", "16", "17", "18", "19"), default="18",
@@ -109,6 +111,8 @@ def compose_cmd(request) -> list[str]:
     os.environ["TEST_POSTGRES_MAJOR"] = request.config.getoption("--postgres-major")
     if request.config.getoption("--timers") == "production":
         command += ["-f", "tests/compose/timers-production.yml"]
+    if request.config.getoption("--found-by") == "hostinfo":
+        command += ["-f", "tests/compose/found-by-hostinfo.yml"]
     mode = replication_mode(request.config)
     if mode != "quorum":
         overlay = Path(__file__).parent.parent / ".pytest_cache" / "replication.json"
