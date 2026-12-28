@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 const me, other = "192.0.2.10", "192.0.2.11"
@@ -107,5 +108,52 @@ func TestTheMarkIsNoEtcdState(t *testing.T) {
 	m.must(MarkEtcdDirectory(m.etcd, m.volume, me)) // etcd did not come to run
 	if !EtcdDataDirectoryIsFresh(m.etcd) || !etcdRecoveryDataEmpty(m.etcd) {
 		t.Fatal("the mark alone blocks a creation or a recovery")
+	}
+}
+
+// lastWritten gives a file of etcd's state or of the database this time.
+func (m markedMember) lastWritten(path string, at time.Time) {
+	m.t.Helper()
+	m.must(os.MkdirAll(filepath.Dir(path), 0o700))
+	m.must(os.WriteFile(path, []byte("x"), 0o600))
+	m.must(os.Chtimes(path, at, at))
+}
+
+func TestWithoutMarksTheLastWritesTellAnOldEtcdDirectory(t *testing.T) {
+	stopped := time.Now().Add(-time.Hour)
+	const wal, segment, control = "member/wal/0.wal", "pg18/pg_wal/000000010000000000000001", "pg18/global/pg_control"
+	cases := []struct {
+		name          string
+		etcd          time.Duration // etcd's last write, from the container's stop
+		segment, ctrl time.Duration // the database's
+		want          bool
+	}{
+		{"both ran until the stop", -3 * time.Second, -20 * time.Second, 5 * time.Second, false},
+		{"a slow stop", -5 * time.Second, 0, 45 * time.Second, false},
+		{"an idle database", 0, -10 * time.Hour, -10 * time.Hour, false},
+		{"the database went on, by its WAL", -11 * time.Minute, 0, -20 * time.Minute, true},
+		{"the database went on, by its control file", -11 * time.Minute, -20 * time.Minute, 0, true},
+	}
+	for _, c := range cases {
+		m := newMarkedMember(t)
+		m.lastWritten(filepath.Join(m.etcd, wal), stopped.Add(c.etcd))
+		m.lastWritten(filepath.Join(m.volume, segment), stopped.Add(c.segment))
+		m.lastWritten(filepath.Join(m.volume, control), stopped.Add(c.ctrl))
+		if got := m.fromEarlier(m.etcd); got != c.want {
+			t.Errorf("%s: from earlier %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	m := newMarkedMember(t) // its etcd state holds no file to read a time from
+	m.lastWritten(filepath.Join(m.volume, segment), stopped)
+	if m.fromEarlier(m.etcd) {
+		t.Error("an etcd directory without a time is taken for an old one")
+	}
+	m = newMarkedMember(t)
+	m.lastWritten(filepath.Join(m.etcd, wal), stopped.Add(-time.Hour))
+	m.lastWritten(filepath.Join(m.volume, segment), stopped)
+	m.must(writeEtcdMark(m.etcd, etcdMark{Mark: "its-own"}))
+	if m.fromEarlier(m.etcd) {
+		t.Error("beside a volume without a mark, one just cloned, a marked directory is judged by time")
 	}
 }

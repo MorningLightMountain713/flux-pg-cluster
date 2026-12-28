@@ -217,12 +217,16 @@ def test_a_member_whose_etcd_directory_is_from_before_the_rebuild_comes_back(run
 
 
 @pytest.mark.timeout(2400)
+@pytest.mark.parametrize("marks", [True, False], ids=["marked", "left_by_an_earlier_image"])
 def test_an_old_etcd_directory_on_every_member_does_not_undo_acknowledged_writes(running, recreate, project_dir, compose_cmd, pg_password,
-                                                                                request):
+                                                                                request, marks):
     """etcd's mount goes out of the spec and comes back, each time in an update that recreates the members one after
     another. The directories are those of before: together they have a quorum, and name a leader and synchronous
     standbys of then. The update takes both standbys down before the primary, which acknowledges writes alone meanwhile.
-    The leader of then goes second: it waits with its old lease when the last member completes the old quorum."""
+    The leader of then goes second: it waits with its old lease when the last member completes the old quorum.
+
+    An earlier image marks neither etcd's directory nor PostgreSQL's volume: without the marks, the update is the one
+    that brings both the mount and the first image that would have left them."""
     cluster = running
     system_id = cluster.wait_for_pg_system_id("postgres-node1")
     old = {name: f"{PROJECT}_etcd_before{name[-1]}" for name in BASE_NODES}
@@ -247,13 +251,15 @@ def test_an_old_etcd_directory_on_every_member_does_not_undo_acknowledged_writes
 
     primary, then = node_for_member(cluster.get_leader()), node_for_member(leader_of_then)
     other = next(n for n in BASE_NODES if n not in (primary, then))
-    with MeasuredRun(cluster, pg_password, "old-etcd-directories", first=BASE_NODES[primary].ip) as run:
+    with MeasuredRun(cluster, pg_password, f"old-etcd-directories-{'marked' if marks else 'unmarked'}", first=BASE_NODES[primary].ip) as run:
         run.settle(10)
         for name in (other, then, primary):
             container, volume = BASE_NODES[name].container_name, f"{PROJECT}_etcd_data{name[-1]}"
             subprocess.run(["docker", "stop", "-t", "20", container], check=True, capture_output=True)
             subprocess.run(["docker", "rm", "-f", container], check=True, capture_output=True)
             _volume("find /v0 -mindepth 1 -delete; cp -a /v1/. /v0/; test -d /v0/member", volume, old[name])
+            if not marks:
+                _volume("rm /v0/.flux-etcd-mark.json /v1/.flux-etcd-mark.json", volume, f"{PROJECT}_postgres_data{name[-1]}")
             subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", name], cwd=project_dir, check=True, capture_output=True)
             run.timeline.mark("back on its old directory", member=name)
             run.settle(20)
@@ -261,6 +267,9 @@ def test_an_old_etcd_directory_on_every_member_does_not_undo_acknowledged_writes
         run.wait_for_writes_after(time.time(), timeout=120)
     for result in run.results.values():
         assert not result.lost, f"{result.writer} lost {len(result.lost)} acknowledged writes: {result.lost[:20]}"
+    for name in BASE_NODES:
+        assert "etcd's directory is from earlier" in cluster._container(name).exec_run(
+            ["sh", "-c", "cat /var/log/supervisor/etcd.*.log"]).output.decode(errors="replace"), f"{name} started on its old directory"
     _assert_whole(cluster, system_id)
 
 
