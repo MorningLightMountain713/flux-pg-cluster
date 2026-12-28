@@ -8,6 +8,7 @@ n-access-setting|tests/scenarios/test_client_access.py --timers production -k op
 n-move-c|tests/scenarios/test_move.py -k "joins_a_target_that_follows or outlives_its_source"
 n-empty-major-15|tests/scenarios/test_empty_member_major.py --postgres-major 15
 n-flux-update|tests/scenarios/test_flux_update.py --timers production --found-by hostinfo
+n-told-to-stop|tests/scenarios/test_told_to_stop.py --timers production
 n-move-a|tests/scenarios/test_move.py -k "copies_the_source or cutover_loses_no or pinned_to_another or stopped_with_its_copier or cannot_reach_the_tail"
 n-archive|tests/scenarios/test_wal_archive.py tests/scenarios/test_stuck_replica.py tests/scenarios/test_wal_archive_cap.py
 n-timeline|tests/scenarios/test_timeline_switches.py tests/scenarios/test_superseded_segment.py tests/scenarios/test_timeline_claim.py

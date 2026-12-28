@@ -27,6 +27,7 @@ Usage:
   flux-agent <subcommand> [args]
 
 Subcommands:
+  start        The container's first program: init, then supervise
   init         Run one-shot cluster initialization (replaces entrypoint.sh)
   etcd-start   Start etcd with join/bootstrap logic (replaces start-etcd.sh)
   etcd-vote    Ask etcd's voters to promote this member until it votes
@@ -64,6 +65,8 @@ func main() {
 		move.RunMoveClone(os.Args[2:])
 	case "verify-promotion":
 		wal.RunVerifyPromotion()
+	case "start":
+		runStart()
 	case "supervise":
 		guard.RunSupervise()
 	case "init":
