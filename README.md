@@ -591,6 +591,8 @@ with `any`, look for `CLIENT_ACCESS=members would refuse it` in the members' log
 repeated once an hour while the login is seen, and kept in etcd under `/flux-pg/<scope>/outside_logins/`: `<member>` holds what came to that member's
 PostgreSQL port, `<member>/proxy` what came to its proxy. Rules of your own in Patroni's `pg_hba` are kept.
 
+Another app on a member's node shares that node's address, so `members` does not refuse it: the password alone keeps it out. Use a long random one.
+
 ### Passwords and encryption
 
 Passwords are stored as SCRAM. `postgres`, `replicator` and an `admin` that still has the password it was created with are stored again when a
