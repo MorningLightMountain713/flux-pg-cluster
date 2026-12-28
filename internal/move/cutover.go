@@ -160,10 +160,12 @@ type MovedTo struct {
 	PGPort   int    `json:"pg_port"`
 	APIPort  int    `json:"api_port"`
 	EtcdPort int    `json:"etcd_port"`
+	// ProxyPort is absent where an earlier image wrote the record.
+	ProxyPort int `json:"proxy_port,omitempty"`
 }
 
-func movedToValue(app string, pg, api, etcd int) string {
-	b, _ := json.Marshal(MovedTo{App: app, PGPort: pg, APIPort: api, EtcdPort: etcd})
+func movedToValue(app string, pg, api, etcd, proxy int) string {
+	b, _ := json.Marshal(MovedTo{App: app, PGPort: pg, APIPort: api, EtcdPort: etcd, ProxyPort: proxy})
 	return string(b)
 }
 

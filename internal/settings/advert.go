@@ -11,6 +11,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/etcdmgr"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pgdata"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/version"
@@ -30,6 +31,11 @@ type MemberAdvert struct {
 	// PGClientCert: this member shows its certificate to the other members'
 	// PostgreSQL.
 	PGClientCert bool `json:"pg_client_cert,omitempty"`
+	// ProxyTunnel: this member's proxy opens and takes tunnels, so none of its
+	// clients comes to another member by its address alone.
+	ProxyTunnel bool `json:"proxy_tunnel,omitempty"`
+	// Gateway is the address of this member's container network (member.Gateway).
+	Gateway string `json:"gateway,omitempty"`
 	// LayoutConvert: this member converts a root-layout cluster in place
 	// (layout_convert.go); RootLayout: its data is still at the root.
 	LayoutConvert bool `json:"layout_convert,omitempty"`
@@ -58,7 +64,11 @@ func DecodeEtcdJSON(raw string, v any) error {
 }
 
 func AdvertiseImage(cfg *config.Config, ec *etcdmgr.Client, plan pgdata.PostgresMajorPlan, links map[string]int) {
-	v, err := EncodeEtcdJSON(MemberAdvert{Version: version.Number, Majors: pgdata.AvailablePostgresMajors(paths.PostgresRoot),
+	gateway := ""
+	if a := member.Gateway(); a.IsValid() {
+		gateway = a.String()
+	}
+	v, err := EncodeEtcdJSON(MemberAdvert{ProxyTunnel: cfg.TLSEnabled, Gateway: gateway, Version: version.Number, Majors: pgdata.AvailablePostgresMajors(paths.PostgresRoot),
 		DataMajor: plan.Run, Target: plan.UpgradeTo, RESTClientCert: cfg.TLSEnabled, PGClientCert: cfg.TLSEnabled,
 		LayoutConvert: true, RootLayout: pgdata.RootLayout(), Links: links,
 		ClusterSettings: clusterSettings(cfg)})

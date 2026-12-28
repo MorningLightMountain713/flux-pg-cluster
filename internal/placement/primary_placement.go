@@ -2,8 +2,10 @@ package placement
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/keys"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/member"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/patroni"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/pg"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/settings"
@@ -421,7 +424,7 @@ func gatherPlacement(ctx context.Context, cfg *config.Config, ec *etcdmgr.Client
 	if err != nil {
 		return v, false
 	}
-	v.Clients, v.Elsewhere = locateClients(rows, v.Me, byAddress)
+	v.Clients, v.Elsewhere = locateClients(rows, v.Me, byAddress, readTunnels(paths.ProxyTunnels))
 	return v, true
 }
 
@@ -444,10 +447,21 @@ func everyMemberServes(me string, members []patroni.ClusterMember, etcd []etcdmg
 	return len(etcd) == len(members)
 }
 
+// readTunnels is how many clients this member's proxy takes in tunnels, by the
+// address each comes from; none when the proxy wrote nothing.
+func readTunnels(path string) map[string]int {
+	tunnels := map[string]int{}
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &tunnels)
+	}
+	return tunnels
+}
+
 // locateClients counts client connections, "address|count" rows, by member. A
-// member's proxy connects from that member's address; this member's own, and
-// an app beside it on its host, from loopback or a private address.
-func locateClients(rows, me string, byAddress map[string]string) (clients map[string]int, elsewhere int) {
+// member's proxy connects from that member's address, or in a tunnel, which
+// PostgreSQL sees at loopback; this member's own clients come from loopback, and
+// an app's beside it on its host from a private address.
+func locateClients(rows, me string, byAddress map[string]string, tunnels map[string]int) (clients map[string]int, elsewhere int) {
 	clients = map[string]int{}
 	for _, row := range strings.Split(rows, "\n") {
 		address, count, _ := strings.Cut(strings.TrimSpace(row), "|")
@@ -459,7 +473,16 @@ func locateClients(rows, me string, byAddress map[string]string) (clients map[st
 		switch {
 		case byAddress[address] != "":
 			clients[byAddress[address]] += n
-		case ip != nil && (ip.IsLoopback() || ip.IsPrivate()):
+		case ip != nil && ip.IsLoopback():
+			for from, open := range tunnels {
+				if name := byAddress[from]; name != "" {
+					open = min(open, n)
+					clients[name] += open
+					n -= open
+				}
+			}
+			clients[me] += n
+		case ip != nil && ip.IsPrivate():
 			clients[me] += n
 		default:
 			elsewhere += n

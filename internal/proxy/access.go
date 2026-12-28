@@ -23,7 +23,7 @@ type proxyAccess struct {
 	read    time.Time
 	members bool // CLIENT_ACCESS=members
 	tls     bool
-	nets    []netip.Prefix
+	own     access.OwnNetwork
 	listed  []netip.Prefix
 	outside access.OutsideLogins
 	cfg     *config.Config
@@ -61,14 +61,14 @@ func (a *proxyAccess) admits(addr net.Addr, clientTLS bool, now time.Time) bool 
 	if now.Sub(a.read) > proxyAccessRefresh {
 		if cfg, err := a.load(); err == nil {
 			a.members, a.tls = access.ClientAccessMode(cfg, a.dataDir()) == access.AccessMembers, cfg.TLSEnabled
-			a.nets, a.listed, a.read, a.cfg = access.OwnNetworks(), access.AccessAddresses(cfg), now, cfg
+			a.own, a.listed, a.read, a.cfg = access.ReadOwnNetwork(), access.ProxyAddresses(cfg), now, cfg
 		} else if a.read.IsZero() {
 			pkglog.Warnf("proxy: the cluster's settings: %v", err)
 			return false
 		}
 	}
 	l := access.LoginSeen{Addr: from.Addr().Unmap(), Role: "a client of the proxy", TLS: clientTLS}
-	if !access.RefusedUnderMembers(l, a.tls, a.nets, a.listed) {
+	if !access.RefusedUnderMembers(l, a.tls, a.own, a.listed) {
 		return true
 	}
 	if a.members {
@@ -79,4 +79,12 @@ func (a *proxyAccess) admits(addr net.Addr, clientTLS bool, now time.Time) bool 
 		a.store(a.cfg, a.outside.List())
 	}
 	return true
+}
+
+// certificatesOnly reports whether the primary knows a member by its
+// certificate alone, so that a client's own TLS has to come in a tunnel.
+func (a *proxyAccess) certificatesOnly() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.members && a.tls
 }

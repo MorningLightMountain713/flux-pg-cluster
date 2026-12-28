@@ -3,7 +3,8 @@
 #
 # n-*: built from this tree.
 n-move-b|tests/scenarios/test_move.py -k "promotes_above or restarted_mid_copy or survives_the_source or behind_the_sources_retention or over_a_slow_link or redeployed_without_move_from"
-n-access|tests/scenarios/test_client_access.py --timers production
+n-access|tests/scenarios/test_client_access.py --timers production -k "not opens_and_closes"
+n-access-setting|tests/scenarios/test_client_access.py --timers production -k opens_and_closes
 n-move-c|tests/scenarios/test_move.py -k "joins_a_target_that_follows or outlives_its_source"
 n-empty-major-15|tests/scenarios/test_empty_member_major.py --postgres-major 15
 n-flux-update|tests/scenarios/test_flux_update.py --timers production --found-by hostinfo

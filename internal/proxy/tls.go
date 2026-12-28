@@ -63,6 +63,15 @@ func clientStartsTLS(client net.Conn, reader *bufio.Reader) (bool, error) {
 // falling back to a connection without TLS. The proxy shows this member's
 // certificate, by which the primary tells it from a login from elsewhere.
 func startUpstreamTLS(conn net.Conn, caFile, certFile, keyFile string) (net.Conn, error) {
+	return startTLSBy(conn, pgSSLRequestCode, caFile, certFile, keyFile)
+}
+
+// errNotOffered is the other end's answer that it does not do what was asked.
+var errNotOffered = errors.New("the primary does not offer TLS")
+
+// startTLSBy asks for TLS with the request code and goes on as startUpstreamTLS
+// describes.
+func startTLSBy(conn net.Conn, code uint32, caFile, certFile, keyFile string) (net.Conn, error) {
 	pem, err := os.ReadFile(caFile)
 	if err != nil {
 		return nil, err
@@ -73,7 +82,7 @@ func startUpstreamTLS(conn net.Conn, caFile, certFile, keyFile string) (net.Conn
 	}
 	_ = conn.SetDeadline(time.Now().Add(upstreamTLSWait))
 	defer conn.SetDeadline(time.Time{})
-	request := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 8), pgSSLRequestCode)
+	request := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, 8), code)
 	if _, err := conn.Write(request); err != nil {
 		return nil, err
 	}
@@ -82,7 +91,7 @@ func startUpstreamTLS(conn net.Conn, caFile, certFile, keyFile string) (net.Conn
 		return nil, err
 	}
 	if answer[0] != 'S' {
-		return nil, errors.New("the primary does not offer TLS")
+		return nil, errNotOffered
 	}
 	shown, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {

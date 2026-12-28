@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -70,6 +71,8 @@ func serveProxy(ctx context.Context, listener net.Listener, cfg *config.Config, 
 	primaryIP.Store("")
 	sessions := &proxySessions{connections: make(map[net.Conn]string)}
 	access := newProxyAccess()
+	tunnels := &tunnelCount{}
+	go tunnels.keepWritten(ctx, paths.ProxyTunnels)
 	if cfg.ProxyEnabled {
 		go newProxyWatch(cfg, &primaryIP, sessions).run(ctx)
 	}
@@ -82,14 +85,14 @@ func serveProxy(ctx context.Context, listener net.Listener, cfg *config.Config, 
 			pkglog.Warnf("proxy: accept: %v", err)
 			continue
 		}
-		go handleProxyConn(conn, primaryIP.Load().(string), cfg, targetPort, access, sessions)
+		go handleProxyConn(conn, primaryIP.Load().(string), cfg, targetPort, access, tunnels, sessions)
 	}
 }
 
 // handleProxyConn dials the current primary and bidirectionally copies bytes.
 // When the primary is this node, dial via localhost and the container Postgres
 // port to avoid hairpin NAT failures on the public IP.
-func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, hostPostgresPort int, access *proxyAccess, registries ...*proxySessions) {
+func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, hostPostgresPort int, access *proxyAccess, tunnels *tunnelCount, registries ...*proxySessions) {
 	defer client.Close()
 	reader := bufio.NewReaderSize(client, pgMaxStartupLength)
 	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -102,6 +105,12 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 		}
 		defer req.Body.Close()
 		writeCurrentIdentityResponse(&connResponseWriter{Conn: client}, cfg, req, config.LoadClusterEnv)
+		return
+	}
+	if cfg.TLSEnabled && err == nil && asksForTunnel(reader) {
+		if err := serveTunnel(client, reader, cfg, tunnels); err != nil {
+			pkglog.Warnf("proxy: tunnel from %s: %v", client.RemoteAddr(), err)
+		}
 		return
 	}
 	if !cfg.ProxyEnabled {
@@ -135,12 +144,28 @@ func handleProxyConn(client net.Conn, primaryIP string, cfg *config.Config, host
 		dialHost = "127.0.0.1"
 		dialPort = cfg.PostgresPort
 	}
-	target := net.JoinHostPort(dialHost, strconv.Itoa(dialPort))
-	if _, _, err := net.SplitHostPort(primaryIP); err == nil {
-		target = primaryIP // the primary of the app this cluster moved to, on its own port
+	target, tunnel := net.JoinHostPort(dialHost, strconv.Itoa(dialPort)), ""
+	if access.certificatesOnly() {
+		tunnel = net.JoinHostPort(dialHost, strconv.Itoa(cfg.HostProxyPort))
+	}
+	if moved, proxy, ok := movedPrimary(primaryIP); ok {
+		target, tunnel = moved, proxy
 	}
 	// What leaves this node is encrypted: by the client, or else by the proxy.
 	encrypt := cfg.TLSEnabled && !clientTLS && dialHost != "127.0.0.1"
+	if clientTLS && dialHost != "127.0.0.1" && tunnel != "" {
+		upstream, err := openTunnel(tunnel)
+		if err == nil {
+			defer upstream.Close()
+			relay(client, reader, upstream)
+			return
+		}
+		if !errors.Is(err, errNoTunnel) {
+			pkglog.Warnf("proxy: tunnel to %s: %v", tunnel, err)
+			_ = refuseClient(client, reader, "this member has no encrypted connection to the primary; try another")
+			return
+		}
+	}
 	upstream, err := net.DialTimeout("tcp", target, 5*time.Second)
 	if err != nil {
 		pkglog.Warnf("proxy: dial %s: %v", target, err)

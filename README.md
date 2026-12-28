@@ -209,7 +209,7 @@ Key Points:
 | `ETCD_PEER_PORT` | Internal etcd peer communication port | `2380` |
 | `POSTGRES_SUPERUSER_PASSWORD` | PostgreSQL superuser password. No cluster is created with the default. | Required |
 | `POSTGRES_REPLICATION_PASSWORD` | PostgreSQL replication user password. No cluster is created with the default. | Required |
-| `CLIENT_ACCESS` | Who may log in to PostgreSQL, whose port is reachable from the internet, and to a member's proxy. `members`: the cluster's members, the app's components on a member's node, and `CLIENT_ADDRESSES`. `any`: everybody who has a password; logins `members` would refuse are named in the log. | `members` for a cluster created by this release, `any` for an older one |
+| `CLIENT_ACCESS` | Who may log in to PostgreSQL, whose port is reachable from the internet, and to a member's proxy. `members`: the cluster's members, by their certificate, the app's components by the component's name, and `CLIENT_ADDRESSES`. `any`: everybody who has a password; logins `members` would refuse are named in the log. | `members` for a cluster created by this release, `any` for an older one |
 | `CLIENT_ADDRESSES` | IPv4 addresses and networks, comma-separated, that may log in too, over TLS when `TLS_ENABLED=true` | empty |
 | `POSTGRES_DB` | Application database created on first bootstrap, owned by the `admin` role. Use `postgres` to skip creation of a separate database. | `postgres` |
 | `TLS_ENABLED` | Enable SSL/TLS encryption for all services. Formerly `SSL_ENABLED`. | `false` |
@@ -563,7 +563,7 @@ Password: [POSTGRES_SUPERUSER_PASSWORD]
 postgresql://postgres:[PASSWORD]@[PG_COMPONENT_NAME]:5432/[POSTGRES_DB]
 ```
 
-**For external connections (from host machine or remote clients):**
+**For external connections (from host machine or remote clients),** whose address `CLIENT_ADDRESSES` lists ([who may log in](#who-may-log-in)):
 ```
 # Via proxy (recommended for writes):
 postgresql://postgres:[PASSWORD]@localhost:[HOST_PROXY_PORT]/[POSTGRES_DB]
@@ -585,13 +585,21 @@ postgresql://postgres:[PASSWORD]@localhost:[HOST_POSTGRES_PORT]/[POSTGRES_DB]
 
 ### Who may log in
 
-With `CLIENT_ACCESS=members` an address outside the cluster is refused, with the right password too, unless `CLIENT_ADDRESSES` lists it or, with
-`TLS_ENABLED=true`, it shows a certificate of the cluster's CA. From another node only TLS is accepted. Before you set it on a cluster that runs
+With `CLIENT_ACCESS=members` and `TLS_ENABLED=true`:
+
+| Who | What it needs |
+|---|---|
+| A component of the app, by the PostgreSQL component's name | the password |
+| An address `CLIENT_ADDRESSES` lists | TLS and the password |
+| Anybody else at PostgreSQL's port, by a node's public address | a certificate of the cluster's CA and the password |
+| Anybody else at a member's proxy | refused |
+
+A public address proves nothing: other apps on a node share it. So a component that uses its own node's public address counts as anybody else. The
+component's name works on every node; the public address does not where the router has no hairpin NAT. Without TLS there are no certificates, and a
+member is known by its address. Before you set it on a cluster that runs
 with `any`, look for `CLIENT_ACCESS=members would refuse it` in the members' logs: each line names an address that relies on `any`. It is
 repeated once an hour while the login is seen, and kept in etcd under `/flux-pg/<scope>/outside_logins/`: `<member>` holds what came to that member's
 PostgreSQL port, `<member>/proxy` what came to its proxy. Rules of your own in Patroni's `pg_hba` are kept.
-
-Another app on a member's node shares that node's address, so `members` does not refuse it: the password alone keeps it out. Use a long random one.
 
 ### Passwords and encryption
 

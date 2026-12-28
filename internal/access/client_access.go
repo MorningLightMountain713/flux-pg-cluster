@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -75,8 +74,13 @@ type LoginRules struct {
 	TLS     bool // the cluster has TLS
 	Members bool // CLIENT_ACCESS=members
 	Certs   bool // every running member shows its certificate
-	// Addresses are the members' and CLIENT_ADDRESSES, for Members.
-	Addresses []netip.Prefix
+	// Tunnels: every running member's proxy carries a client's own TLS in a
+	// tunnel. No rule then names a member's address, which other apps on its
+	// node have too.
+	Tunnels bool
+	// MemberAddresses, Listed (CLIENT_ADDRESSES) and Gateways (the members'
+	// container networks' own addresses) are for Members.
+	MemberAddresses, Listed, Gateways []netip.Prefix
 }
 
 const (
@@ -117,13 +121,27 @@ func (r LoginRules) Lines() []string {
 	if r.TLS {
 		out = append(out, replication)
 	}
-	out = append(out, hbaLoopback, hbaOwnNet)
-	for _, a := range r.Addresses {
-		if r.TLS {
-			out = append(out, fmt.Sprintf("hostssl all all %s md5%s", a, hbaOurs))
-		} else {
-			out = append(out, fmt.Sprintf("host all all %s md5%s", a, hbaOurs), fmt.Sprintf("host replication replicator %s md5%s", a, hbaOurs))
+	out = append(out, hbaLoopback)
+	allow := func(addresses []netip.Prefix) {
+		for _, a := range addresses {
+			if r.TLS {
+				out = append(out, fmt.Sprintf("hostssl all all %s md5%s", a, hbaOurs))
+			} else {
+				out = append(out, fmt.Sprintf("host all all %s md5%s", a, hbaOurs), fmt.Sprintf("host replication replicator %s md5%s", a, hbaOurs))
+			}
 		}
+	}
+	allow(r.Listed)
+	proven := r.TLS && r.Certs && r.Tunnels
+	if proven {
+		// A member that reaches its own node's address comes from the gateway.
+		for _, g := range r.Gateways {
+			out = append(out, fmt.Sprintf("hostssl all all %s md5%s%s", g, hbaCert, hbaOurs), fmt.Sprintf("host all all %s reject%s", g, hbaOurs))
+		}
+	}
+	out = append(out, hbaOwnNet)
+	if !proven {
+		allow(r.MemberAddresses)
 	}
 	if r.TLS && r.Certs {
 		out = append(out, hbaAnyCert)
@@ -163,7 +181,7 @@ var supersededPatroniHBA = []string{"hostssl replication replicator 0.0.0.0/0 ce
 // replicate, of this release or an earlier one.
 func InitialRules(cfg *config.Config, dataDir string) []string {
 	r := LoginRules{TLS: cfg.TLSEnabled, Members: ClientAccessMode(cfg, dataDir) == AccessMembers}
-	r.Addresses = AccessAddresses(cfg)
+	r.MemberAddresses, r.Listed = memberAddresses(cfg), clientAddresses(cfg)
 	return r.Lines()
 }
 
@@ -181,25 +199,37 @@ func LacksRules(rules []string, tls bool) bool {
 	return !replicates || !slices.Contains(rules, hbaLocal)
 }
 
-func AccessAddresses(cfg *config.Config) []netip.Prefix {
-	seen := map[netip.Prefix]bool{}
+// memberAddresses are the members' own, sorted.
+func memberAddresses(cfg *config.Config) []netip.Prefix {
+	return singleAddresses(member.UnionIPs(member.PresentMembers(cfg), member.CandidateIPs(cfg)))
+}
+
+// singleAddresses are the addresses among values as prefixes, sorted, each once.
+func singleAddresses(values []string) []netip.Prefix {
 	var out []netip.Prefix
-	add := func(p netip.Prefix) {
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+	for _, v := range values {
+		if a, err := netip.ParseAddr(v); err == nil {
+			out = append(out, netip.PrefixFrom(a, a.BitLen()))
 		}
 	}
-	for _, ip := range member.UnionIPs(member.PresentMembers(cfg), member.CandidateIPs(cfg)) {
-		if a, err := netip.ParseAddr(ip); err == nil {
-			add(netip.PrefixFrom(a, a.BitLen()))
-		}
+	slices.SortFunc(out, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	return slices.Compact(out)
+}
+
+// NewClusterRules are the rules a cluster is created with, before any member runs.
+func NewClusterRules(cfg *config.Config) []string {
+	return LoginRules{TLS: cfg.TLSEnabled, Members: cfg.ClientAccess != AccessAny, Certs: cfg.TLSEnabled,
+		MemberAddresses: memberAddresses(cfg), Listed: clientAddresses(cfg)}.Lines()
+}
+
+// ProxyAddresses are those a proxy's client may come from under
+// CLIENT_ACCESS=members: the owner's list. Members come to a proxy in tunnels;
+// without TLS there is no certificate, and their addresses are all there is.
+func ProxyAddresses(cfg *config.Config) []netip.Prefix {
+	if cfg.TLSEnabled {
+		return clientAddresses(cfg)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Addr().Less(out[j].Addr()) })
-	for _, p := range clientAddresses(cfg) {
-		add(p)
-	}
-	return out
+	return append(memberAddresses(cfg), clientAddresses(cfg)...)
 }
 
 func HBAOf(root map[string]any) []string {
@@ -237,6 +267,21 @@ func withLoginRules(raw string, want []string) (string, bool, error) {
 	return string(b), err == nil, err
 }
 
+// gatewaysIn are the gateways the rules in Patroni's configuration refuse.
+func gatewaysIn(raw string) []string {
+	root := map[string]any{}
+	if json.Unmarshal([]byte(raw), &root) != nil {
+		return nil
+	}
+	var out []string
+	for _, rule := range HBAOf(root) {
+		if fields := strings.Fields(rule); strings.HasSuffix(rule, " reject"+hbaOurs) && len(fields) > 3 {
+			out = append(out, strings.TrimSuffix(fields[3], "/32"))
+		}
+	}
+	return out
+}
+
 // ReconcileClientAccess has the leader's agent write the rules: they name
 // addresses, and the members' views of those may differ for a while.
 func ReconcileClientAccess(cfg *config.Config, ec *etcdmgr.Client, specs settings.Agreement) {
@@ -253,16 +298,25 @@ func ReconcileClientAccess(cfg *config.Config, ec *etcdmgr.Client, specs setting
 	if !known {
 		return
 	}
+	tunnels, _ := everyMember(view, func(a settings.MemberAdvert) bool { return a.ProxyTunnel })
+	var gateways []string
+	for _, advert := range view.adverts {
+		gateways = append(gateways, advert.Gateway)
+	}
 	mode := ClientAccessMode(cfg, pgdata.DataDir())
-	rules := LoginRules{TLS: cfg.TLSEnabled, Members: mode == AccessMembers, Certs: certs, Addresses: AccessAddresses(cfg)}
+	rules := LoginRules{TLS: cfg.TLSEnabled, Members: mode == AccessMembers, Certs: certs, Tunnels: tunnels,
+		MemberAddresses: memberAddresses(cfg), Listed: clientAddresses(cfg)}
 	written, err := settings.UpdatePatroniConfig(ctx, ec, keys.PatroniConfig(cfg.PatroniScope), func(raw string) (string, bool, error) {
-		return withLoginRules(raw, rules.Lines())
+		known := rules
+		// A member that is away advertises nothing and comes back to these rules.
+		known.Gateways = singleAddresses(append(gatewaysIn(raw), gateways...))
+		return withLoginRules(raw, known.Lines())
 	})
 	if err != nil {
 		pkglog.Warnf("PostgreSQL's access rules: %v", err)
 	} else if written {
-		pkglog.Infof("PostgreSQL's access rules written: CLIENT_ACCESS=%s, members show a certificate: %v, addresses %v",
-			mode, certs, rules.Addresses)
+		pkglog.Infof("PostgreSQL's access rules written: CLIENT_ACCESS=%s, members show a certificate: %v, and carry their clients in tunnels: %v, listed %v",
+			mode, certs, tunnels, rules.Listed)
 	}
 }
 

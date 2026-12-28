@@ -51,6 +51,8 @@ services:
       - FLUX_API_URL=http://${PGC_NET:-172.20}.0.5:80
       # Without it a member takes the docker host's public address for its own, which the node list does not name.
       - MEMBER_ADDRESS=${PGC_NET:-172.20}.0.10
+      # The docker host reaches the published ports from the network's gateway.
+      - CLIENT_ADDRESSES=${PGC_NET:-172.20}.0.1
       - CREATE_CLUSTER_WHEN_EMPTY=true
       - TLS_ENABLED=true
     depends_on:
@@ -84,6 +86,8 @@ services:
       - FLUX_API_URL=http://${PGC_NET:-172.20}.0.5:80
       # Without it a member takes the docker host's public address for its own, which the node list does not name.
       - MEMBER_ADDRESS=${PGC_NET:-172.20}.0.11
+      # The docker host reaches the published ports from the network's gateway.
+      - CLIENT_ADDRESSES=${PGC_NET:-172.20}.0.1
       - CREATE_CLUSTER_WHEN_EMPTY=true
       - TLS_ENABLED=true
     depends_on:
@@ -117,6 +121,8 @@ services:
       - FLUX_API_URL=http://${PGC_NET:-172.20}.0.5:80
       # Without it a member takes the docker host's public address for its own, which the node list does not name.
       - MEMBER_ADDRESS=${PGC_NET:-172.20}.0.12
+      # The docker host reaches the published ports from the network's gateway.
+      - CLIENT_ADDRESSES=${PGC_NET:-172.20}.0.1
       - CREATE_CLUSTER_WHEN_EMPTY=true
       - TLS_ENABLED=true
     depends_on:

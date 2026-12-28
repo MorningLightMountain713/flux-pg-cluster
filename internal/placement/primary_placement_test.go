@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -292,9 +294,27 @@ func TestEveryMemberServes(t *testing.T) {
 
 func TestLocateClients(t *testing.T) {
 	clients, elsewhere := locateClients("203.0.113.5|3\n127.0.0.1|2\n172.23.0.4|4\n::1|1\n198.51.100.7|6\n172.23.0.10|1\n\n", "c",
-		map[string]string{"203.0.113.5": "a", "172.23.0.10": "b"})
+		map[string]string{"203.0.113.5": "a", "172.23.0.10": "b"}, nil)
 	if want := map[string]int{"a": 3, "b": 1, "c": 7}; !reflect.DeepEqual(clients, want) || elsewhere != 6 {
 		t.Fatalf("clients %v, elsewhere %d; want %v, 6", clients, elsewhere, want)
+	}
+}
+
+func TestATunnelledClientIsCountedAtTheMemberItComesFrom(t *testing.T) {
+	members := map[string]string{"203.0.113.5": "a", "203.0.113.6": "b", "203.0.113.7": "c"}
+	path := filepath.Join(t.TempDir(), "tunnels.json")
+	if err := os.WriteFile(path, []byte(`{"203.0.113.5":4,"192.0.2.9":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clients, elsewhere := locateClients("127.0.0.1|5\n203.0.113.6|1\n", "c", members, readTunnels(path))
+	if want := map[string]int{"a": 4, "b": 1, "c": 1}; !reflect.DeepEqual(clients, want) || elsewhere != 0 {
+		t.Fatalf("clients %v, elsewhere %d; want %v", clients, elsewhere, want)
+	}
+	if clients, _ := locateClients("127.0.0.1|3\n", "c", members, readTunnels(path)); clients["a"] != 3 || clients["c"] != 0 {
+		t.Fatalf("a count older than the connections: %v", clients)
+	}
+	if got := readTunnels(filepath.Join(t.TempDir(), "none")); len(got) != 0 {
+		t.Fatalf("%v", got)
 	}
 }
 

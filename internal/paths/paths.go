@@ -89,6 +89,9 @@ const (
 	// the app; the member's answer about its own identity and placement
 	// recovery read it.
 	PlacementView = "/run/flux-pg-placement.json"
+	// ProxyTunnels is how many clients this member's proxy takes in tunnels, by
+	// the address of the member they come from.
+	ProxyTunnels = "/run/flux-proxy-tunnels.json"
 )
 
 // Marks one program leaves for another, or for its own next start, while the

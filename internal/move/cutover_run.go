@@ -235,7 +235,7 @@ func (m *moveCutover) run() error {
 		targets, port, name := m.targets, m.cfg.HostPostgresPort, "flux-moved-"+m.src.App
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		err := m.source.Set(ctx, keys.MovedTo(m.srcScope),
-			movedToValue(m.cfg.AppName, m.cfg.HostPostgresPort, m.cfg.HostPatroniAPIPort, m.cfg.HostEtcdClientPort))
+			movedToValue(m.cfg.AppName, m.cfg.HostPostgresPort, m.cfg.HostPatroniAPIPort, m.cfg.HostEtcdClientPort, m.cfg.HostProxyPort))
 		cancel()
 		if err != nil {
 			return fmt.Errorf("tell the source where it moves: %w", err)

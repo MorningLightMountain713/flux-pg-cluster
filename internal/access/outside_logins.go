@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,22 +68,18 @@ func parseLoginSeen(line string) (LoginSeen, bool) {
 }
 
 // RefusedUnderMembers is LoginRules' decision with Members and Certs set, for a
-// connection that is already open.
-func RefusedUnderMembers(l LoginSeen, tls bool, ownNets, addresses []netip.Prefix) bool {
+// connection that is already open. addresses are let in over TLS.
+func RefusedUnderMembers(l LoginSeen, tls bool, own OwnNetwork, addresses []netip.Prefix) bool {
 	if l.Addr.IsLoopback() || l.cert {
 		return false
 	}
-	for _, n := range ownNets {
-		if n.Contains(l.Addr) {
-			return false
-		}
+	within := func(nets []netip.Prefix) bool {
+		return slices.ContainsFunc(nets, func(n netip.Prefix) bool { return n.Contains(l.Addr) })
 	}
-	for _, n := range addresses {
-		if n.Contains(l.Addr) {
-			return tls && !l.TLS
-		}
+	if (l.TLS || !tls) && within(addresses) {
+		return false
 	}
-	return true
+	return tls && l.Addr == own.Gateway || !within(own.Nets)
 }
 
 // OutsideLogins is what this member has seen.
@@ -124,8 +121,16 @@ func (o *OutsideLogins) List() []OutsideLogin {
 	return out
 }
 
-// OwnNetworks are the networks this container is on: PostgreSQL's samenet.
-func OwnNetworks() []netip.Prefix {
+// OwnNetwork is where the app's own components are: the networks this container
+// is on, PostgreSQL's samenet, without their gateway.
+type OwnNetwork struct {
+	Nets    []netip.Prefix
+	Gateway netip.Addr
+}
+
+func ReadOwnNetwork() OwnNetwork { return OwnNetwork{ownNetworks(), member.Gateway()} }
+
+func ownNetworks() []netip.Prefix {
 	var out []netip.Prefix
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
@@ -160,10 +165,13 @@ func WatchOutsideLogins() {
 func (o *OutsideLogins) follow(cfg *config.Config) {
 	ctx, cancel := context.WithTimeout(context.Background(), outsideLoginLook)
 	defer cancel()
-	ownNets, addresses := OwnNetworks(), AccessAddresses(cfg)
+	own := ReadOwnNetwork()
+	// A client's own TLS through a proxy comes from a member's address here, and
+	// would come in a tunnel under members.
+	addresses := append(memberAddresses(cfg), clientAddresses(cfg)...)
 	pg.LocalStream(ctx, cfg.PostgresPort, outsideLoginQuery, func(line string) {
 		l, ok := parseLoginSeen(line)
-		if !ok || !RefusedUnderMembers(l, cfg.TLSEnabled, ownNets, addresses) || !o.Note(l, time.Now()) {
+		if !ok || !RefusedUnderMembers(l, cfg.TLSEnabled, own, addresses) || !o.Note(l, time.Now()) {
 			return
 		}
 		l.Role = "role " + l.Role

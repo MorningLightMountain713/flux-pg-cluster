@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,7 +19,8 @@ import (
 
 // forwardTarget is where a proxy sends new connections when its own cluster,
 // most of whose members answer, has no primary because it moved away: the
-// target's one primary of this cluster's identity, on the target's port.
+// target's one primary of this cluster's identity, on the target's port, and
+// after a comma its proxy's, where the target gave one.
 func forwardTarget(majority bool, ownPrimary string, moved bool, to move.MovedTo, id string, targetPrimaries map[string]string) string {
 	if !majority || ownPrimary != "" || !moved {
 		return ""
@@ -27,7 +29,20 @@ func forwardTarget(majority bool, ownPrimary string, moved bool, to move.MovedTo
 	if ip == "" {
 		return ""
 	}
-	return net.JoinHostPort(ip, strconv.Itoa(to.PGPort))
+	target := net.JoinHostPort(ip, strconv.Itoa(to.PGPort))
+	if to.ProxyPort > 0 {
+		target += "," + net.JoinHostPort(ip, strconv.Itoa(to.ProxyPort))
+	}
+	return target
+}
+
+// movedPrimary reads forwardTarget's answer: PostgreSQL's address and port, and
+// the proxy's where the target said it. ok is false for a primary of this
+// cluster, which is an address alone.
+func movedPrimary(primary string) (postgres, proxy string, ok bool) {
+	postgres, proxy, _ = strings.Cut(primary, ",")
+	_, _, err := net.SplitHostPort(postgres)
+	return postgres, proxy, err == nil
 }
 
 // movedToTargetIPs caches the target's members between Flux API reads.

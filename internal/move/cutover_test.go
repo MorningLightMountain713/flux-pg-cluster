@@ -108,9 +108,9 @@ func TestAFollowingTargetTracksTheSourcesMembers(t *testing.T) {
 }
 
 func TestAMovedSourceLearnsItsTargetFromItsOwnEtcd(t *testing.T) {
-	raw := movedToValue("pg-target", 31000, 31001, 31002)
+	raw := movedToValue("pg-target", 31000, 31001, 31002, 31003)
 	to, ok, err := ParseMovedTo(raw)
-	if err != nil || !ok || to.App != "pg-target" || to.PGPort != 31000 || to.APIPort != 31001 || to.EtcdPort != 31002 {
+	if err != nil || !ok || to.App != "pg-target" || to.PGPort != 31000 || to.APIPort != 31001 || to.EtcdPort != 31002 || to.ProxyPort != 31003 {
 		t.Fatalf("%+v %v %v", to, ok, err)
 	}
 	if _, ok, err := ParseMovedTo(""); ok || err != nil {

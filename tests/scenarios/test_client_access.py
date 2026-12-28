@@ -3,8 +3,10 @@
 A new cluster takes its members, by the certificate they show, and the app's
 clients: beside a member, or through its proxy from another member's node, over
 TLS that the proxy adds when the client has none. An outsider with the right
-password is refused at both ports. CLIENT_ACCESS=any takes the outsider and
-says so; CLIENT_ACCESS=members and CLIENT_ADDRESSES change a running cluster.
+password is refused at both ports, and so is another app on a member's node,
+which comes from that member's address or, on its own node, from the network's
+gateway. CLIENT_ACCESS=any takes the outsider and says so; CLIENT_ACCESS=members
+and CLIENT_ADDRESSES change a running cluster.
 
 Every member is given a network of its own (its address alone), so that another
 member's address is not on PostgreSQL's ``samenet``, as on separate nodes. The
@@ -16,6 +18,7 @@ import json
 import subprocess
 import time
 
+import psycopg2
 import pytest
 
 from tests.helpers.access import ANYBODY, LOGIN_BY_CERTIFICATE, REPLICATION_BY_CERTIFICATE, wait_for_rules
@@ -61,10 +64,13 @@ def _set_apart(cluster, faults) -> None:
                          f"ip route add default via {ip(1)} dev eth0 src {node.ip}")
 
 
-def _login(container, host: str, port: int, password: str, sslmode: str, query: str = "SELECT 1") -> tuple[bool, str]:
+CERTIFICATE = "sslcert=/etc/ssl/cluster/postgres/client.crt sslkey=/etc/ssl/cluster/postgres/client.key"
+
+
+def _login(container, host: str, port: int, password: str, sslmode: str, query: str = "SELECT 1", more: str = "") -> tuple[bool, str]:
     out = container.exec_run(["psql", "-X", "-At", "-c", query,
-                              f"host={host} port={port} user=postgres dbname=postgres connect_timeout=10 sslmode={sslmode}"],
-                             environment={"PGPASSWORD": password, "HOME": "/tmp"})
+                              f"host={host} port={port} user=postgres dbname=postgres connect_timeout=10 sslmode={sslmode} {more}"],
+                             environment={"PGPASSWORD": password, "HOME": "/tmp"}, user="postgres")
     return out.exit_code == 0, out.output.decode(errors="replace").strip()
 
 
@@ -75,7 +81,8 @@ def _wait_for_rules(cluster, what: str, done) -> None:
 
 def _strict(rules: list[str]) -> bool:
     return LOGIN_BY_CERTIFICATE in rules and REPLICATION_BY_CERTIFICATE in rules and \
-        all(any(f" {n.ip}/32 " in rule for rule in rules) for n in BASE_NODES.values())
+        f"host all all {HOST} reject # flux-agent" in rules and \
+        not any(f" {n.ip}/32 " in rule for rule in rules for n in BASE_NODES.values())
 
 
 ENCRYPTED = "SELECT ssl, client_dn IS NOT NULL FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
@@ -107,13 +114,22 @@ def test_a_new_cluster_takes_its_members_and_the_app_only(cluster, faults, outsi
 
     for name in others:
         member = cluster._container(name)
-        assert _login(member, address, PG_PORT, pg_password, "require")[0], f"a client on {name}'s node, over TLS"
+        ok, said = _login(member, address, PG_PORT, pg_password, "require")
+        assert not ok and "certificate" in said, f"another app on {name}'s node, over TLS: {said}"
         ok, said = _login(member, address, PG_PORT, pg_password, "disable")
-        assert not ok and "no pg_hba.conf entry" in said, f"a client on {name}'s node, without TLS: {said}"
+        assert not ok and "no pg_hba.conf entry" in said, f"another app on {name}'s node, without TLS: {said}"
+        for sslmode in ("disable", "prefer"):
+            ok, said = _login(member, address, PROXY_PORT, pg_password, sslmode)
+            assert not ok and "may not log in" in said, f"another app on {name}'s node, at the primary's proxy, sslmode={sslmode}: {said}"
+        assert _login(member, address, PG_PORT, pg_password, "require", more=CERTIFICATE)[0], f"with the cluster's certificate from {name}'s node"
         assert _login(member, "127.0.0.1", PROXY_PORT, pg_password, "disable", ENCRYPTED) == (True, "t|t"), \
             f"what a client without TLS sends through {name}'s proxy is encrypted by the proxy"
         assert _login(member, "127.0.0.1", PROXY_PORT, pg_password, "require", ENCRYPTED) == (True, "t|f"), \
             f"a client's own TLS through {name}'s proxy"
+        assert _login(member, "127.0.0.1", PROXY_PORT, pg_password, "require", ENCRYPTED, f"channel_binding=require {CERTIFICATE}") == \
+            (True, "t|t"), f"channel binding and a certificate of the client's own through {name}'s proxy"
+        assert _login(member, "127.0.0.1", PROXY_PORT, pg_password, "require", "SELECT host(inet_client_addr())") == (True, "127.0.0.1"), \
+            f"a client's own TLS through {name}'s proxy comes in a tunnel"
     assert _login(cluster._container(primary), "127.0.0.1", PROXY_PORT, pg_password, "disable")[0], "the app beside the primary"
 
 
@@ -180,3 +196,34 @@ def test_the_setting_opens_and_closes_a_running_cluster(cluster, faults, outside
     _set_apart(cluster, faults)
     assert all(outsider_gets_in("require").values()), outsider_gets_in("require")
     assert not any(outsider_gets_in("disable").values()), "a listed address without TLS"
+
+
+@pytest.mark.timeout(2400)
+def test_another_app_on_a_members_node_is_no_component_of_this_one(cluster, docker_client, project_dir, compose_cmd, running_cluster, pg_password):
+    """On its own node another app comes from the network's gateway, as this test's connections do: the owner lists it
+    no more. A component of the app is on the container's network."""
+    document = json.loads(running_cluster.read_text())
+    for name in BASE_NODES:
+        document["services"][name]["environment"] = {"CLIENT_ADDRESSES": "", "CLIENT_ACCESS": "members"}
+    running_cluster.write_text(json.dumps(document))
+    primary = node_for_member(cluster.get_leader())
+    for name in [n for n in BASE_NODES if n != primary] + [primary]:
+        subprocess.run(compose_cmd + ["up", "-d", "--no-deps", "--no-build", "--force-recreate", name], cwd=project_dir, check=True, capture_output=True)
+        cluster.wait_for_healthy(expected_members=3, timeout=600)
+    _wait_for_rules(cluster, "nobody is listed", lambda rules: _strict(rules) and not any(rule.startswith(f"hostssl all all {HOST} md5 #") for rule in rules))
+
+    member = cluster._container("postgres-node1")
+    component = docker_client.containers.run(member.image.id, entrypoint=["sleep", "infinity"], detach=True, name=f"{member.name}-component",
+                                             network=next(iter(member.attrs["NetworkSettings"]["Networks"])))
+    try:
+        for name, node in BASE_NODES.items():
+            for port, refusals in ((PG_PORT, ("certificate", "pg_hba.conf rejects")), (PROXY_PORT, ("may not log in",))):
+                for sslmode in ("require", "disable"):
+                    if port == PROXY_PORT and sslmode == "require":
+                        continue  # the proxy declines TLS and says why to a client that goes on without
+                    with pytest.raises(psycopg2.OperationalError) as refused:
+                        psycopg2.connect(host=node.ip, port=port, user="postgres", password=pg_password, dbname="postgres", sslmode=sslmode, connect_timeout=10)
+                    assert any(r in str(refused.value) for r in refusals), f"{name}:{port} sslmode={sslmode}: {refused.value}"
+                assert _login(component, node.ip, port, pg_password, "disable")[0], f"the app's component at {name}:{port}"
+    finally:
+        component.remove(force=True)

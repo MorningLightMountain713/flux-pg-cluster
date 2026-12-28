@@ -18,7 +18,7 @@ func TestTheProxyHoldsItsClientsToTheClustersAccess(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	from := func(ip string) net.Addr { return net.TCPAddrFromAddrPort(netip.MustParseAddrPort(ip + ":40000")) }
 	for mode, wants := range map[string]map[string]bool{
-		"members": {"127.0.0.1": true, "192.0.2.1": true, "203.0.113.5": false, "203.0.113.9": true},
+		"members": {"127.0.0.1": true, "192.0.2.1": false, "203.0.113.5": false, "203.0.113.9": true},
 		"any":     {"127.0.0.1": true, "192.0.2.1": true, "203.0.113.5": true, "203.0.113.9": true},
 	} {
 		a := newProxyAccess()
@@ -46,7 +46,7 @@ func TestTheProxyHoldsItsClientsToTheClustersAccess(t *testing.T) {
 			seen = append(seen, l.Address)
 		}
 		sort.Strings(seen)
-		if want := map[string]string{"members": "", "any": "192.0.2.1 203.0.113.5"}[mode]; strings.Join(seen, " ") != want {
+		if want := map[string]string{"members": "", "any": "192.0.2.1 192.0.2.1 203.0.113.5"}[mode]; strings.Join(seen, " ") != want {
 			t.Errorf("CLIENT_ACCESS=%s: reported %v, want %s", mode, seen, want)
 		}
 		sort.Strings(stored)
@@ -72,7 +72,7 @@ func TestAnOutsiderIsToldAtTheProxyAndNothingReachesThePrimary(t *testing.T) {
 	client, proxySide := net.Pipe()
 	defer client.Close()
 	outside := addressedConn{proxySide, net.TCPAddrFromAddrPort(netip.MustParseAddrPort("203.0.113.5:40000"))}
-	go handleProxyConn(outside, p.addr, &config.Config{TLSEnabled: true, ProxyEnabled: true}, 0, held)
+	go handleProxyConn(outside, p.addr, &config.Config{TLSEnabled: true, ProxyEnabled: true}, 0, held, &tunnelCount{})
 	_ = client.SetDeadline(time.Now().Add(10 * time.Second))
 	go func() { _, _ = client.Write(startupMessage) }()
 	if answer, _ := io.ReadAll(client); !strings.Contains(string(answer), "may not log in") {

@@ -26,7 +26,7 @@ func TestTheRulesOfEachKindOfCluster(t *testing.T) {
 		rules LoginRules
 		want  []string
 	}{
-		"open": {LoginRules{TLS: true, Certs: true, Addresses: addresses}, []string{
+		"open": {LoginRules{TLS: true, Certs: true, Tunnels: true, MemberAddresses: addresses, Gateways: addresses}, []string{
 			"local all postgres peer",
 			"hostssl replication replicator 0.0.0.0/0 md5 clientcert=verify-ca",
 			"hostssl all all 0.0.0.0/0 md5",
@@ -40,21 +40,32 @@ func TestTheRulesOfEachKindOfCluster(t *testing.T) {
 			"local all postgres peer",
 			"host replication replicator 0.0.0.0/0 md5",
 			"host all all 0.0.0.0/0 md5"}},
-		"members": {LoginRules{TLS: true, Members: true, Certs: true, Addresses: addresses}, []string{
+		"members": {LoginRules{TLS: true, Members: true, Certs: true, Tunnels: true, MemberAddresses: addresses[:1], Listed: addresses[1:],
+			Gateways: prefixes("172.23.2.1/32")}, []string{
 			"local all postgres peer",
 			"hostssl replication replicator 0.0.0.0/0 md5 clientcert=verify-ca",
 			"host all all 127.0.0.1/32 md5",
+			"hostssl all all 198.51.100.0/24 md5 # flux-agent",
+			"hostssl all all 172.23.2.1/32 md5 clientcert=verify-ca # flux-agent",
+			"host all all 172.23.2.1/32 reject # flux-agent",
+			"host all all samenet md5",
+			"hostssl all all 0.0.0.0/0 md5 clientcert=verify-ca"}},
+		"members, a proxy without tunnels": {LoginRules{TLS: true, Members: true, Certs: true, MemberAddresses: addresses[:1], Listed: addresses[1:],
+			Gateways: prefixes("172.23.2.1/32")}, []string{
+			"local all postgres peer",
+			"hostssl replication replicator 0.0.0.0/0 md5 clientcert=verify-ca",
+			"host all all 127.0.0.1/32 md5",
+			"hostssl all all 198.51.100.0/24 md5 # flux-agent",
 			"host all all samenet md5",
 			"hostssl all all 192.0.2.1/32 md5 # flux-agent",
-			"hostssl all all 198.51.100.0/24 md5 # flux-agent",
 			"hostssl all all 0.0.0.0/0 md5 clientcert=verify-ca"}},
-		"members, a member of an earlier image": {LoginRules{TLS: true, Members: true, Addresses: addresses[:1]}, []string{
+		"members, a member of an earlier image": {LoginRules{TLS: true, Members: true, Tunnels: true, MemberAddresses: addresses[:1]}, []string{
 			"local all postgres peer",
 			"hostssl replication replicator 0.0.0.0/0 md5",
 			"host all all 127.0.0.1/32 md5",
 			"host all all samenet md5",
 			"hostssl all all 192.0.2.1/32 md5 # flux-agent"}},
-		"members, without TLS": {LoginRules{Members: true, Addresses: addresses[:1]}, []string{
+		"members, without TLS": {LoginRules{Members: true, Tunnels: true, MemberAddresses: addresses[:1], Gateways: addresses[:1]}, []string{
 			"local all postgres peer",
 			"host all all 127.0.0.1/32 md5",
 			"host all all samenet md5",
@@ -78,12 +89,12 @@ func TestTheRulesOfEachKindOfCluster(t *testing.T) {
 func TestTheOwnersRulesStayWhereTheyWere(t *testing.T) {
 	existing := append(append([]string{"host reports bi 203.0.113.9/32 scram-sha-256"}, LoginRules{TLS: true}.Lines()...),
 		"host all all 203.0.113.0/24 reject")
-	want := LoginRules{TLS: true, Members: true, Certs: true, Addresses: prefixes("192.0.2.1/32")}.Lines()
+	want := LoginRules{TLS: true, Members: true, Certs: true, MemberAddresses: prefixes("192.0.2.1/32")}.Lines()
 	got := PlaceRules(existing, want)
 	if got[0] != existing[0] || got[len(got)-1] != "host all all 203.0.113.0/24 reject" || !reflect.DeepEqual(got[1:len(got)-1], want) {
 		t.Fatalf("%s", strings.Join(got, "\n"))
 	}
-	more := LoginRules{TLS: true, Members: true, Certs: true, Addresses: prefixes("192.0.2.1/32", "192.0.2.2/32")}.Lines()
+	more := LoginRules{TLS: true, Members: true, Certs: true, MemberAddresses: prefixes("192.0.2.1/32", "192.0.2.2/32")}.Lines()
 	again := PlaceRules(got, more)
 	if len(again) != len(got)+1 || again[len(again)-2] != hbaAnyCert {
 		t.Fatalf("a new member's rule must come before the one that asks everybody for a certificate:\n%s", strings.Join(again, "\n"))
@@ -131,14 +142,21 @@ func TestTheListedAddresses(t *testing.T) {
 	if !reflect.DeepEqual(got, prefixes("203.0.113.7/32", "198.51.100.0/24")) {
 		t.Fatalf("%v", got)
 	}
-	all := AccessAddresses(&config.Config{EtcdVoters: "192.0.2.2,192.0.2.1", EtcdHosts: "192.0.2.1:2379,192.0.2.3:2379", ClientAddresses: "192.0.2.1"})
-	if !reflect.DeepEqual(all, prefixes("192.0.2.1/32", "192.0.2.2/32", "192.0.2.3/32")) {
-		t.Fatalf("%v", all)
+	cfg := &config.Config{EtcdVoters: "192.0.2.2,192.0.2.1", EtcdHosts: "192.0.2.1:2379,192.0.2.3:2379", ClientAddresses: "192.0.2.1"}
+	if got := memberAddresses(cfg); !reflect.DeepEqual(got, prefixes("192.0.2.1/32", "192.0.2.2/32", "192.0.2.3/32")) {
+		t.Fatalf("the members' %v", got)
+	}
+	if got := ProxyAddresses(cfg); len(got) != 4 {
+		t.Fatalf("without TLS a proxy goes by the members' addresses too: %v", got)
+	}
+	cfg.TLSEnabled = true
+	if got := ProxyAddresses(cfg); !reflect.DeepEqual(got, prefixes("192.0.2.1/32")) {
+		t.Fatalf("a proxy's clients may come from %v, not from the owner's list alone", got)
 	}
 }
 
 func TestAWrittenRuleSetIsNotWrittenAgain(t *testing.T) {
-	want := LoginRules{TLS: true, Members: true, Certs: true, Addresses: prefixes("192.0.2.1/32")}.Lines()
+	want := LoginRules{TLS: true, Members: true, Certs: true, MemberAddresses: prefixes("192.0.2.1/32")}.Lines()
 	out, changed, err := withLoginRules(`{"ttl":30,"postgresql":{"pg_hba":["local all postgres peer"],"use_slots":true}}`, want)
 	if err != nil || !changed {
 		t.Fatalf("%v %v", changed, err)
@@ -160,9 +178,10 @@ func TestAWrittenRuleSetIsNotWrittenAgain(t *testing.T) {
 }
 
 func TestTheReportNamesWhatTheRulesWouldRefuse(t *testing.T) {
-	own, addresses := prefixes("172.23.4.0/24"), prefixes("192.0.2.1/32")
+	own, addresses := OwnNetwork{prefixes("172.23.4.0/24"), netip.MustParseAddr("172.23.4.1")}, prefixes("192.0.2.1/32")
 	for line, refused := range map[string]bool{
-		"127.0.0.1|app|f|f": false, "172.23.4.9|app|f|f": false, "192.0.2.1|app|t|f": false, "192.0.2.1|app|f|f": true,
+		"127.0.0.1|app|f|f": false, "172.23.4.9|app|f|f": false, "172.23.4.1|app|t|f": true, "172.23.4.1|app|f|f": true,
+		"172.23.4.1|app|t|t": false, "192.0.2.1|app|t|f": false, "192.0.2.1|app|f|f": true,
 		"203.0.113.5|app|t|f": true, "203.0.113.5|app|t|t": false, "203.0.113.5|app|f|f": true,
 	} {
 		l, ok := parseLoginSeen(line)
@@ -172,6 +191,9 @@ func TestTheReportNamesWhatTheRulesWouldRefuse(t *testing.T) {
 		if got := RefusedUnderMembers(l, true, own, addresses); got != refused {
 			t.Errorf("%s: refused %v, want %v", line, got, refused)
 		}
+	}
+	if l, _ := parseLoginSeen("172.23.4.1|app|t|f"); RefusedUnderMembers(l, true, own, prefixes("172.23.4.1/32")) {
+		t.Error("a gateway the owner lists is refused")
 	}
 	if l, _ := parseLoginSeen("192.0.2.1|app|f|f"); RefusedUnderMembers(l, false, own, addresses) {
 		t.Error("without TLS in the cluster a member's address is enough")
@@ -202,5 +224,16 @@ func TestAnOutsideLoginIsLoggedOnceAnHourAndForgottenAfterAMonth(t *testing.T) {
 	}
 	if len(o.List()) != outsideLoginMax {
 		t.Fatalf("%d kept", len(o.List()))
+	}
+}
+
+func TestAGatewayOnceRefusedStaysRefused(t *testing.T) {
+	rules := LoginRules{TLS: true, Members: true, Certs: true, Tunnels: true, Gateways: prefixes("172.23.2.1/32", "172.23.9.1/32")}.Lines()
+	raw, _ := json.Marshal(map[string]any{"postgresql": map[string]any{"pg_hba": append([]string{"host all all 203.0.113.0/24 reject"}, rules...)}})
+	if got := gatewaysIn(string(raw)); !reflect.DeepEqual(got, []string{"172.23.2.1", "172.23.9.1"}) {
+		t.Fatalf("%v", got)
+	}
+	if got := singleAddresses([]string{"172.23.9.1", "", "172.23.2.1", "172.23.9.1"}); !reflect.DeepEqual(got, prefixes("172.23.2.1/32", "172.23.9.1/32")) {
+		t.Fatalf("%v", got)
 	}
 }
