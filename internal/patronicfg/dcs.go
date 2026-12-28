@@ -73,7 +73,9 @@ func mergePatroniRecoveryConfig(raw string, cfg *config.Config, specs settings.A
 	// is moved to the spec's by the first member that runs it.
 	undisputed("synchronous_mode", cfg.PatroniSynchronousModeValue())
 	undisputed("synchronous_mode_strict", cfg.PatroniSynchronousModeStrict)
-	undisputed("synchronous_node_count", settings.SynchronousNodeCount(cfg))
+	if settings.KnowsSynchronousNodeCount(cfg) {
+		undisputed("synchronous_node_count", settings.SynchronousNodeCount(cfg))
+	}
 	// How long a crash recovery may run before failover.
 	undisputed("primary_start_timeout", cfg.PatroniPrimaryStartTimeout)
 

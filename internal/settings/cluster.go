@@ -105,6 +105,14 @@ func SynchronousNodeCount(cfg *config.Config) int {
 	return max(1, len(member.PresentMembers(cfg))/2)
 }
 
+// KnowsSynchronousNodeCount reports whether SynchronousNodeCount may be given to
+// a running cluster: the spec sets it, or this member has seen who is present. A
+// member that has just started counts every address it remembers, those of
+// replaced members too, and commits would wait for replicas that do not exist.
+func KnowsSynchronousNodeCount(cfg *config.Config) bool {
+	return cfg.PatroniSynchronousNodeCount > 0 || cfg.EtcdVoters != ""
+}
+
 // clusterTTL is the ttl Patroni last read from the cluster's configuration, 0
 // when this member has read none.
 func clusterTTL(dataDir string) int {

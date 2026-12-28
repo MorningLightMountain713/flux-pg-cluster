@@ -62,3 +62,29 @@ func TestARunningClusterFollowsTheSpec(t *testing.T) {
 		t.Errorf("timers Patroni cannot run with were applied: %v", got)
 	}
 }
+
+func TestAMemberThatHasNotSeenWhoIsPresentLeavesTheReplicasACommitWaitsFor(t *testing.T) {
+	running := `{"synchronous_mode":"quorum","synchronous_node_count":1}`
+	cfg := testkit.BootstrapTestConfig()
+	cfg.EtcdHosts = "10.0.0.1:2379,10.0.0.2:2379,10.0.0.3:2379,10.0.0.9:2379" // the last was replaced long ago
+	count := func() any {
+		t.Helper()
+		merged, _, err := mergePatroniRecoveryConfig(running, cfg, settings.SpecsAgree)
+		var root map[string]any
+		if err != nil || json.Unmarshal([]byte(merged), &root) != nil {
+			t.Fatalf("%q %v", merged, err)
+		}
+		return root["synchronous_node_count"]
+	}
+	if got := count(); got != 1. {
+		t.Errorf("a member that has just started has commits wait for %v replicas", got)
+	}
+	cfg.EtcdVoters = "10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4,10.0.0.5"
+	if got := count(); got != 2. {
+		t.Errorf("of five members present a commit waits for %v replicas, want 2", got)
+	}
+	cfg.EtcdVoters, cfg.PatroniSynchronousNodeCount = "", 3
+	if got := count(); got != 3. {
+		t.Errorf("the spec asks for 3 replicas, a commit waits for %v", got)
+	}
+}
