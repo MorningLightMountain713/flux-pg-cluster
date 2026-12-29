@@ -33,3 +33,18 @@ func TestPatroniIsStoppedFirstAndEtcdLast(t *testing.T) {
 		t.Error("the fence ends before the Patroni that renews it")
 	}
 }
+
+// PATRONI_PRIMARY_STOP_TIMEOUT decides how long PostgreSQL may take to stop, and it can be set.
+func TestTheSupervisorDoesNotKillAPatroniThatIsStopping(t *testing.T) {
+	b, err := os.ReadFile("../../supervisord.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?ms)^\[program:patroni\][^\[]*?^stopwaitsecs=(\d+)$`).FindStringSubmatch(string(b))
+	if m == nil {
+		t.Fatal("Patroni has the supervisor's default, 10 seconds")
+	}
+	if n, _ := strconv.Atoi(m[1]); n < 3600 {
+		t.Errorf("Patroni is killed %d seconds after it was told to stop", n)
+	}
+}
