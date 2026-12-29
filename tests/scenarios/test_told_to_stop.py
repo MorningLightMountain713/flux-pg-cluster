@@ -14,6 +14,7 @@ from tests.helpers.measure import member_name, node_for_member
 
 GIVEN = 10
 KILLED = 137
+OUTLASTS_ETCD = 18  # seconds: etcd ends 10 s after it is told
 
 
 def _stop(cluster, name: str) -> tuple[float, int]:
@@ -49,26 +50,33 @@ def test_a_primary_told_to_stop_hands_over_before_its_lease_ends(cluster):
 
 
 @pytest.mark.timeout(1200)
-def test_a_primary_whose_stop_is_slow_is_followed_as_soon_as_it_has_stopped(cluster):
+@pytest.mark.parametrize("told", ["the container", "every process"])
+def test_a_primary_whose_stop_is_slow_is_followed_as_soon_as_it_has_stopped(cluster, told):
     """The shutdown checkpoint is held back until the next renewal of the leader key is long overdue. A member asked
-    then to keep out of the leader race would do so for the ttl, with the key given back meanwhile."""
+    then to keep out of the leader race would do so for the ttl, with the key given back meanwhile.
+
+    Every process is told at once where a machine goes down: systemd ends a container's whole scope, and FluxOS stops
+    the container a moment later. The member's own etcd is gone by the time the leader key is given back."""
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     primary = node_for_member(cluster.get_leader())
     container = cluster._container(primary)
     ttl, loop_wait, retry_timeout = (int(container.exec_run(["printenv", f"PATRONI_{name}"]).output) for name in ("TTL", "LOOP_WAIT", "RETRY_TIMEOUT"))
-    held = loop_wait + retry_timeout / 4 + 2
+    held = OUTLASTS_ETCD if told == "every process" else loop_wait + retry_timeout / 4 + 2
     others = [n for n in BASE_NODES if n != primary]
     pid = container.exec_run(["pgrep", "-u", "postgres", "-f", "^postgres: .*checkpointer"]).output.decode().strip()
     assert pid.isdigit(), f"the checkpointer: {pid!r}"
-    container.exec_run(["sh", "-c", f"kill -STOP {pid}; sleep {held}; kill -CONT {pid}"], detach=True)
+    container.exec_run(["sh", "-c", f"trap '' TERM; kill -STOP {pid}; sleep {held}; kill -CONT {pid}"], detach=True)
     began = time.time()
+    if told == "every process":
+        container.exec_run(["sh", "-c", "kill -TERM -1; kill -TERM 1"], user="root")
+        time.sleep(1)
     container.stop(timeout=60)
     took = time.time() - began
     while not (new := next((n for n in others if cluster.runs_as_primary(n)), None)):
         assert time.time() - began < held + ttl + 60, "nobody took over"
         time.sleep(0.5)
     taken_over = time.time() - began
-    print(f"checkpoint held {held:.1f} s; ended after {took:.1f} s; {new} leads after {taken_over:.1f} s")
+    print(f"{told} told, checkpoint held {held:.1f} s; ended after {took:.1f} s; {new} leads after {taken_over:.1f} s")
     cluster.start_node(primary)
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     assert took > held, "the stop was not slow: the case proves nothing"
