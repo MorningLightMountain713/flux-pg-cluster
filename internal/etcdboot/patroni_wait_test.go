@@ -16,6 +16,7 @@ type machine struct {
 	uptime time.Duration
 	broken bool
 	path   string
+	given  []string // the notes handed to the user who removes them
 }
 
 func (m *machine) wait() patroniWait {
@@ -24,7 +25,7 @@ func (m *machine) wait() patroniWait {
 			return "", 0, errors.New("no clock")
 		}
 		return m.boot, m.uptime, nil
-	}}
+	}, give: func(path string) error { m.given = append(m.given, path); return nil }}
 }
 
 // starts is a start of the container, whose first program notes the time.
@@ -54,6 +55,15 @@ func TestTheWaitCountsFromTheContainersStart(t *testing.T) {
 	m.uptime += time.Minute
 	if got := m.left(); got != 0 {
 		t.Fatalf("%s left after more than a ttl", got)
+	}
+}
+
+func TestTheNoteBelongsToWhoRemovesIt(t *testing.T) {
+	m := newMachine(t)
+	m.starts()
+	m.starts() // goes on with the note there is
+	if len(m.given) != 1 || m.given[0] != m.path {
+		t.Fatalf("handed over: %q", m.given)
 	}
 }
 

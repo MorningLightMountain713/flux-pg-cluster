@@ -9,6 +9,21 @@ import (
 	"strconv"
 )
 
+// GiveTo makes owner, a user of this container, the owner of path. Only root
+// can: for anyone else path is theirs already, and stays so.
+func GiveTo(path, owner string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	u, err := user.Lookup(owner)
+	if err != nil {
+		return err
+	}
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	return os.Chown(path, uid, gid)
+}
+
 // ListenOwnerOnly listens on a Unix socket at path that only owner can reach:
 // its directory and the socket belong to owner with mode 0700 and 0600.
 func ListenOwnerOnly(path, owner string) (net.Listener, error) {

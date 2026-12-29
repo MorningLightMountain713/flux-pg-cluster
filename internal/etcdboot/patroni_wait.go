@@ -11,7 +11,7 @@ import (
 	"github.com/RunOnFlux/flux-pg-cluster/internal/identity"
 	pkglog "github.com/RunOnFlux/flux-pg-cluster/internal/log"
 	"github.com/RunOnFlux/flux-pg-cluster/internal/paths"
-	"github.com/RunOnFlux/flux-pg-cluster/internal/pgdata"
+	"github.com/RunOnFlux/flux-pg-cluster/internal/proc"
 )
 
 // A running Patroni promises a primary to stay out of the race for up to a ttl,
@@ -32,9 +32,12 @@ type waitNote struct {
 type patroniWait struct {
 	path string
 	now  func() (boot string, uptime time.Duration, err error)
+	give func(path string) error // to the user who removes the note
 }
 
-func containerWait() patroniWait { return patroniWait{path: paths.PatroniWait, now: machineClock} }
+func containerWait() patroniWait {
+	return patroniWait{path: paths.PatroniWait, now: machineClock, give: func(path string) error { return proc.GiveTo(path, "postgres") }}
+}
 
 func machineClock() (string, time.Duration, error) {
 	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
@@ -75,8 +78,9 @@ func (w patroniWait) begin() error {
 	if err := files.WriteAtomic(w.path, b); err != nil {
 		return err
 	}
-	// The container's first program is root's, Patroni's start postgres'.
-	return pgdata.CopyOwnership(paths.PostgresMount, w.path)
+	// The container's first program is root's, Patroni's start postgres'. The
+	// volume does not say who that is: a new one is root's until init has run.
+	return w.give(w.path)
 }
 
 // remaining goes on with the wait, or begins one, and tells at any moment what
