@@ -645,7 +645,8 @@ tests. They apply in order, exactly, or the build fails:
 3. *etcd: apply a changed hosts list on reload when use_proxies is set*: a replaced
    member's address reaches Patroni without a restart.
 4. *Failsafe: keep asking the members beside the HA loop*: with a watchdog that
-   takes no deadlines, Patroni's own behaviour is unchanged.
+   takes no deadlines, Patroni's own behaviour is unchanged. A primary that is
+   shutting down asks nobody, so its members take the leader key as it gives it back.
 5. *Etcd3: a new list of keys does not hide this client's own writes*: a primary
    always sees the leader key it has just written.
 6. *Failsafe: a member writes the topology only once its PostgreSQL leads*: a member

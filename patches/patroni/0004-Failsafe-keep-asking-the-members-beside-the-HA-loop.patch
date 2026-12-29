@@ -24,17 +24,17 @@ Without such a watchdog each member is asked once, by the loop, as before.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- docs/dcs_failsafe_mode.rst |  12 ++-
- patroni/ha.py              | 142 +++++++++++++++---------
- patroni/promises.py        | 189 ++++++++++++++++++++++++++++++++
- tests/test_ha.py           |  94 +++++++++++++++-
- tests/test_promises.py     | 215 +++++++++++++++++++++++++++++++++++++
- 5 files changed, 600 insertions(+), 52 deletions(-)
+ docs/dcs_failsafe_mode.rst |  12 +-
+ patroni/ha.py              | 144 ++++++++++++++--------
+ patroni/promises.py        | 201 ++++++++++++++++++++++++++++++
+ tests/test_ha.py           | 102 +++++++++++++++-
+ tests/test_promises.py     | 243 +++++++++++++++++++++++++++++++++++++
+ 5 files changed, 650 insertions(+), 52 deletions(-)
  create mode 100644 patroni/promises.py
  create mode 100644 tests/test_promises.py
 
 diff --git a/docs/dcs_failsafe_mode.rst b/docs/dcs_failsafe_mode.rst
-index e6ce363e..5d49ad68 100644
+index e6ce363e..26904006 100644
 --- a/docs/dcs_failsafe_mode.rst
 +++ b/docs/dcs_failsafe_mode.rst
 @@ -36,7 +36,7 @@ Low-level implementation details
@@ -56,7 +56,7 @@ index e6ce363e..5d49ad68 100644
 +
 +  - A member that accepts a request stays out of the leader race for ``ttl`` seconds from it. When every member has accepted, the watchdog's deadline is moved to ``safety_margin`` before the end of that time, so that PostgreSQL is stopped before any of them can become the leader, whatever the HA loop is doing.
 +  - A request that fails without an answer is repeated until that deadline. A refused connection is not: the member's REST API isn't running, so it can't accept.
-+  - The members are asked beside the HA loop, which may be waiting for the DCS: once a renewal of the leader key is late by a quarter of ``retry_timeout``, and then every ``loop_wait`` until the key is renewed again.
++  - The members are asked beside the HA loop, which may be waiting for the DCS: once a renewal of the leader key is late by a quarter of ``retry_timeout``, and then every ``loop_wait`` until the key is renewed again. A primary that is shutting down asks nobody: its members have to be free to take the leader key when it is given back.
 +
 +  Every member's request takes a thread of the global pool while it is repeated. Raise ``thread_pool_size`` with more than three nodes.
 +
@@ -64,7 +64,7 @@ index e6ce363e..5d49ad68 100644
  
    Before enabling the ``failsafe_mode`` please make sure that Patroni version on all members is up-to-date. After that, you can use either the ``PATCH /config`` :ref:`REST API <rest_api>` or :ref:`patronictl edit-config -s failsafe_mode=true <patronictl_edit_config_parameters>`
 diff --git a/patroni/ha.py b/patroni/ha.py
-index 1cc40abf..f17488b7 100644
+index 1cc40abf..7bcf55b0 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
 @@ -10,7 +10,9 @@ import uuid
@@ -338,12 +338,28 @@ index 1cc40abf..f17488b7 100644
                  self._sync_replication_slots(True)
                  return 'continue to run as a leader because failsafe mode is enabled and all members are accessible'
              # A restart can still launch a primary after the old postmaster has stopped.
+@@ -2877,6 +2919,7 @@ class Ha(object):
+         Try to release the watchdog once after PostgreSQL stops, even if it may remain armed.
+         A paused node keeps PostgreSQL running; an aborted join leaves both alone.
+         """
++        self._promises.close()
+         if self._join_aborted:
+             return
+         if not self.is_paused():
+@@ -2890,6 +2933,7 @@ class Ha(object):
+         Leave the leader key alone if the guard claimed the stop. Paused members keep PostgreSQL running;
+         an aborted join does not stop PostgreSQL or release the watchdog.
+         """
++        self._promises.close()
+         guard = self.patroni.shutdown_guard
+         # A running job may still be starting or promoting PostgreSQL. cancel() waits for it, so leave the
+         # guard armed here just as we do while waiting for REST shutdown.
 diff --git a/patroni/promises.py b/patroni/promises.py
 new file mode 100644
-index 00000000..356d1241
+index 00000000..e1a5b0aa
 --- /dev/null
 +++ b/patroni/promises.py
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,201 @@
 +"""Keeps the other members out of the leader race while the primary can't renew the leader key."""
 +import concurrent.futures
 +import logging
@@ -431,6 +447,7 @@ index 00000000..356d1241
 +        self._refused = False
 +        self._asking = False  # whether a round that counts is under way
 +        self._dropped = Event()  # set to end it
++        self._closed = Event()
 +
 +    def key_renewed(self, sent: float, request: Optional[Request]) -> None:
 +        """The leader key was renewed by a request sent at *sent*: the members are asked only if the next one is late.
@@ -445,6 +462,14 @@ index 00000000..356d1241
 +        with self._changed:
 +            if self._next_round is not None or self._accepted or self._refused:
 +                self._restart(None, None)
++
++    def close(self) -> None:
++        """Patroni is shutting down: no member is asked any more, whatever is renewed or overdue after this.
++
++        A member that promises now would stay out of the race for ``ttl`` after the leader key has been given back.
++        Takes no lock: an emergency stop must not wait for one that a stuck HA loop holds.
++        """
++        self._closed.set()
 +
 +    def keep_primary(self, request: Request) -> Optional[Dict[str, int]]:
 +        """The leader key can't be renewed: wait until it is known whether the members keep this primary.
@@ -492,6 +517,8 @@ index 00000000..356d1241
 +                while self._next_round is None or self._request is None or time.monotonic() < self._next_round:
 +                    self._changed.wait(None if self._next_round is None or self._request is None
 +                                       else max(0.0, self._next_round - time.monotonic()))
++                if self._closed.is_set():
++                    return
 +                request, dropped, start = self._request, self._dropped, time.monotonic()
 +                self._next_round, self._asking = start + self._interval(), True
 +            try:
@@ -521,9 +548,10 @@ index 00000000..356d1241
 +            self._changed.notify_all()
 +
 +    def _ask_until(self, data: Dict[str, Any], member: Member, give_up: float, dropped: Event) -> Answer:
-+        """:returns: the member's answer, or the last failed request once *give_up* is reached or the round dropped."""
++        """:returns: the member's answer, or the last failed request once *give_up* is reached the round
++            dropped or the keeper closed."""
 +        answer = Answer(member.name, False, None, False)
-+        while not dropped.is_set():
++        while not (dropped.is_set() or self._closed.is_set()):
 +            begun = time.monotonic()
 +            if begun >= give_up:
 +                break
@@ -534,7 +562,7 @@ index 00000000..356d1241
 +            dropped.wait(max(0.0, min(begun + 1, give_up) - time.monotonic()))
 +        return answer
 diff --git a/tests/test_ha.py b/tests/test_ha.py
-index 88bfbd55..9657fc53 100644
+index 88bfbd55..45bd1172 100644
 --- a/tests/test_ha.py
 +++ b/tests/test_ha.py
 @@ -1,12 +1,15 @@
@@ -665,16 +693,31 @@ index 88bfbd55..9657fc53 100644
      def test_leader_key_counts_from_the_cycle_start(self):
          # Its lease can have been refreshed by an earlier write of the same cycle.
          clock = _Clock(100)
+@@ -2688,6 +2780,14 @@ class TestHa(PostgresInit):
+         self.ha.is_failover_possible = true
+         self.ha.shutdown()
+ 
++    def test_no_member_is_asked_for_a_promise_once_postgresql_is_told_to_stop(self):
++        self.ha.is_leader = true
++        for shutdown, stop in ((self.ha.shutdown, 'stop'), (self.ha.shutdown_fence, 'shutdown_fence')):
++            with patch.object(self.ha, '_promises') as promises, patch.object(self.p, stop, create=True) as stopped:
++                stopped.side_effect = lambda *_, **__: promises.close.assert_called_once_with()
++                shutdown()
++            stopped.assert_called_once()
++
+     @patch('patroni.postgresql.mpp.AbstractMPPHandler.is_coordinator', Mock(return_value=False))
+     def test_shutdown_citus_worker(self):
+         self.ha.is_leader = true
 diff --git a/tests/test_promises.py b/tests/test_promises.py
 new file mode 100644
-index 00000000..02b3cbc4
+index 00000000..8fe747a5
 --- /dev/null
 +++ b/tests/test_promises.py
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,243 @@
 +import time
 +import unittest
 +
-+from threading import Barrier, Event
++from threading import Barrier, Event, Thread
 +from unittest.mock import Mock, patch
 +
 +from patroni import thread_pool
@@ -886,3 +929,31 @@ index 00000000..02b3cbc4
 +        with patch('patroni.promises.logger.exception') as log:
 +            self.assertEqual(self.keeper.keep_primary(Request({}, [A])), {})
 +        log.assert_called_once()
++
++    def test_a_closed_keeper_asks_nobody(self):
++        self.interval = 0.2
++        self.renew()
++        self.keeper.close()
++        self.assertFalse(self.asked.wait(0.5))
++        self.keeper._thread.join(SOON)
++        self.assertFalse(self.keeper._thread.is_alive())
++        self.renew(ago=1)
++        self.assertFalse(self.asked.wait(0.2))
++
++    def test_closing_ends_the_tries_of_a_round(self):
++        def answer(data, member, limit):
++            self.keeper.close()
++            return failed(member)
++        self.ask.side_effect = answer
++        self.renew(Request({}, [A]))
++        thread = self.keeper._thread
++        thread.join(SOON)
++        self.assertFalse(thread.is_alive())
++        self.ask.assert_called_once()
++
++    def test_closing_waits_for_no_lock(self):
++        with self.keeper._changed:
++            closing = Thread(target=self.keeper.close, daemon=True)
++            closing.start()
++            closing.join(SOON)
++            self.assertFalse(closing.is_alive())

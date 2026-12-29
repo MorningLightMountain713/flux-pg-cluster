@@ -54,7 +54,7 @@ of the two returns.
 | A former primary stopped by its fence (a crash) whose crash recovery then fails | Patroni counts the failure as a failed rewind while another member leads on a newer timeline, and clones it again from the leader | none | none |
 | The whole primary frozen past `PATRONI_TTL` (a stalled host, a paused container) | a replica takes over meanwhile; on waking, the frozen member's fence stops its PostgreSQL at once, and its Patroni, past the deadline it gave the fence, neither renews nor takes back the leader key, even one a woken etcd leader deleted, so it rejoins as a replica | the failover's | none |
 | The primary's VM suspended or paused by its hypervisor past `PATRONI_TTL` | a replica takes over meanwhile; on waking the fence sees on the hardware's clocks how long the machine stood still and stops PostgreSQL (14 ms after waking from 40 s on Proxmox/KVM); where none of them shows it, the member stops once it finds the new primary (one proxy health interval) | the failover's | none while the surviving replica follows the new primary; a commit it confirms to the old one before it does is lost |
-| A planned switchover within `PATRONI_TTL` of a failed etcd request on the primary | the replicas have promised that primary not to race, and wait the promise out | up to `PATRONI_TTL` more | none |
+| A planned switchover, or a stop of the primary, within `PATRONI_TTL` of a failed etcd request on the primary | the replicas have promised that primary not to race, and wait the promise out | up to `PATRONI_TTL` more | none |
 | A majority of members lost at once | the cluster stops; it never initialises a new database on its own | until recovered | [majority loss and disaster recovery](CLUSTER_SAFETY.md) |
 
 ## Members lost for good

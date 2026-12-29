@@ -47,6 +47,33 @@ def test_a_primary_told_to_stop_hands_over_before_its_lease_ends(cluster):
 
 
 @pytest.mark.timeout(1200)
+def test_a_primary_whose_stop_is_slow_is_followed_as_soon_as_it_has_stopped(cluster):
+    """The shutdown checkpoint is held back until the next renewal of the leader key is long overdue. A member asked
+    then to keep out of the leader race would do so for the ttl, with the key given back meanwhile."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    primary = node_for_member(cluster.get_leader())
+    container = cluster._container(primary)
+    ttl, loop_wait, retry_timeout = (int(container.exec_run(["printenv", f"PATRONI_{name}"]).output) for name in ("TTL", "LOOP_WAIT", "RETRY_TIMEOUT"))
+    held = loop_wait + retry_timeout / 4 + 2
+    others = [n for n in BASE_NODES if n != primary]
+    pid = container.exec_run(["pgrep", "-u", "postgres", "-f", "^postgres: .*checkpointer"]).output.decode().strip()
+    assert pid.isdigit(), f"the checkpointer: {pid!r}"
+    container.exec_run(["sh", "-c", f"kill -STOP {pid}; sleep {held}; kill -CONT {pid}"], detach=True)
+    began = time.time()
+    container.stop(timeout=60)
+    took = time.time() - began
+    while not (new := next((n for n in others if cluster.runs_as_primary(n)), None)):
+        assert time.time() - began < held + ttl + 60, "nobody took over"
+        time.sleep(0.5)
+    taken_over = time.time() - began
+    print(f"checkpoint held {held:.1f} s; ended after {took:.1f} s; {new} leads after {taken_over:.1f} s")
+    cluster.start_node(primary)
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    assert took > held, "the stop was not slow: the case proves nothing"
+    assert taken_over < held + ttl / 2, f"{member_name(BASE_NODES[new].ip)} led after {taken_over:.1f} s: it waited for a primary that had stopped"
+
+
+@pytest.mark.timeout(1200)
 def test_a_container_that_has_only_started_ends_when_it_is_told_to(cluster, project_dir, compose_cmd):
     """FluxOS starts each new container a second time."""
     cluster.wait_for_healthy(expected_members=3, timeout=480)

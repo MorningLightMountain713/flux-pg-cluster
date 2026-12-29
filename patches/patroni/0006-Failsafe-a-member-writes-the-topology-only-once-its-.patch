@@ -25,7 +25,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  2 files changed, 26 insertions(+), 1 deletion(-)
 
 diff --git a/patroni/ha.py b/patroni/ha.py
-index f17488b7..b266ce39 100644
+index 7bcf55b0..91b77e94 100644
 --- a/patroni/ha.py
 +++ b/patroni/ha.py
 @@ -444,7 +444,19 @@ class Ha(object):
@@ -50,7 +50,7 @@ index f17488b7..b266ce39 100644
              if self.state_handler.name not in ret:
                  ret[self.state_handler.name] = self.patroni.api.connection_string
 diff --git a/tests/test_ha.py b/tests/test_ha.py
-index 9657fc53..2de6dbea 100644
+index 45bd1172..8f88c64c 100644
 --- a/tests/test_ha.py
 +++ b/tests/test_ha.py
 @@ -823,6 +823,19 @@ class TestHa(PostgresInit):
