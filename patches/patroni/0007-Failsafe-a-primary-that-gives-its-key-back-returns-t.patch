@@ -1,0 +1,572 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: David White <david@runonflux.io>
+Date: Tue, 29 Dec 2026 07:37:33 +0000
+Subject: [PATCH] Failsafe: a primary that gives its key back returns the
+ members' promises
+
+A member that accepted POST /failsafe stays out of the leader race for the ttl.
+If the DCS came back and the primary then stopped, or handed over in a
+switchover, the leader key was given back and nobody could take it until the
+promises had ended.
+
+Wherever Patroni gives the key back, it now sends DELETE /failsafe to each
+member it has asked. A message can arrive after the next leadership has begun:
+each leadership has a name, every question and every return carries it, and a
+member keeps one promise for each. A question that arrives after its leadership
+was given back is refused.
+
+A stop that failed to delete the key took it for deleted and left it to its
+lease. The deletion is asked for again once PostgreSQL has ended.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ docs/dcs_failsafe_mode.rst |  1 +
+ patroni/api.py             | 17 +++++++
+ patroni/cover.py           |  5 ++
+ patroni/ha.py              | 91 ++++++++++++++++++++++++++++++------
+ patroni/promises.py        | 51 ++++++++++++++++++++
+ tests/test_api.py          |  9 ++++
+ tests/test_ha.py           | 65 ++++++++++++++++++++++++++
+ tests/test_promises.py     | 96 ++++++++++++++++++++++++++++++++++++++
+ 8 files changed, 320 insertions(+), 15 deletions(-)
+
+diff --git a/docs/dcs_failsafe_mode.rst b/docs/dcs_failsafe_mode.rst
+index 26904006..0519fc00 100644
+--- a/docs/dcs_failsafe_mode.rst
++++ b/docs/dcs_failsafe_mode.rst
+@@ -65,6 +65,7 @@ F.A.Q.
+   - A member that accepts a request stays out of the leader race for ``ttl`` seconds from it. When every member has accepted, the watchdog's deadline is moved to ``safety_margin`` before the end of that time, so that PostgreSQL is stopped before any of them can become the leader, whatever the HA loop is doing.
+   - A request that fails without an answer is repeated until that deadline. A refused connection is not: the member's REST API isn't running, so it can't accept.
+   - The members are asked beside the HA loop, which may be waiting for the DCS: once a renewal of the leader key is late by a quarter of ``retry_timeout``, and then every ``loop_wait`` until the key is renewed again. A primary that is shutting down asks nobody: its members have to be free to take the leader key when it is given back.
++  - A primary that stops, or hands over in a switchover, returns the members' promises as it gives back the leader key: it sends ``DELETE /failsafe`` to each member it has asked. Every question names the leadership it belongs to in ``term``, and so does this request, because a message can arrive late: it ends the promise to that leadership and no other. A member that can't be reached waits until its promise has ended.
+ 
+   Every member's request takes a thread of the global pool while it is repeated. Raise ``thread_pool_size`` with more than three nodes.
+ 
+diff --git a/patroni/api.py b/patroni/api.py
+index 230708a5..68ff9fac 100644
+--- a/patroni/api.py
++++ b/patroni/api.py
+@@ -911,6 +911,23 @@ class RestApiHandler(BaseHTTPRequestHandler):
+         else:
+             self.send_error(502)
+ 
++    @check_access(allowlist_check_members=False)
++    def do_DELETE_failsafe(self) -> None:
++        """Handle a ``DELETE`` request to ``/failsafe`` path.
++
++        A leader that has stopped and given its key back ends the promises that its ``POST /failsafe`` requests got.
++        The request names its leadership in ``term``, as they did.
++
++        Writes a response with HTTP status ``200``, or ``400`` if no leadership is named.
++        """
++        request = self._read_json_content()
++        if request:
++            term = request.get('term')
++            if not isinstance(term, str) or not term:
++                return self.write_response(400, 'No term is named')
++            self.server.patroni.ha.end_failsafe_term(term)
++            self.write_response(200, 'OK')
++
+     @check_access
+     def do_POST_sigterm(self) -> None:
+         """Handle a ``POST`` request to ``/sigterm`` path.
+diff --git a/patroni/cover.py b/patroni/cover.py
+index 5769a283..12867576 100644
+--- a/patroni/cover.py
++++ b/patroni/cover.py
+@@ -58,6 +58,11 @@ class LeaderCover(object):
+             self._watchdog.keepalive_until(self.until)
+             return True
+ 
++    def forget_rounds(self) -> None:
++        """The members' promises are being returned: from now on only the leader key counts."""
++        with self._lock:
++            self._round_end = float('-inf')
++
+     def before_key_request(self) -> bool:
+         """Get ready for a request that can move the leader key to a shorter lease, as after ``ttl`` was lowered.
+ 
+diff --git a/patroni/ha.py b/patroni/ha.py
+index 91b77e94..9e5e84c5 100644
+--- a/patroni/ha.py
++++ b/patroni/ha.py
+@@ -7,10 +7,12 @@ import sys
+ import time
+ import uuid
+ 
++from collections import deque
+ from contextlib import suppress
+ from enum import Enum
+ from threading import Event, RLock
+-from typing import Any, Callable, cast, Collection, Dict, List, NamedTuple, Optional, Set, Tuple, TYPE_CHECKING, Union
++from typing import Any, Callable, cast, Collection, Deque, Dict, List, NamedTuple, Optional, Set, Tuple, \
++    TYPE_CHECKING, Union
+ 
+ from urllib3 import Timeout
+ 
+@@ -25,7 +27,7 @@ from .postgresql.callback_executor import CallbackAction
+ from .postgresql.misc import postgres_version_to_int, PostgresqlRole, PostgresqlState
+ from .postgresql.postmaster import PostmasterProcess
+ from .postgresql.rewind import Rewind
+-from .promises import Answer, PromiseKeeper, Request
++from .promises import Answer, PromiseKeeper, Request, RETURN_TIME
+ from .quorum import QuorumStateResolver
+ from .tags import Tags
+ from .utils import parse_int, polling_loop, SyncCrossSiteMode, tzutc
+@@ -124,6 +126,7 @@ class Failsafe(object):
+         """
+         self._lock = RLock()
+         self._dcs = dcs
++        self._over: Deque[str] = deque(maxlen=16)  # leaderships that gave their promises back
+         self._reset_state()
+ 
+     def update_slots(self, slots: Dict[str, int]) -> None:
+@@ -136,7 +139,7 @@ class Failsafe(object):
+         with self._lock:
+             self._slots = slots
+ 
+-    def update(self, data: Dict[str, Any]) -> None:
++    def update(self, data: Dict[str, Any]) -> bool:
+         """Update the :class:`Failsafe` object state.
+ 
+         The last update time is stored and object will be invalidated after ``ttl`` seconds.
+@@ -145,22 +148,42 @@ class Failsafe(object):
+             This method is only called as a result of `POST /failsafe` REST API call.
+ 
+         :param data: deserialized JSON document from REST API call that contains information about current leader.
++        :returns: ``False`` if that leadership was given back.
+         """
+-        now = time.monotonic()
++        now, term = time.monotonic(), data.get('term')
+         with self._lock:
++            if term is not None and term in self._over:
++                return False
+             # The leader relies on this node for the ttl it has read, which is not this node's while a change of it
+-            # spreads. An earlier promise that reaches further still holds.
+-            self._until = max(self._until, now + max(self._dcs.ttl, parse_int(data.get('ttl')) or 0))
+-            self._last_update = now
++            # spreads. An earlier promise that reaches further still holds. Promises are kept by leadership: a message
++            # that ends those of an earlier one can arrive after the next leader has asked.
++            until = now + max(self._dcs.ttl, parse_int(data.get('ttl')) or 0)
++            self._promises = {t: end for t, end in self._promises.items() if end > now}
++            self._promises[term] = max(self._promises.get(term, until), until)
++            if term is None:
++                self._last_update = now
+             self._name = data['name']
+             self._conn_url = data['conn_url']
+             self._api_url = data['api_url']
+             self._slots = data.get('slots')
++        return True
++
++    def end_term(self, term: str) -> bool:
++        """The leader has stopped and given its key back: this node's promise to that leadership is over.
++
++        A question of that leadership that arrives after this one is refused.
++
++        :param term: the name of the leadership, as its questions gave it.
++        :returns: ``True`` if a promise was ended.
++        """
++        with self._lock:
++            self._over.append(term)
++            return self._promises.pop(term, float('-inf')) > time.monotonic()
+ 
+     def _reset_state(self) -> None:
+         """Reset state of the :class:`Failsafe` object."""
+         self._last_update = float('-inf')  # holds information when failsafe was triggered last time.
+-        self._until = float('-inf')  # until when this node has promised a leader not to race
++        self._promises: Dict[Optional[str], float] = {}  # until when this node stays out of the race, by leadership
+         self._name = ''  # name of the cluster leader
+         self._conn_url = None  # PostgreSQL conn_url of the leader
+         self._api_url = None  # Patroni REST api_url of the leader
+@@ -219,7 +242,7 @@ class Failsafe(object):
+             return self._active_until() > time.monotonic()
+ 
+     def _active_until(self) -> float:
+-        return max(self._last_update + self._dcs.ttl, self._until)
++        return max(self._last_update + self._dcs.ttl, *self._promises.values(), float('-inf'))
+ 
+     def set_is_active(self, value: float) -> None:
+         """Update :attr:`_last_update` value.
+@@ -1513,8 +1536,46 @@ class Ha(object):
+         """
+         if self.state_handler.state == PostgresqlState.RUNNING and self.state_handler.role == PostgresqlRole.PRIMARY:
+             return 'Running as a leader'
+-        self._failsafe.update(data)
+-        return self._last_wal_lsn
++        return self._last_wal_lsn if self._failsafe.update(data) else 'This leadership was given back'
++
++    def end_failsafe_term(self, term: str) -> None:
++        """A leader that asked this node to stay out of the leader race has given its key back.
++
++        :param term: the name of its leadership.
++        """
++        if self._failsafe.end_term(term):
++            logger.info('The leader has stopped and returned our promise to stay out of the leader race')
++            self.wakeup()
++
++    def _tell_term_is_over(self, member: Member, term: str, limit: float) -> bool:
++        """Tell a member that its promise to stay out of the leader race is over.
++
++        :returns: ``False`` if it is not known whether the member heard.
++        """
++        try:
++            response = self.patroni.request(member, 'delete', 'failsafe', {'term': term},
++                                            timeout=Timeout(total=limit), retries=False)
++            if response.status == 200:
++                logger.info('Returned the promise of %s to stay out of the leader race', member.name)
++            else:
++                logger.info('%s keeps its promise until it ends: %s', member.name, response.status)
++            return True
++        except Exception as e:
++            logger.warning('Request failed to %s: DELETE failsafe (%s)', member.name, e)
++            # Nothing listens for the member's REST API, and a Patroni that starts waits out what it may have promised.
++            return _connection_refused(e)
++
++    def _give_key_back(self, last_lsn: Optional[int], within: Optional[float] = None) -> bool:
++        """Delete the leader key, and tell the members that were asked to stay out of the leader race that this is over.
++
++        PostgreSQL has stopped as a primary: a member may lead from now on.
++
++        :param last_lsn: WAL position to publish.
++        :param within: seconds to go on telling a member that can't be reached.
++        :returns: ``True`` if the key was deleted.
++        """
++        self._promises.give_back(self._tell_term_is_over, within)
++        return self.dcs.delete_leader(self.cluster.leader, last_lsn)
+ 
+     def failsafe_is_active(self) -> bool:
+         return self._failsafe.is_active()
+@@ -1984,7 +2045,7 @@ class Ha(object):
+         """
+         self.patroni.check_shutdown()
+         self.set_is_leader(False)
+-        self.dcs.delete_leader(self.cluster.leader, last_lsn)
++        self._give_key_back(last_lsn)
+         self.dcs.reset_cluster()
+ 
+     def release_leader_key_voluntarily(self, last_lsn: Optional[int] = None) -> None:
+@@ -2973,8 +3034,7 @@ class Ha(object):
+                     # location, we can remove the leader key and allow them to start leader race.
+                     time.sleep(1)  # give replicas some more time to catch up
+                     if self.is_failover_possible(cluster_lsn=checkpoint_location):
+-                        self.dcs.delete_leader(self.cluster.leader, prev_location)
+-                        status['deleted'] = True
++                        status['deleted'] = self._give_key_back(prev_location, RETURN_TIME)
+                     else:
+                         self.dcs.write_leader_optime(prev_location)
+ 
+@@ -3005,8 +3065,9 @@ class Ha(object):
+             if not self.state_handler.is_running():
+                 if self.is_leader() and not status['deleted']:
+                     _, prev_location = self.state_handler.latest_checkpoint_locations()
+-                    self.dcs.delete_leader(self.cluster.leader, prev_location)
++                    self._give_key_back(prev_location, RETURN_TIME)
+                 self.touch_member()
++                self._promises.wait_returned()
+             else:
+                 # XXX: what about when Patroni is started as the wrong user that has access to the watchdog device
+                 # but cannot shut down PostgreSQL. Root would be the obvious example. Would be nice to not kill the
+diff --git a/patroni/promises.py b/patroni/promises.py
+index e1a5b0aa..448abf97 100644
+--- a/patroni/promises.py
++++ b/patroni/promises.py
+@@ -2,6 +2,7 @@
+ import concurrent.futures
+ import logging
+ import time
++import uuid
+ 
+ from threading import Condition, Event, Thread
+ from typing import Any, Callable, Dict, List, NamedTuple, Optional
+@@ -18,6 +19,9 @@ STOP_TIME = 3
+ TRY_TIME = 4
+ """Seconds one request to a member may take, its connection included."""
+ 
++RETURN_TIME = 3
++"""Seconds a Patroni that is shutting down goes on telling the members that their promises are over."""
++
+ 
+ class Answer(NamedTuple):
+     """How a member answered ``POST /failsafe``.
+@@ -62,6 +66,9 @@ class PromiseKeeper(object):
+     It sleeps while the leader key is renewed. Once a renewal is overdue it asks the members, one round after another,
+     until the key is renewed again, a member refuses or the cover ends. A member whose request fails is asked again: its
+     earlier promise still holds, so nothing is lost by waiting for a new one.
++
++    Every question of one leadership names it, and so does the message that returns its promises: a message can arrive
++    after the next leadership has begun, and must not end a promise that one relies on.
+     """
+ 
+     def __init__(self, cover: LeaderCover, ask: Callable[[Dict[str, Any], Member, float], Answer],
+@@ -86,6 +93,10 @@ class PromiseKeeper(object):
+         self._asking = False  # whether a round that counts is under way
+         self._dropped = Event()  # set to end it
+         self._closed = Event()
++        self._term: Optional[str] = None  # the name of this leadership, once a member was asked under it
++        self._asked: Dict[str, Member] = {}  # every member asked under it
++        self._asked_until = float('-inf')  # by when the last promise given under it has ended
++        self._returns: List['concurrent.futures.Future[None]'] = []
+ 
+     def key_renewed(self, sent: float, request: Optional[Request]) -> None:
+         """The leader key was renewed by a request sent at *sent*: the members are asked only if the next one is late.
+@@ -109,6 +120,40 @@ class PromiseKeeper(object):
+         """
+         self._closed.set()
+ 
++    def give_back(self, tell: Callable[[Member, str, float], bool], within: Optional[float] = None) -> None:
++        """This member has stopped as a primary and gives the leader key back: the members' promises are over.
++
++        Starts to tell each member that was asked, beside the caller. Nobody is told once every promise has ended.
++
++        :param tell: tells one member that the promises of the named leadership are over, within so many seconds;
++            ``False`` if it is not known whether the member heard.
++        :param within: seconds to go on for with a member that can't be reached; by default until its promise has ended.
++        """
++        with self._changed:
++            term, members, end = self._term, list(self._asked.values()), self._asked_until
++            self._term, self._asked, self._asked_until = None, {}, float('-inf')
++            self._restart(None, None)
++            self._cover.forget_rounds()
++        now = time.monotonic()
++        if term is None:
++            return
++        self._returns = [thread_pool.get_executor().submit(self._tell_until, tell, member, term,
++                                                           end if within is None else min(end, now + within),
++                                                           within is None)
++                         for member in members]
++
++    def wait_returned(self) -> None:
++        """Wait for what a :meth:`give_back` limited to ``RETURN_TIME`` has started."""
++        concurrent.futures.wait(self._returns, RETURN_TIME)
++
++    def _tell_until(self, tell: Callable[[Member, str, float], bool], member: Member, term: str, end: float,
++                    until_closed: bool) -> None:
++        while not (until_closed and self._closed.is_set()):
++            begun = time.monotonic()
++            if begun >= end or tell(member, term, min(TRY_TIME, end - begun)):
++                return
++            time.sleep(max(0.0, min(begun + 1, end) - time.monotonic()))
++
+     def keep_primary(self, request: Request) -> Optional[Dict[str, int]]:
+         """The leader key can't be renewed: wait until it is known whether the members keep this primary.
+ 
+@@ -159,6 +204,12 @@ class PromiseKeeper(object):
+                     return
+                 request, dropped, start = self._request, self._dropped, time.monotonic()
+                 self._next_round, self._asking = start + self._interval(), True
++                self._term = self._term or uuid.uuid4().hex
++                self._asked.update({member.name: member for member in request.members})
++                # The last request is sent before the cover ends, and one that was given up can still arrive.
++                self._asked_until = max(self._asked_until,
++                                        self._cover.until + TRY_TIME + request.data.get('ttl', 0))
++                request = Request({**request.data, 'term': self._term}, request.members)
+             try:
+                 self._round(request, dropped, start)
+             except Exception:
+diff --git a/tests/test_api.py b/tests/test_api.py
+index b2c64e4a..1df99e68 100644
+--- a/tests/test_api.py
++++ b/tests/test_api.py
+@@ -467,6 +467,15 @@ class TestRestApiHandler(unittest.TestCase):
+         type(mock_dcs).failsafe = PropertyMock(return_value=None)
+         self.assertIsNotNone(MockRestApiServer(RestApiHandler, 'GET /metrics'))
+ 
++    def test_do_DELETE_failsafe(self):
++        request = 'DELETE /failsafe HTTP/1.0' + self._authorization + '\nContent-Length: '
++        for body, status in (('{"term": "t"}', 200), ('{"term": 1}', 400), ('{"term": ""}', 400), ('{"a": 1}', 400)):
++            with patch.object(MockHa, 'end_failsafe_term', Mock(), create=True) as end, \
++                    patch.object(RestApiHandler, 'write_response') as response:
++                MockRestApiServer(RestApiHandler, request + str(len(body)) + '\n\n' + body)
++            self.assertEqual(response.call_args[0][0], status, body)
++            self.assertEqual([c[0] for c in end.call_args_list], [('t',)] if status == 200 else [])
++
+     @patch.object(MockPatroni, 'dcs', Mock())
+     @patch('ssl._ssl._test_decode_cert', Mock(return_value={'notAfter': 'Aug 15 21:10:38 2026 GMT'}))
+     def test_do_GET_metrics_certificate_expiry(self):
+diff --git a/tests/test_ha.py b/tests/test_ha.py
+index 8f88c64c..47537986 100644
+--- a/tests/test_ha.py
++++ b/tests/test_ha.py
+@@ -991,6 +991,56 @@ class TestHa(PostgresInit):
+             now.return_value = 159
+             self.assertTrue(failsafe.is_active())
+ 
++    def test_a_member_keeps_a_promise_for_each_leadership(self):
++        data = {'name': 'a', 'conn_url': 'b', 'api_url': 'c', 'ttl': 30}
++        with patch('patroni.ha.time.monotonic', Mock(return_value=100)):
++            failsafe = Failsafe(self.ha.dcs)
++            for term in ('one', 'two', 'one'):  # the last one is late
++                self.assertTrue(failsafe.update({**data, 'term': term}))
++            self.assertTrue(failsafe.end_term('one'))
++            self.assertTrue(failsafe.is_active() and failsafe.leader)
++            self.assertFalse(failsafe.end_term('one'))
++            self.assertTrue(failsafe.end_term('two'))
++            self.assertFalse(failsafe.is_active() or failsafe.leader)
++            for term in ('one', 'two'):
++                self.assertFalse(failsafe.update({**data, 'term': term}))
++            self.assertFalse(failsafe.is_active())
++            self.assertTrue(failsafe.update(data))  # a leader that names no leadership
++            self.assertFalse(failsafe.end_term('three'))
++            self.assertTrue(failsafe.is_active())
++
++    def test_a_member_told_that_a_leadership_is_over_looks_again_at_once(self):
++        self.p.set_role(PostgresqlRole.REPLICA)
++        self.ha._last_wal_lsn = 7
++        question = {'name': 'a', 'conn_url': 'b', 'api_url': 'c', 'term': 't'}
++        with patch.object(self.ha, 'wakeup') as wakeup:
++            self.assertEqual(self.ha.update_failsafe(question), 7)
++            self.ha.end_failsafe_term('other')
++            wakeup.assert_not_called()
++            self.ha.end_failsafe_term('t')
++            wakeup.assert_called_once_with()
++        self.assertIn('given back', self.ha.update_failsafe(question))
++
++    def test_telling_a_member(self):
++        member = self.ha.cluster.members[0]
++        for answer, heard in ((Mock(status=200), True), (Mock(status=501), True),
++                              (MaxRetryError(None, '', ConnectionRefusedError()), True),
++                              (MaxRetryError(None, ''), False)):
++            self.ha.patroni.request = Mock(side_effect=[answer])
++            self.assertIs(self.ha._tell_term_is_over(member, 't', 2), heard)
++            self.assertEqual(self.ha.patroni.request.call_args[0][1:], ('delete', 'failsafe', {'term': 't'}))
++            self.assertEqual(self.ha.patroni.request.call_args[1]['timeout'].total, 2)
++            self.assertIs(self.ha.patroni.request.call_args[1]['retries'], False)
++
++    def test_the_promises_go_back_with_the_key(self):
++        done = []
++        self.ha.dcs.delete_leader = Mock(side_effect=lambda *_: done.append('key') or True)
++        with patch.object(self.ha._promises, 'give_back', Mock(side_effect=lambda *_: done.append('promises'))) as back:
++            self.ha.release_leader_key_voluntarily(5)
++        self.assertEqual(done, ['promises', 'key'])
++        self.assertIsNone(back.call_args[0][1])
++        self.ha.dcs.delete_leader.assert_called_once_with(self.ha.cluster.leader, 5)
++
+     def test_leader_key_counts_from_the_cycle_start(self):
+         # Its lease can have been refreshed by an earlier write of the same cycle.
+         clock = _Clock(100)
+@@ -2801,6 +2851,21 @@ class TestHa(PostgresInit):
+                 shutdown()
+             stopped.assert_called_once()
+ 
++    @patch('time.sleep', Mock())
++    def test_shutdown_deletes_the_key_again_if_it_could_not_the_first_time(self):
++        self.p.is_running = false
++        self.ha.is_leader = self.ha.is_failover_possible = true
++        self.p.stop = lambda *_, **kwargs: kwargs['on_shutdown'](123, 120)
++        self.p.latest_checkpoint_locations = Mock(return_value=(123, 120))
++        for deleted, calls in ((True, 1), (False, 2)):
++            self.ha.dcs.delete_leader = Mock(return_value=deleted)
++            with patch.object(self.ha._promises, 'give_back') as back, \
++                    patch.object(self.ha._promises, 'wait_returned') as waited:
++                self.ha.shutdown()
++            self.assertEqual(self.ha.dcs.delete_leader.call_count, calls)
++            self.assertEqual({c[0][1] for c in back.call_args_list}, {3})
++            waited.assert_called_once_with()
++
+     @patch('patroni.postgresql.mpp.AbstractMPPHandler.is_coordinator', Mock(return_value=False))
+     def test_shutdown_citus_worker(self):
+         self.ha.is_leader = true
+diff --git a/tests/test_promises.py b/tests/test_promises.py
+index 8fe747a5..f450bac6 100644
+--- a/tests/test_promises.py
++++ b/tests/test_promises.py
+@@ -241,3 +241,99 @@ class TestKeeperThread(KeeperTest):
+             closing.start()
+             closing.join(SOON)
+             self.assertFalse(closing.is_alive())
++
++
++class TestGiveBack(KeeperTest):
++
++    def setUp(self):
++        super().setUp()
++        self.data = {'name': 'leader', 'ttl': 30}
++        self.told, self.heard = [], True
++        self.interval = 1000
++
++    def tell(self, member, term, limit):
++        self.told.append((member.name, term, limit))
++        return self.heard
++
++    def lead(self, *members):
++        """A leadership in which each of *members* is asked; the name it was given."""
++        self.ask.reset_mock()
++        self.cover.key_renewed(time.monotonic())
++        self.keeper.key_renewed(time.monotonic(), None)
++        self.assertIsNotNone(self.keeper.keep_primary(Request(self.data, list(members))))
++        return {c[0][0]['term'] for c in self.ask.call_args_list}
++
++    def give_back(self, **kwargs):
++        self.told.clear()
++        self.keeper.give_back(self.tell, **kwargs)
++        self.keeper.wait_returned()
++
++    def test_each_member_asked_is_told_which_leadership_is_over(self):
++        first = self.lead(A)
++        self.assertEqual(first, self.lead(B))  # the members of the topology can change
++        self.assertEqual(len(first), 1)
++        self.give_back()
++        self.assertEqual(sorted(t[0] for t in self.told), ['a', 'b'])
++        self.assertEqual({t[1] for t in self.told}, first)
++        self.assertNotEqual(self.lead(A), first)
++
++    def test_nobody_is_told_without_a_promise_that_still_holds(self):
++        self.give_back()
++        self.assertEqual(self.told, [])
++        self.lead(A)
++        with patch('patroni.promises.time.monotonic', Mock(return_value=time.monotonic() + 25 + 4 + 30 + 1)):
++            self.give_back()
++        self.assertEqual(self.told, [])
++        self.lead(A)
++        with patch('patroni.promises.time.monotonic', Mock(return_value=time.monotonic() + 25 + 4 + 30 - 1)):
++            self.give_back()
++        self.assertEqual(len(self.told), 1)
++        self.give_back()  # once is enough
++        self.assertEqual(self.told, [])
++
++    def test_the_cover_forgets_the_rounds(self):
++        self.lead(A)
++        self.cover.key_renewed(time.monotonic() - 20)
++        self.assertGreater(self.cover.until, time.monotonic() + 20)
++        self.give_back()
++        self.assertLess(self.cover.until, time.monotonic() + 6)
++
++    def test_a_round_under_way_is_dropped(self):
++        asked, answer = Event(), Event()
++
++        def slow(data, member, limit):
++            asked.set()
++            answer.wait(SOON)
++            return accepted(member)
++        self.ask.side_effect = slow
++        self.cover.key_renewed(time.monotonic() - 1)
++        self.keeper.key_renewed(time.monotonic() - 1001, Request(self.data, [A]))
++        self.keeper.key_renewed(time.monotonic() - 1004, Request(self.data, [A]))
++        self.assertTrue(asked.wait(SOON))
++        self.give_back()
++        self.assertEqual([t[0] for t in self.told], ['a'])
++        with patch.object(self.cover, 'round_accepted') as round_accepted:
++            answer.set()
++            time.sleep(0.2)
++        round_accepted.assert_not_called()
++
++    def test_a_member_that_did_not_hear_is_told_again_until_the_time_is_up(self):
++        clock = Clock(time.monotonic())
++        self.lead(A)
++        self.heard = False
++        with patch('patroni.promises.time.monotonic', clock), \
++                patch('patroni.promises.time.sleep', lambda s: setattr(clock, 'now', clock.now + max(s, 0.5))):
++            self.give_back(within=3)
++        self.assertEqual([round(t[2]) for t in self.told], [3, 2, 1])
++
++    def test_a_patroni_that_shuts_down_tells_for_a_limited_time_only(self):
++        self.lead(A)
++        self.heard = False
++        with patch('patroni.promises.time.sleep', lambda _: self.keeper.close()):
++            self.give_back()
++            self.assertEqual(len(self.told), 1)
++        self.assertTrue(self.keeper._closed.is_set())
++        self.keeper._term, self.keeper._asked, self.keeper._asked_until = 't', {'a': A}, time.monotonic() + 9
++        self.heard = True
++        self.give_back(within=3)
++        self.assertEqual(len(self.told), 1)

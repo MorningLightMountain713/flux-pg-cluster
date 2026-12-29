@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 
 import pytest
 
 from tests.helpers.cluster import BASE_NODES
+from tests.helpers.failsafe import ETCD_PORTS, _cut
 from tests.helpers.flux_update import new_container
 from tests.helpers.measure import member_name, node_for_member
 
@@ -71,6 +73,52 @@ def test_a_primary_whose_stop_is_slow_is_followed_as_soon_as_it_has_stopped(clus
     cluster.wait_for_healthy(expected_members=3, timeout=480)
     assert took > held, "the stop was not slow: the case proves nothing"
     assert taken_over < held + ttl / 2, f"{member_name(BASE_NODES[new].ip)} led after {taken_over:.1f} s: it waited for a primary that had stopped"
+
+
+@pytest.mark.timeout(1200)
+@pytest.mark.parametrize("ends_by", ["a stop", "a switchover"])
+def test_members_that_kept_out_for_a_primary_take_over_as_soon_as_it_is_done(cluster, faults, ends_by):
+    """etcd fails the primary for as long as it takes until the members have promised to keep out of the leader race, and
+    comes back. The primary ends soon after, well inside the ttl for which they promised."""
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    leader = cluster.get_leader()
+    primary = node_for_member(leader)
+    container = cluster._container(primary)
+    others = [n for n in BASE_NODES if n != primary]
+    ttl = int(container.exec_run(["printenv", "PATRONI_TTL"]).output)
+
+    def promised() -> list[str]:
+        return [n for n in others if (cluster.patroni_status(n) or {}).get("failsafe_mode_is_active")]
+
+    faults._in_netns(container.name, _cut([BASE_NODES[n].ip for n in others], ETCD_PORTS))
+    try:
+        cut = time.time()
+        while len(promised()) < 2:
+            assert time.time() - cut < ttl, "the members were not asked"
+            time.sleep(0.5)
+        since = time.time()
+    finally:
+        faults._in_netns(container.name, "iptables -F INPUT\niptables -F OUTPUT")
+    time.sleep(7)  # the leader key is renewed again
+    assert cluster.runs_as_primary(primary) and len(promised()) == 2, "the case is not set up"
+    began = time.time()
+    if ends_by == "a stop":
+        ending = threading.Thread(target=container.stop, kwargs={"timeout": GIVEN})
+    else:
+        ending = threading.Thread(target=container.exec_run, args=(
+            ["patronictl", "-c", "/etc/patroni/patroni.yml", "switchover", "--leader", leader, "--candidate",
+             cluster.synchronous_standbys()[0], "--force"],), kwargs={"user": "postgres"})
+    ending.start()
+    while not (new := next((n for n in others if cluster.runs_as_primary(n)), None)):
+        assert time.time() - began < 2 * ttl + 60, "nobody took over"
+        time.sleep(0.5)
+    taken_over = time.time() - began
+    print(f"{ends_by}, {began - since:.1f} s after the promises: {new} leads after {taken_over:.1f} s")
+    ending.join()
+    if ends_by == "a stop":
+        cluster.start_node(primary)
+    cluster.wait_for_healthy(expected_members=3, timeout=480)
+    assert taken_over < ttl / 2, f"{new} led after {taken_over:.1f} s: it waited its promise out"
 
 
 @pytest.mark.timeout(1200)

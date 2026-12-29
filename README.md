@@ -652,6 +652,10 @@ tests. They apply in order, exactly, or the build fails:
 6. *Failsafe: a member writes the topology only once its PostgreSQL leads*: a member
    whose promotion `verify-promotion` refused leaves `/failsafe` as the last leader wrote
    it, so the other members stay in the leader race.
+7. *Failsafe: a primary that gives its key back returns the members' promises*: a
+   member that kept out of the leader race for a primary may lead as soon as that
+   primary has stopped or handed over. A leader key whose deletion failed is deleted
+   again.
 
 `patroni-drivers/flux_fence.py` is the fence's driver, outside the patches.
 `scripts/test-patroni.sh` runs Patroni's unit tests on the patched release and the
